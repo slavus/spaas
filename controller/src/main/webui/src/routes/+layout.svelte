@@ -1,6 +1,5 @@
 <script lang="ts">
 	import '#lib/styles/tokens.css';
-	import favicon from '#lib/assets/favicon.svg';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
@@ -333,9 +332,6 @@
 	}
 </script>
 
-<svelte:head>
-	<link rel="icon" href={favicon} />
-</svelte:head>
 
 <svelte:window {onkeydown} onpointerdown={onPointerDown} />
 

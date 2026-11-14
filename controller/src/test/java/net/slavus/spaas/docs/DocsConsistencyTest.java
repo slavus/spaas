@@ -129,6 +129,19 @@ class DocsConsistencyTest {
         assertTrue(broken.isEmpty(), "vodiči na koje kod upućuje ne postoje: " + broken);
     }
 
+    /** Svaki vodič iz {@code docs/guide} ima mjesto u sidebaru stranice ({@code site/astro.config.mjs}, plan 10). */
+    @Test
+    void everyGuideInSidebar() throws IOException {
+        String config = read(ROOT.resolve("site/astro.config.mjs"));
+        List<String> missing = new ArrayList<>();
+        try (Stream<Path> s = Files.list(GUIDE)) {
+            s.map(f -> f.getFileName().toString()).filter(n -> n.endsWith(".md")).sorted()
+                    .map(n -> n.substring(0, n.length() - 3))
+                    .filter(n -> !config.contains("'docs/guide/" + n + "'")).forEach(missing::add);
+        }
+        assertTrue(missing.isEmpty(), "vodiči bez mjesta u sidebaru (site/astro.config.mjs): " + missing);
+    }
+
     // ------------------------------------------------------------------
 
     private static void assertDocumented(String file, Class<?> record) throws IOException {

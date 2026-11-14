@@ -184,6 +184,24 @@ public class RepoWatcher {
         this.settings = settings;
     }
 
+    /** Pažnja {@code git-remote-behind}: poruka je diže, null je gasi. */
+    private volatile Consumer<String> remoteBehind = m -> {
+        var s = settings;
+        try {
+            if (s != null && s.isResolvable()) {
+                if (m == null) s.get().remoteCaughtUp();
+                else s.get().remoteBehind(m);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("Pažnja git-remote-behind nije ažurirana", e);
+        }
+    };
+
+    /** Samo za testove: odredište pažnje „remote zaostaje“. */
+    void setRemoteBehind(Consumer<String> sink) {
+        this.remoteBehind = sink;
+    }
+
     /** Razlog čekanja restarta ili null. */
     private String restartReason() {
         net.slavus.spaas.change.ControllerRestart r = restart;
@@ -518,6 +536,28 @@ public class RepoWatcher {
         return null;
     }
 
+    /**
+     * Pod RepoLockom, nakon dohvata, bez restarta na čekanju i u podržanom formatu: lokalni commitovi kojih remote nema
+     * (push prekinut izlazom procesa, npr. {@code rbac: početne uloge} odmah nakon postavljanja) šalju se običnim
+     * fast-forward pushom (nikad force; razišle grane ostaju greška). Neuspjeh diže pažnju {@code git-remote-behind},
+     * uspjeh je gasi. Vraća grešku pusha ili null; krug se nastavlja i kad push ne uspije.
+     */
+    private String pushAhead() {
+        if (!git.aheadOfRemote()) return null;
+        String head = git.head();
+        try {
+            git.push();
+            LOG.infof("Lokalni commitovi do %s poslani na remote (prethodni push nije završio)", head);
+            remoteBehind.accept(null);
+            return null;
+        } catch (net.slavus.spaas.repo.PushRejectedException | RuntimeException e) {
+            String err = "Remote nema lokalne commitove (do " + head + "), push nije uspio: " + e.getMessage();
+            LOG.warn(err);
+            remoteBehind.accept(err);
+            return err;
+        }
+    }
+
     /** {@code applied} dobiva uspješno primijenjene servise. */
     private String doSync(List<String> applied) {
         restartPaused = false;
@@ -537,6 +577,9 @@ public class RepoWatcher {
             drainRemoteChanges(true);
             return "Kontroler se ponovno pokreće (" + pending + "): promjene s remotea se primjenjuju nakon restarta";
         }
+        // neuspjeli push lokalnih commitova (pažnja git-remote-behind) ne zaustavlja krug: odgođeni posao i
+        // primjene na čekanju idu dalje, greška pusha ostaje greška kruga
+        String ahead = pushAhead();
         // promjene koje nisu servisi, a stigle su dok se nije smjelo primjenjivati (i prije restarta)
         for (ApplyState.Deferred d : applyState.takeDeferred()) {
             switch (d) {
@@ -553,11 +596,12 @@ public class RepoWatcher {
                 appYmlChanged);
         if (toApply.isEmpty() && !caddyChanged) {
             refreshProblems(ownership);
-            return null;
+            return ahead;
         }
 
         ClusterState state = ClusterState.load(git);
         List<String> errors = new ArrayList<>();
+        if (ahead != null) errors.add(ahead);
         for (String svc : toApply) {
             ServiceSpec spec = state.services().get(svc);
             byte[] compose = state.compose(svc);
@@ -605,7 +649,7 @@ public class RepoWatcher {
             return null;
         }
         String joined = String.join("; ", errors);
-        LOG.warn("Primjena promjena s remotea: " + joined);
+        if (ahead == null || errors.size() > 1) LOG.warn("Primjena promjena s remotea: " + joined);
         return joined;
     }
 

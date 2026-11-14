@@ -5,7 +5,9 @@ controller lists newer release tags of `<prefix>/spaas-controller` from the regi
 checked every 6 hours and on **Refresh**). Self-upgrade needs `SPAAS_CONTROLLER_IMAGE` in `/opt/spaas/.env`, which
 `install.sh` writes; a controller installed another way shows that it cannot upgrade itself.
 
-Service upgrades (Services → upgrade) are a different flow and are not described here.
+![The spaas version panel in cluster settings with the current version, the controller image and a newer release.](screen:self-upgrade)
+
+Service upgrades are a different flow, described in [Service upgrades](service-upgrades.md).
 
 ## What happens
 
@@ -25,7 +27,7 @@ The job then runs on the edge:
 2. `spaas-node` is pulled or built on the edge (the helper runs from it).
 3. Port check: the ports from `SPAAS_GUI_PORT` and `SPAAS_AGENT_PORT` (default 8080 and 7080) must be free or used by
    the current controller; otherwise `PORT_IN_USE` and nothing changes. Needs `ss` on the edge.
-4. **Freeze**: from here until the controller restarts, every change request and every new job gets
+4. *Freeze*: from here until the controller restarts, every change request and every new job gets
    409 `RESTART_PENDING`, and the repository watcher fetches but applies nothing.
 5. Backup to `/opt/spaas/_data/state/upgrade/<id>/` (directory 0700): `spaas.db` (`VACUUM INTO`), a copy of the keys
    directory (`keys/`) and small state files (`state/`: `setup.done`, `repo-url`, `init-pushed`,
@@ -50,7 +52,7 @@ The helper:
   (`fromImage`), and that the new tag has the checked image ID. Otherwise it marks the record `failed` and changes
   nothing;
 - saves `env.old` and `compose.yml.old` in `upgrade/<id>/`;
-- takes `compose.yml` from the new image and changes **only** the line `SPAAS_CONTROLLER_IMAGE` in `.env` (ports,
+- takes `compose.yml` from the new image and changes *only* the line `SPAAS_CONTROLLER_IMAGE` in `.env` (ports,
   passwords and your other settings stay byte for byte; `compose.override.yml` still applies);
 - runs `docker compose -p spaas up -d controller` and waits for `/q/health/ready` to report `UP` three times in a row
   within 300 seconds, with the container running the checked image ID. Then the status is `done`.
@@ -60,12 +62,20 @@ for 24 hours.
 
 The helper only touches the `controller` service of the compose project `spaas` and its own temporary container.
 
+### Node scripts after the upgrade
+
+The comments in the generated node script are in English since this version. Nodes are not touched by the upgrade:
+the drift check compares each node with the script stored in git. The first time a node's `bootstrap/<node>.sh` is
+rendered again (a profile, key or node setting changes), its diff shows many changed lines that are only comments,
+and the node shows **script pending** until the script runs on it again. That diff is expected; review the lines
+that are not comments as usual.
+
 ## Automatic rollback
 
 If the new version does not become ready, the helper:
 
 1. stops the controller (`stop`, then `kill`) and verifies it is no longer running. If it still runs, the database and
-   state files are **not** touched, `.env` and `compose.yml` are restored, nothing is started and the record is
+   state files are *not* touched, `.env` and `compose.yml` are restored, nothing is started and the record is
    `rolled-back` with `rollbackReady: false` and a reason: follow [Manual recovery](#manual-recovery);
 2. copies the last 50 log lines of the new controller to `upgrade/<id>/failed.log`;
 3. restores `spaas.db` from the backup (removing `-wal` and `-shm`) and the backed-up state files;
@@ -73,7 +83,7 @@ If the new version does not become ready, the helper:
    so any edit to `.env` made after the backup (by hand or by the new controller) is lost; repeat it after the rollback;
 5. writes status `rolled-back` with the reason, starts the old controller and waits for it (`rollbackReady`).
 
-What a rollback does **not** restore:
+What a rollback does *not* restore:
 
 - `metrics.db`. Metrics migrations only add tables and columns, and the old controller ignores newer ones.
 - The keys directory. A copy stays in `upgrade/<id>/keys/`; a new version must not change keys.
@@ -167,7 +177,7 @@ false. On the edge as root:
 
 `/q/health/ready` includes the check `spaas-startup`: it is DOWN until the database migrations finished and the
 repository is in the controller's format. A repository in an older format is migrated at startup, which needs the git
-remote; if git is unreachable then, readiness stays DOWN and an upgrade rolls back. A repository in a **newer** format
+remote; if git is unreachable then, readiness stays DOWN and an upgrade rolls back. A repository in a *newer* format
 is UP (read-only), so a rollback can complete.
 
 ## `REPO_FORMAT_NEWER`: read-only controller

@@ -22,6 +22,21 @@ public final class RepoLock {
         }
     }
 
+    /**
+     * Čeka najviše {@code max} da tok koji drži bravu (npr. commit i push) završi; vraća je li brava slobodna.
+     * Ne zadržava bravu.
+     */
+    public static boolean awaitIdle(java.time.Duration max) {
+        try {
+            if (!LOCK.tryLock(max.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS)) return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        LOCK.unlock();
+        return true;
+    }
+
     /** Drži li trenutna dretva bravu (npr. rad na nodeu koji ne smije blokirati ostale tokove). */
     public static boolean heldByCurrentThread() {
         return LOCK.isHeldByCurrentThread();

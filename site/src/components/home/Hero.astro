@@ -1,0 +1,103 @@
+---
+// Zamjena Starlightovog Hero (koristi ga samo naslovnica): slogan, podnaslov, naredba i gumbi lijevo,
+// prednja ploča primjernog klastera desno.
+import CopyCommand from '../CopyCommand.astro';
+import FrontPanel from './FrontPanel.astro';
+import { INSTALL_CMD, SUBTITLE, TAGLINE, withBase } from '../../data/site';
+---
+
+<div class="home-hero not-content">
+	<div class="pitch">
+		<h1 id="_top">{TAGLINE}</h1>
+		<p class="hero-sub">{SUBTITLE}</p>
+		<p class="lede">
+			You keep a <code>compose.yml</code> per service in a git repo. spaas puts it on one of your servers,
+			routes a domain to it through Caddy, backs up its data and tells you when the server and git disagree.
+			No Kubernetes.
+		</p>
+		<CopyCommand cmd={INSTALL_CMD} />
+		<p class="hint">Run it on the server that will be your edge: Ubuntu, Debian, Rocky or Alma, with a public IP.</p>
+		<div class="actions">
+			<a class="btn primary" href={withBase('docs/guide/install/')}>Get started</a>
+			<a class="btn" href={withBase('compare/')}>Compare</a>
+		</div>
+	</div>
+	<FrontPanel />
+</div>
+
+<style>
+	.home-hero {
+		display: grid;
+		grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+		gap: 3rem;
+		align-items: center;
+		padding: 2.5rem 0 3rem;
+	}
+	h1 {
+		margin: 0;
+		font-family: var(--cond);
+		font-weight: 700;
+		font-size: clamp(2.5rem, 5.2vw, 4rem);
+		line-height: 1;
+		letter-spacing: -0.005em;
+		color: var(--site-text);
+	}
+	.hero-sub {
+		margin: 1rem 0 0;
+		font-size: 1.0625rem;
+		color: var(--site-text);
+	}
+	.lede {
+		margin: 1rem 0 1.5rem;
+		max-width: 34rem;
+		font-size: 0.875rem;
+		line-height: 1.65;
+		color: var(--site-muted);
+	}
+	.lede code {
+		font-size: 0.8125rem;
+		background: var(--site-code-bg);
+		padding: 0.05rem 0.3rem;
+		border-radius: 2px;
+		color: var(--site-text);
+	}
+	.hint {
+		margin: 0.5rem 0 0;
+		font-size: 0.75rem;
+		color: var(--site-muted);
+	}
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+		margin-top: 1.5rem;
+	}
+	.btn {
+		display: inline-block;
+		padding: 0.6rem 1.1rem;
+		border: 1px solid var(--site-text);
+		border-radius: 3px;
+		color: var(--site-text);
+		text-decoration: none;
+		font-size: 0.875rem;
+	}
+	.btn.primary {
+		background: var(--or);
+		border-color: var(--or);
+		color: var(--site-on-accent);
+		font-weight: 700;
+	}
+	.btn:hover {
+		border-color: var(--or);
+	}
+	.btn.primary:hover {
+		background: #ff7a47;
+	}
+	@media (max-width: 56rem) {
+		.home-hero {
+			grid-template-columns: 1fr;
+			gap: 2rem;
+			padding-top: 1.5rem;
+		}
+	}
+</style>

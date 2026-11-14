@@ -1,0 +1,80 @@
+---
+// Česta pitanja; <details> radi bez JS-a i s tipkovnicom.
+import { LICENSE } from '../../data/site';
+---
+
+<section class="faq" aria-labelledby="faq-title">
+	<h2 id="faq-title">Questions</h2>
+	<details open>
+		<summary>Why the name?</summary>
+		<p>
+			spaas stands for simple PaaS, which is what we wanted: a small platform for our own services. While building
+			it we called it Kubernetes for the frugal. That is still how it feels, but it runs no Kubernetes at all.
+		</p>
+	</details>
+	<details>
+		<summary>How many servers do I need?</summary>
+		<p>
+			An edge and one node is the smallest useful setup. Add nodes when you run out of room. The example
+			at the top of this page shows what three small VPS cost.
+		</p>
+	</details>
+	<details>
+		<summary>What happens if spaas breaks or I stop using it?</summary>
+		<p>
+			Your services are ordinary docker compose projects on ordinary servers. They keep running without the
+			controller, and the guide on manual operation shows how to deploy, back up and restore by hand.
+		</p>
+	</details>
+	<details>
+		<summary>Do I have to use a specific cloud?</summary>
+		<p>
+			No. Any Linux server with a public IP for the edge, and anything that can reach it over WireGuard for nodes,
+			including a box at home.
+		</p>
+	</details>
+	<details>
+		<summary>Is it free?</summary>
+		<p>Yes, under the {LICENSE} license. You pay only for your servers.</p>
+	</details>
+</section>
+
+<style>
+	details {
+		border-top: 1px solid var(--site-border);
+		padding: 0.25rem 0;
+	}
+	details:last-of-type {
+		border-bottom: 1px solid var(--site-border);
+	}
+	summary {
+		cursor: pointer;
+		padding: 0.9rem 0;
+		font-family: var(--cond);
+		font-weight: 700;
+		font-size: 1.25rem;
+		color: var(--site-text);
+		list-style: none;
+		display: flex;
+		justify-content: space-between;
+		gap: 1rem;
+	}
+	summary::-webkit-details-marker {
+		display: none;
+	}
+	summary::after {
+		content: '+';
+		font-family: var(--mono);
+		color: var(--or);
+	}
+	details[open] summary::after {
+		content: '−';
+	}
+	p {
+		margin: 0 0 1rem;
+		max-width: 44rem;
+		font-size: 0.875rem;
+		line-height: 1.65;
+		color: var(--site-muted);
+	}
+</style>

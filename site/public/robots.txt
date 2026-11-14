@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://slavus.github.io/spaas/sitemap-index.xml

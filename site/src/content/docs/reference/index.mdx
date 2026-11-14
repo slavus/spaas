@@ -1,0 +1,16 @@
+---
+title: Reference
+description: Exact formats, options and codes of spaas, generated from the code where possible, for when the guides are not precise enough.
+---
+
+The guides explain how to do things. These pages list exactly what exists. Most of them are generated from the
+same files the controller's tests check, so they do not drift from the code.
+
+- [install.sh](/spaas/reference/install-sh/): options and exit codes of the installer.
+- [spaas init](/spaas/reference/spaas-init/): initialising a cluster without the setup wizard, plus `keygen` and `breakglass-reset`.
+- [cluster.yml](/spaas/reference/cluster-yml/): every field of the cluster settings.
+- [nodes/&lt;node&gt;.yml](/spaas/reference/node-yml/): every field of a node file.
+- [app.yml](/spaas/reference/app-yml/): every field of a service's settings.
+- [Error codes](/spaas/reference/error-codes/): every code the controller returns, with its English text.
+- [Ports and firewall](/spaas/reference/ports-and-firewall/): what listens where, and what the firewall lets in.
+- [Environment](/spaas/reference/environment/): the variables in `/opt/spaas/.env` and Caddy's `.env`.

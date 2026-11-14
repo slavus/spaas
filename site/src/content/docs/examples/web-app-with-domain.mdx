@@ -1,0 +1,53 @@
+---
+title: A web app on its own domain
+description: Deploy your own compose.yml with spaas and serve it on a subdomain of the cluster or on a domain of its own, with HTTPS from Caddy.
+---
+import Cost from '../../../components/Cost.astro';
+import Screen from '../../../components/Screen.astro';
+
+## Goal
+
+You have a web app as a Docker image and want it on `https://shop.example.org` with a certificate, without editing a
+Caddyfile by hand.
+
+## Cost
+
+One node next to the edge is enough for a small app.
+
+<Cost nodes={['edge', 'node-1']} />
+
+## Steps
+
+1. Start from the compose file you already have:
+
+   ```yaml title="compose.yml"
+   services:
+     app:
+       image: nginx:1.29-alpine
+       ports:
+         - "8080:80"
+       volumes:
+         - ./html:/usr/share/nginx/html:ro
+       environment:
+         TZ: Europe/Berlin
+   ```
+
+2. **New service** → **Own compose.yml**, paste it and click **Review the import**. spaas adapts it to its rules:
+   data under `./_data`, no published ports, the `internal` and `edge` networks, `env_file: .env`, a restart policy,
+   resource limits and a backup label. **what was changed** lists every change, and `environment` moves to the
+   encrypted `.env`. Nothing is saved yet.
+3. **Next**. Name the service `shop` and keep **Expose** on. In **Subdomain**, `shop` becomes `shop.<base domain>`
+   under the wildcard certificate; `shop.example.org` (with a dot) is a domain of its own. Point its DNS record to
+   the edge first, because Caddy asks for the certificate right away.
+4. **Next**, pick the **Node**, then check the review and click **Create, commit and start**.
+
+## What you get
+
+<Screen id="service-detail" />
+
+- one commit in git with `services/shop/compose.yml`, `app.yml` and the encrypted `.env.age`;
+- a Caddy route with HTTPS, and the request charts on the **Traffic** page;
+- CPU, RAM and request charts on the service page, and a backup plan for `_data`.
+
+Later changes go through the **Compose** tab or a push to the repository. See [Services](/spaas/docs/guide/services/)
+and [Domains and routes](/spaas/docs/guide/domains-routes/).

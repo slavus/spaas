@@ -8,6 +8,10 @@ which is committed and can also be run by hand. Edit profiles in Settings → No
 Built-in profiles: `base`, `tools`, `edge`, `db` and `small`. `spaas init` writes them to the repository; a profile
 missing from the repository falls back to the built-in one.
 
+Profiles for a new node are chosen in the second step of the add node wizard (Nodes → **Add node**).
+
+![The Profiles step of the add node wizard. The profiles to merge in order, extra packages and an own script on the left, the generated bootstrap script of node-3 on the right.](screen:node-profiles)
+
 ## Order
 
 For each node:

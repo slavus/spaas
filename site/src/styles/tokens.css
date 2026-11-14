@@ -1,0 +1,50 @@
+/*
+ * Tokeni stranice. Paleta je ista kao u GUI-ju (controller/src/main/webui/src/lib/styles/tokens.css);
+ * semantički tokeni (--site-*) biraju parove koji prolaze WCAG AA (test/contrast.test.mjs ih čita odavde).
+ * Tamni način je zadani (:root, kao u Starlightu) i podlogu mapira na --scr; svijetli je [data-theme='light'].
+ */
+:root {
+	--bg: #dde1e5;
+	--white: #fbfcfd;
+	--ink: #1b232d;
+	--mu: #66717e;
+	--soft: #c9cfd6;
+	--or: #ff5b1f;
+	--or2: #c9410f;
+	--ok: #1f9d6b;
+	--err: #d63c3c;
+	--hi: #e8a13a;
+	--scr: #16202b;
+	--scr2: #2c3b4c;
+	--scrtx: #d5dee7;
+	--scrmu: #7d8fa3;
+	--panel2: #e8ebee;
+
+	--cond: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+	--mono: 'JetBrains Mono', ui-monospace, monospace;
+
+	/* tamni način */
+	--site-bg: #16202b;
+	--site-panel: #1a2531;
+	--site-code-bg: #2c3b4c;
+	--site-text: #d5dee7;
+	--site-muted: #7d8fa3;
+	--site-link: #ff5b1f;
+	--site-accent: #ff5b1f;
+	--site-on-accent: #16202b;
+	--site-border: #2c3b4c;
+}
+
+:root[data-theme='light'] {
+	/* svijetli način: sadržaj na --white (prigušeno #66717e na --bg ima samo 3.8:1) */
+	--site-bg: #fbfcfd;
+	--site-panel: #e8ebee;
+	--site-code-bg: #e8ebee;
+	--site-text: #1b232d;
+	/* tamnije od --mu i --or2 da prođu AA i na --panel2 */
+	--site-muted: #5b6571;
+	--site-link: #b33a0d;
+	--site-accent: #ff5b1f;
+	--site-on-accent: #1b232d;
+	--site-border: #c9cfd6;
+}

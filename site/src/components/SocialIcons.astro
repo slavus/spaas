@@ -1,0 +1,43 @@
+---
+// Glavna navigacija (zamjenjuje Starlightove društvene ikone; prikazuje se i u mobilnom izborniku).
+import { REPO_URL, withBase } from '../data/site';
+
+const links = [
+	{ label: 'Docs', href: withBase('docs/') },
+	{ label: 'Examples', href: withBase('examples/') },
+	{ label: 'Compare', href: withBase('compare/') },
+	{ label: 'Reference', href: withBase('reference/') },
+];
+const path = Astro.url.pathname;
+---
+
+<nav class="site-nav" aria-label="Main">
+	{
+		links.map(({ label, href }) => (
+			<a href={href} aria-current={path.startsWith(href) ? 'page' : undefined}>
+				{label}
+			</a>
+		))
+	}
+	<a href={REPO_URL} rel="noopener">GitHub</a>
+</nav>
+
+<style>
+	.site-nav {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem 1rem;
+		align-items: center;
+	}
+	a {
+		color: var(--site-text);
+		text-decoration: none;
+		font-size: 0.875rem;
+	}
+	a:hover,
+	a[aria-current='page'] {
+		color: var(--site-link);
+		text-decoration: underline;
+		text-underline-offset: 0.25em;
+	}
+</style>

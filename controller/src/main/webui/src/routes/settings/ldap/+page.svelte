@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { displayRoleName } from '#lib/settings/rbac.ts';
 	import { refreshMe } from '#lib/session.svelte.ts';
 	import { ConflictError, api, describe, type LdapGroupMapping, type LdapSettings, type LdapView, type RoleView } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
@@ -307,7 +308,7 @@
 				<div class="sel">
 					<label for="map-role">{t('ldapPostavke.mapUloga')}</label>
 					<select id="map-role" bind:value={mapRole}>
-						{#each mapRoles as r (r.id)}<option value={r.id}>{r.name}</option>{/each}
+						{#each mapRoles as r (r.id)}<option value={r.id}>{displayRoleName(r.id, r.name)}</option>{/each}
 					</select>
 				</div>
 				<div class="sel">

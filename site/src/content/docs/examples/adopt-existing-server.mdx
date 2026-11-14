@@ -1,0 +1,60 @@
+---
+title: Adopt a server you already run
+description: Bring an existing VPS with hand-made compose projects into spaas without downtime. First it only looks, then it copies to git, then it converts.
+---
+import Cost from '../../../components/Cost.astro';
+import Screen from '../../../components/Screen.astro';
+
+## Goal
+
+You have a VPS with a few compose projects under `/apps`, started by hand over the years. You want them in git with
+backups and a GUI, without reinstalling the server or planning a maintenance window.
+
+## Cost
+
+Nothing new to rent: the server you already pay for becomes a node. The edge is the only extra server.
+
+<Cost nodes={['edge']} />
+
+## Steps
+
+A typical project before adoption, `/apps/wiki/compose.yml`:
+
+```yaml title="compose.yml"
+services:
+  wiki:
+    image: requarks/wiki:2.5
+    ports:
+      - "3000:3000"
+    environment:
+      DB_TYPE: sqlite
+      DB_FILEPATH: /data/wiki.sqlite
+    volumes:
+      - ./data:/data
+    restart: always
+```
+
+1. Add the controller's key to `/root/.ssh/authorized_keys` on the server. Docker must already be there.
+2. Nodes → **Add node** → **already prepared server: no changes**. Enter the name and address, click
+   **Check the key** and compare the fingerprint. **Add node** installs only `spaas-node`. Nothing else changes: no
+   packages, no firewall, no SSH settings.
+
+   <Screen id="adopt-server" />
+
+3. The node's **Adoption** tab shows what discovery found: compose projects, standalone containers, a reverse proxy,
+   the system and the risks. Nothing is changed by looking.
+4. **Adopt** on the `wiki` project copies its files into git. It keeps running from `/apps/wiki` exactly as before.
+5. When you are ready, **Convert** on the service page: choose the **Domain** and the **Exposed container**,
+   **Show the plan**, then **Start the conversion**. The service stops briefly while its data is copied. A safety copy
+   comes first, and if anything fails the original project starts again.
+6. On the **Hardening** tab, apply the hardening steps one at a time. Each can be rolled back.
+
+## What you get
+
+- the project in git as an ordinary spaas service, with a Caddy route instead of a published port;
+- a backup plan for its data;
+- drift detection: a change made on the server by hand shows up in the GUI;
+- a server that is hardened at your pace, not all at once.
+
+More in [Adopting an existing server](/spaas/docs/guide/adopt-server/). To install the edge itself on a server that
+already runs things, see [Installing spaas](/spaas/docs/guide/install/#existing-server).

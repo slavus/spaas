@@ -611,7 +611,10 @@
 		"odgovorIzgubljen": "Se o serviço foi criado mesmo assim, as senhas podem ser obtidas mais uma vez (em até 15 minutos).",
 		"preuzmiLozinke": "Obter as senhas (se o serviço foi criado)",
 		"tim": "Equipe",
-		"timOpis": "opcional; atribuições com escopo team=… cobrem o serviço"
+		"timOpis": "opcional; atribuições com escopo team=… cobrem o serviço",
+		"opisiPredlozaka": {
+			"garage": "S3 para uso interno, poucos recursos"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "em execução: {op}",
@@ -2002,7 +2005,14 @@
 		"greske": "O perfil não é válido:",
 		"neispravnoIme": "Apenas letras minúsculas, dígitos e '-'.",
 		"potvrdaOdbacivanja": "O perfil {ime} tem alterações não salvas. Descartá-las e abrir {novi}?",
-		"potvrdaOdbacivanjaDa": "Sim, descartar"
+		"potvrdaOdbacivanjaDa": "Sim, descartar",
+		"opisi": {
+			"base": "Base obrigatória de cada nó (Docker, sshd reforçado, fail2ban, firewall, definições do sistema)",
+			"db": "Bases de dados (transparent hugepages never, dirty ratio, noatime para a pasta do serviço)",
+			"edge": "Nó edge com Caddy (80/tcp, 443/tcp, 443/udp e buffers para HTTP/3)",
+			"small": "Nó pequeno, 16 GB de RAM ou menos (zram 50%, journald 200M, menos transferências em paralelo)",
+			"tools": "Ferramentas de administração (fish, htop, btop, ncdu, tmux, ripgrep...), MOTD e abreviaturas fish"
+		}
 	},
 	"kljucevi": {
 		"opis": "As chaves de cluster/ssh-keys/ são gravadas no bloco spaas do authorized_keys do root em cada node. Linhas alheias não são tocadas; uma chave removida desaparece de todos os nodes.",
@@ -2560,6 +2570,13 @@
 			"servisi": "Serviços",
 			"infrastruktura": "Infraestrutura",
 			"klaster": "Cluster"
+		},
+		"imena": {
+			"admin": "Administrador do cluster",
+			"operator": "Operador",
+			"owner": "Proprietário do serviço",
+			"dev": "Desenvolvedor",
+			"viewer": "Leitor"
 		}
 	},
 	"ldapPostavke": {

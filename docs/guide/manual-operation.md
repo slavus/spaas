@@ -90,7 +90,7 @@ created there.
 
 ## Recovery without the controller
 
-Everything needed to rebuild is in the git repository plus a **recovery key**. All `*.age` files are encrypted for the
+Everything needed to rebuild is in the git repository plus a *recovery key*. All `*.age` files are encrypted for the
 cluster key (`/opt/spaas/_data/keys/age.key`) and for every recovery key listed in `cluster/recipients.txt`
 (`# recovery: <label>`). Add recovery keys in Settings → Secrets; they are plain age X25519 recipients (`age1…`) whose
 private key you keep offline. Plugin recipients (e.g. `age1yubikey1…`) are not supported.

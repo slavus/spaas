@@ -611,7 +611,10 @@
 		"odgovorIzgubljen": "Se il servizio è stato creato comunque, le password si possono recuperare ancora una volta (entro 15 minuti).",
 		"preuzmiLozinke": "Recupera le password (se il servizio è stato creato)",
 		"tim": "Team",
-		"timOpis": "facoltativo; le assegnazioni con ambito team=… coprono il servizio"
+		"timOpis": "facoltativo; le assegnazioni con ambito team=… coprono il servizio",
+		"opisiPredlozaka": {
+			"garage": "S3 per uso interno, poche risorse"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "in corso: {op}",
@@ -2002,7 +2005,14 @@
 		"greske": "Il profilo non è valido:",
 		"neispravnoIme": "Solo lettere minuscole, cifre e '-'.",
 		"potvrdaOdbacivanja": "Il profilo {ime} ha modifiche non salvate. Scartarle e aprire {novi}?",
-		"potvrdaOdbacivanjaDa": "Sì, scarta"
+		"potvrdaOdbacivanjaDa": "Sì, scarta",
+		"opisi": {
+			"base": "Base obbligatoria di ogni nodo (Docker, sshd rafforzato, fail2ban, firewall, impostazioni di sistema)",
+			"db": "Database (transparent hugepages never, dirty ratio, noatime per la cartella del servizio)",
+			"edge": "Nodo edge con Caddy (80/tcp, 443/tcp, 443/udp e buffer per HTTP/3)",
+			"small": "Nodo piccolo, 16 GB di RAM o meno (zram 50%, journald 200M, meno download paralleli)",
+			"tools": "Strumenti per l’amministratore (fish, htop, btop, ncdu, tmux, ripgrep...), MOTD e abbreviazioni fish"
+		}
 	},
 	"kljucevi": {
 		"opis": "Le chiavi da cluster/ssh-keys/ vengono scritte nel blocco spaas dell'authorized_keys di root su ogni nodo. Le righe estranee non vengono toccate; una chiave rimossa scompare da tutti i nodi.",
@@ -2560,6 +2570,13 @@
 			"servisi": "Servizi",
 			"infrastruktura": "Infrastruttura",
 			"klaster": "Cluster"
+		},
+		"imena": {
+			"admin": "Amministratore del cluster",
+			"operator": "Operatore",
+			"owner": "Proprietario del servizio",
+			"dev": "Sviluppatore",
+			"viewer": "Lettore"
 		}
 	},
 	"ldapPostavke": {

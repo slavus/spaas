@@ -1,0 +1,14 @@
+---
+import Logo from './Logo.astro';
+const { siteTitleHref } = Astro.locals.starlightRoute;
+---
+
+<a href={siteTitleHref} class="site-title" aria-label="spaas home"><Logo /></a>
+
+<style>
+	.site-title {
+		display: flex;
+		align-items: center;
+		text-decoration: none;
+	}
+</style>

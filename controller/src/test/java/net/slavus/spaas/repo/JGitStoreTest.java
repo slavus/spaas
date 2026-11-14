@@ -166,6 +166,28 @@ class JGitStoreTest {
         assertEquals(Set.of("l.txt", "r.txt"), Set.copyOf(store.drainRemoteChanges()));
     }
 
+    /** Prekinut push (npr. izlaz procesa): lokalni commit je ispred remotea, fetch ga ne dira, push ga šalje. */
+    @Test
+    void localAheadIsReportedAndPushable() throws Exception {
+        store.fetchAndFastForward();
+        assertFalse(store.aheadOfRemote());
+        String local = store.commit(Map.of("a.txt", "x".getBytes(StandardCharsets.UTF_8)), Set.of(), "lokalni", "ana");
+        SyncResult r = store.fetchAndFastForward();
+        assertFalse(r.diverged());
+        assertTrue(store.aheadOfRemote());
+        store.push();
+        assertEquals(local, store.remoteHead());
+        assertFalse(store.aheadOfRemote());
+    }
+
+    @Test
+    void divergedIsNotAhead() throws Exception {
+        store.commit(Map.of("a.txt", "x".getBytes(StandardCharsets.UTF_8)), Set.of(), "lokalni", "ana");
+        remoteCommit("x", "b.txt", "y");
+        assertTrue(store.fetchAndFastForward().diverged());
+        assertFalse(store.aheadOfRemote());
+    }
+
     @Test
     void divergedIsReportedNotForced() throws Exception {
         String local = store.commit(Map.of("l.txt", "l".getBytes(StandardCharsets.UTF_8)), Set.of(), "local", "ana");

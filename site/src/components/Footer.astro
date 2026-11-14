@@ -1,0 +1,30 @@
+---
+// Starlightovo podnožje (uređivanje, paginacija) + licenca, autor i verzija uputa.
+import Default from '@astrojs/starlight/components/Footer.astro';
+import { AUTHOR, AUTHOR_URL, LICENSE, REPO_URL, withBase } from '../data/site';
+import { DOCS_VERSION } from '../data/version';
+---
+
+<Default />
+<div class="site-footer">
+	<span><a href={`${REPO_URL}/blob/main/LICENSE`}>{LICENSE}</a></span>
+	<span>by <a href={AUTHOR_URL}>{AUTHOR}</a></span>
+	<span><a href={withBase('press/')}>Press kit</a></span>
+	<span>docs {DOCS_VERSION}</span>
+</div>
+
+<style>
+	.site-footer {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem 1.5rem;
+		margin-top: 2rem;
+		padding-top: 1rem;
+		border-top: 1px solid var(--site-border);
+		font-size: 0.8125rem;
+		color: var(--site-muted);
+	}
+	.site-footer a {
+		color: var(--site-link);
+	}
+</style>

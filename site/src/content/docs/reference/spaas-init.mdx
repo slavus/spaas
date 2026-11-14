@@ -1,0 +1,64 @@
+---
+title: spaas init
+description: Options and exit codes of spaas init, keygen and breakglass-reset, the commands of the spaas controller image.
+---
+
+The controller image has three commands besides the server itself. Run them in `/opt/spaas` on the edge with
+`docker compose run --rm controller <command>`. `install.sh` and the setup wizard run `init` for you; you need it only for a
+[manual install](/spaas/docs/guide/install/#manual-install-without-the-script).
+
+## init
+
+Creates a new cluster in an empty git repository: the controller's SSH key and the cluster's age key (both reused if
+they exist), `cluster.yml`, `nodes/edge.yml`, `cluster/recipients.txt` and the initial Caddyfile. It commits and pushes,
+then prints the controller's public key.
+
+```sh
+docker compose run --rm controller init \
+  --base-domain apps.example.com --acme-email admin@example.com --dns-provider hetzner \
+  --repo git@git.example.com:infra/cluster.git --repo-host-key "ssh-ed25519 AAAA…" \
+  --public-address 203.0.113.10 --edge-host-keys "SHA256:…"
+```
+
+| Option | Meaning |
+|---|---|
+| `--base-domain <domain>` | Required. The GUI is `spaas.<domain>`, services get `*.<domain>` |
+| `--acme-email <e-mail>` | Required. ACME (Let's Encrypt) account e-mail |
+| `--repo <url>` | Required. SSH URL of an empty git repository |
+| `--dns-provider <id>` | `hetzner`, `cloudflare` or `route53`. Required unless `--tls internal` |
+| `--tls internal` | Certificates from Caddy's internal CA, for testing without DNS |
+| `--repo-host-key "<type> <base64>"` | The git server's SSH host key, checked by you. Required for SSH repositories |
+| `--edge-host-keys "SHA256:…,SHA256:…"` | Fingerprints the edge's SSH host key must match. Required |
+| `--edge-address <host>` | Where the controller reaches the edge over SSH. Default `host.docker.internal`, the container's host |
+| `--public-address <host>` | Public address of the edge, the WireGuard endpoint of the other nodes. Required with the default edge address |
+| `--edge-port <port>` | SSH port of the edge. Default `22` |
+| `--base-path <dir>` | Base path for services on the edge. Default `/services` |
+| `--write-caddyfile <file>` | Also write the initial Caddyfile to this file. `install.sh` uses it to start Caddy |
+
+| Exit | Meaning |
+|---|---|
+| `0` | Done |
+| `1` | Any other error, for example the Caddyfile could not be written |
+| `2` | Wrong or missing option; nothing changed |
+| `3` | The repository could not be cloned or pushed, usually because the deploy key is missing. Add it and run the same command again |
+| `5` | The repository already has a `cluster.yml`; nothing changed |
+| `6` | The repository holds the cluster this controller pushed earlier (an interrupted install) |
+| `7` | `--repo-host-key` or `--edge-host-keys` is missing. The offered fingerprint is printed, nothing changed |
+
+## keygen
+
+Creates the controller's SSH key `id_ed25519` in the keys directory if it does not exist, and prints only the public
+key on one line. `install.sh` uses it to add the key to root's `authorized_keys`. Exit `0` on success, `1` on error,
+`2` with extra arguments.
+
+## breakglass-reset
+
+Sets a new password for the `breakglass` account directly in `spaas.db`, without starting the controller. The new
+password is printed once and stored nowhere. The account's TOTP and sessions are deleted and the audit log records
+the reset. Exit `0` on success, `1` when the database does not exist or the reset failed.
+
+## Directories
+
+The commands read the keys from `SPAAS_KEYS_DIR` (default `/data/keys`) and the state from `SPAAS_STATE_DIR`
+(default `/data/state`). In the controller compose these are `/opt/spaas/_data/keys` and `/opt/spaas/_data/state`
+on the edge.

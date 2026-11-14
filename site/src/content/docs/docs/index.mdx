@@ -1,0 +1,25 @@
+---
+title: spaas docs
+description: How to install spaas on an edge server, describe a cluster in git, run services and keep spaas up to date. Start here.
+---
+
+These guides follow the order in which you meet spaas. Each one stands on its own, so skip what you do not need.
+
+## Getting started
+
+1. [Installing spaas](/spaas/docs/guide/install/): one command on the edge server, or a manual install with Docker Compose.
+2. [Repository format](/spaas/docs/guide/repo-format/): what lives in the cluster repository and what each field means.
+
+## Guides
+
+- [Node profiles](/spaas/docs/guide/profiles/): packages, firewall rules and hooks shared by a group of nodes.
+- [Service templates](/spaas/docs/guide/templates/): start a service from a template or a catalogue.
+- [Network](/spaas/docs/guide/network/): WireGuard between nodes, or Docker Swarm, and the firewall.
+- [Agent mode](/spaas/docs/guide/agent/): push metrics and container events from a node instead of polling over SSH.
+- [Translations](/spaas/docs/guide/translations/): add or fix a language in the web GUI.
+
+## Operations
+
+- [Upgrading spaas](/spaas/docs/guide/upgrade/): self-upgrade, automatic rollback and manual recovery.
+- [Operating without spaas](/spaas/docs/guide/manual-operation/): where everything is on disk, if the controller is gone.
+- [Images and releases](/spaas/docs/guide/release/): the published images and how to build them yourself.

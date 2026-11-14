@@ -29,6 +29,8 @@ export default defineConfig({
 	test: {
 		environment: 'jsdom',
 		include: ['src/**/*.test.ts'],
+		// testovi čitaju tokens.css kao tekst (?raw); bez ovoga Vitest CSS isprazni
+		css: { include: [/tokens\.css/] },
 		setupFiles: ['./vitest-setup.ts']
 	}
 });

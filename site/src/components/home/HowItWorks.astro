@@ -1,0 +1,147 @@
+---
+// „How it works“: git repo → kontroler na edgeu → nodeovi preko WireGuarda, u stilu GUI topologije.
+---
+
+<section class="how" aria-labelledby="how-title">
+	<h2 id="how-title">How it works</h2>
+	<div class="grid">
+		<figure class="diagram">
+			<svg viewBox="0 0 644 300" role="img" aria-labelledby="how-svg-title">
+				<title id="how-svg-title">
+					A git repository feeds the spaas controller on the edge server. The edge runs Caddy and reaches node-1 and node-2
+					over WireGuard.
+				</title>
+				<g class="link">
+					<path d="M150 150 H238" />
+					<path class="wg" d="M402 120 C440 120 440 70 478 70" />
+					<path class="wg" d="M402 180 C440 180 440 230 478 230" />
+				</g>
+				<text class="lbl" x="194" y="140" text-anchor="middle">pull</text>
+				<text class="lbl" x="440" y="154" text-anchor="middle">WireGuard</text>
+
+				<g class="box">
+					<rect x="20" y="105" width="130" height="90" rx="3" />
+					<text class="nm" x="38" y="140">git repo</text>
+					<text class="mu" x="38" y="162">compose.yml</text>
+					<text class="mu" x="38" y="178">per service</text>
+				</g>
+				<g class="box edge">
+					<rect x="238" y="85" width="164" height="130" rx="3" />
+					<circle class="led or" cx="258" cy="111" r="4.5" />
+					<text class="nm" x="272" y="117">edge</text>
+					<text class="mu" x="256" y="148">spaas controller</text>
+					<text class="mu" x="256" y="166">Caddy, HTTPS</text>
+					<text class="mu" x="256" y="184">metrics, backups</text>
+				</g>
+				<g class="box">
+					<rect x="478" y="30" width="156" height="80" rx="3" />
+					<circle class="led" cx="496" cy="54" r="4.5" />
+					<text class="nm" x="510" y="60">node-1</text>
+					<text class="mu" x="496" y="88">web, api, postgres</text>
+				</g>
+				<g class="box">
+					<rect x="478" y="190" width="156" height="80" rx="3" />
+					<circle class="led" cx="496" cy="214" r="4.5" />
+					<text class="nm" x="510" y="220">node-2</text>
+					<text class="mu" x="496" y="248">garage, mail</text>
+				</g>
+			</svg>
+		</figure>
+		<ol class="steps">
+			<li>
+				<b>You write compose files.</b> One folder per service in a git repo you own. spaas adds nothing you have
+				to learn first.
+			</li>
+			<li>
+				<b>The controller reads the repo.</b> It runs on the edge next to Caddy, deploys each service to its node and
+				writes the routes.
+			</li>
+			<li>
+				<b>Nodes run plain Docker.</b> They join over WireGuard and run docker compose. If spaas goes away, your
+				services keep running and stay readable by hand.
+			</li>
+		</ol>
+	</div>
+</section>
+
+<style>
+	.grid {
+		display: grid;
+		grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+		gap: 2.5rem;
+		align-items: center;
+	}
+	.diagram {
+		margin: 0;
+		background: var(--how-bg);
+		border: 1px solid var(--site-border);
+		border-radius: 4px;
+		padding: 1rem;
+		--how-bg: #1a2531;
+		--how-box: var(--scr);
+	}
+	:root[data-theme='light'] .diagram {
+		--how-bg: var(--bg);
+		--how-box: var(--white);
+	}
+	svg {
+		display: block;
+		width: 100%;
+		height: auto;
+		font-family: var(--mono);
+	}
+	.box rect {
+		fill: var(--how-box);
+		stroke: var(--site-border);
+	}
+	.box.edge rect {
+		stroke: var(--or);
+	}
+	.nm {
+		font-family: var(--cond);
+		font-weight: 700;
+		font-size: 20px;
+		fill: var(--site-text);
+	}
+	.mu,
+	.lbl {
+		font-size: 12px;
+		fill: var(--site-muted);
+	}
+	.link path {
+		fill: none;
+		stroke: var(--site-muted);
+		stroke-width: 1.5;
+	}
+	.link .wg {
+		stroke-dasharray: 5 4;
+	}
+	.led {
+		fill: var(--ok);
+	}
+	.led.or {
+		fill: var(--or);
+	}
+	.steps {
+		margin: 0;
+		padding-left: 1.25rem;
+		display: grid;
+		gap: 1rem;
+		font-size: 0.875rem;
+		line-height: 1.65;
+		color: var(--site-muted);
+	}
+	.steps b {
+		color: var(--site-text);
+	}
+	.steps li::marker {
+		font-family: var(--cond);
+		font-weight: 700;
+		color: var(--or);
+	}
+	@media (max-width: 52rem) {
+		.grid {
+			grid-template-columns: 1fr;
+		}
+	}
+</style>

@@ -1,0 +1,63 @@
+/* Tema stranice: Starlightove varijable iz tokena (tokens.css), GUI stil: tanki rubovi, mali radijusi. */
+:root,
+:root[data-theme='light'] {
+	--sl-font: var(--mono);
+	--sl-font-mono: var(--mono);
+
+	--sl-color-bg: var(--site-bg);
+	--sl-color-black: var(--site-bg);
+	--sl-color-bg-nav: var(--site-bg);
+	--sl-color-bg-sidebar: var(--site-bg);
+	--sl-color-bg-inline-code: var(--site-code-bg);
+	--sl-color-white: var(--site-text);
+	--sl-color-text: var(--site-text);
+	--sl-color-gray-1: var(--site-text);
+	--sl-color-gray-2: var(--site-text);
+	--sl-color-gray-3: var(--site-muted);
+	--sl-color-gray-4: var(--site-muted);
+	--sl-color-gray-5: var(--site-border);
+	--sl-color-gray-6: var(--site-panel);
+	--sl-color-gray-7: var(--site-panel);
+	--sl-color-hairline: var(--site-border);
+	--sl-color-hairline-light: var(--site-border);
+	--sl-color-hairline-shade: var(--site-border);
+	--sl-color-accent-low: var(--site-panel);
+	--sl-color-accent: var(--site-accent);
+	--sl-color-accent-high: var(--site-link);
+	--sl-color-text-accent: var(--site-link);
+	--sl-color-text-invert: var(--site-bg);
+	--sl-color-bg-accent: var(--site-link);
+
+	--sl-text-h1: 2.75rem;
+	--sl-text-h2: 2rem;
+	--sl-text-h3: 1.5rem;
+}
+
+body {
+	font-size: 0.9375rem;
+}
+
+h1,
+h2,
+h3,
+h4,
+.site-title,
+.sl-markdown-content :is(h1, h2, h3, h4) {
+	font-family: var(--cond);
+	font-weight: 700;
+	letter-spacing: 0.01em;
+}
+
+.sl-markdown-content a {
+	color: var(--site-link);
+	text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+	outline: 2px dashed var(--site-accent);
+	outline-offset: 3px;
+}
+
+.sl-markdown-content :is(pre, .expressive-code pre) {
+	border-radius: 3px;
+}

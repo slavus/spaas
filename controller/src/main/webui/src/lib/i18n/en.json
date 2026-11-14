@@ -610,7 +610,10 @@
 		"odgovorIzgubljen": "If the service was created anyway, the passwords can be fetched once more (within 15 minutes).",
 		"preuzmiLozinke": "Fetch the passwords (if the service was created)",
 		"tim": "Team",
-		"timOpis": "optional; assignments with the scope team=… cover the service"
+		"timOpis": "optional; assignments with the scope team=… cover the service",
+		"opisiPredlozaka": {
+			"garage": "S3 for internal use, light on resources"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "running: {op}",
@@ -2001,7 +2004,14 @@
 		"greske": "The profile is not valid:",
 		"neispravnoIme": "Only lowercase letters, digits and '-'.",
 		"potvrdaOdbacivanja": "Profile {ime} has unsaved changes. Discard them and open {novi}?",
-		"potvrdaOdbacivanjaDa": "Yes, discard"
+		"potvrdaOdbacivanjaDa": "Yes, discard",
+		"opisi": {
+			"base": "Required base of every node (Docker, hardened sshd, fail2ban, firewall, system settings)",
+			"db": "Databases (transparent hugepages never, dirty ratio, noatime for the service directory)",
+			"edge": "Edge node with Caddy (80/tcp, 443/tcp, 443/udp and buffers for HTTP/3)",
+			"small": "Small node, 16 GB of RAM or less (zram 50%, journald 200M, fewer parallel downloads)",
+			"tools": "Admin tools (fish, htop, btop, ncdu, tmux, ripgrep...), MOTD and fish abbreviations"
+		}
 	},
 	"kljucevi": {
 		"opis": "Keys from cluster/ssh-keys/ are written into the spaas block of root's authorized_keys on every node. Foreign lines are not touched; a removed key disappears from all nodes.",
@@ -2559,6 +2569,13 @@
 			"servisi": "Services",
 			"infrastruktura": "Infrastructure",
 			"klaster": "Cluster"
+		},
+		"imena": {
+			"admin": "Cluster admin",
+			"operator": "Operator",
+			"owner": "Service owner",
+			"dev": "Developer",
+			"viewer": "Viewer"
 		}
 	},
 	"ldapPostavke": {

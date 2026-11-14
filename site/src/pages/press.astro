@@ -1,0 +1,127 @@
+---
+// Press kit (Task 8): opisi, činjenice, boje i fontovi, preuzimanje paketa. Tekstovi su u src/data/press.ts,
+// isti idu u ZIP (scripts/press-kit.mjs).
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import Logo from '../components/Logo.astro';
+import Screen from '../components/Screen.astro';
+import { AUTHOR, AUTHOR_URL, LICENSE, LICENSE_URL, withBase } from '../data/site';
+import { COLORS, FACTS, FONTS, KIT_PATH, LONG, SHORT } from '../data/press';
+
+Astro.locals.seo = { image: 'og/press.png' };
+const linkify = (v: string) => (/^https?:\/\//.test(v) ? v : null);
+---
+
+<StarlightPage
+	frontmatter={{
+		title: 'Press kit',
+		description:
+			'Logos, screenshots, short and long descriptions, facts, colours and fonts for writing about spaas. One ZIP download.',
+		template: 'splash',
+	}}
+	hasSidebar={false}
+>
+	<p class="lead">
+		Writing about spaas? Everything is here and in one download. Use it freely; the code is {LICENSE}, and so is
+		this kit.
+	</p>
+	<p class="not-content"><a class="download" href={withBase(KIT_PATH)} download>Download the press kit (ZIP, 4 MB)</a></p>
+	<p class="muted">Logos as SVG and PNG, 22 screenshots from the demo cluster, social cards, and the texts below as plain text.</p>
+
+	<h2>Short description</h2>
+	<blockquote>{SHORT}</blockquote>
+
+	<h2>Long description</h2>
+	<blockquote>{LONG}</blockquote>
+
+	<h2>Facts</h2>
+	<dl class="facts">
+		{
+			FACTS.map(([k, v]) => (
+				<>
+					<dt>{k}</dt>
+					<dd>
+						{k === 'Author' ? (
+							<a href={AUTHOR_URL}>{AUTHOR}</a>
+						) : k === 'License' ? (
+							<a href={LICENSE_URL}>{v}</a>
+						) : linkify(v) ? (
+							<a href={v}>{v}</a>
+						) : (
+							v
+						)}
+					</dd>
+				</>
+			))
+		}
+	</dl>
+
+	<h2>Logo</h2>
+	<div class="logos not-content">
+		<div class="tile light"><Logo size={56} /></div>
+		<div class="tile dark"><Logo size={56} /></div>
+	</div>
+	<p>
+		The mark is the cluster as the GUI draws it: the orange edge in the middle and three nodes joined to it. Keep
+		clear space of one node square around it, do not recolour the nodes, and do not set the word in another font.
+		The ZIP has light, dark and one-colour versions.
+	</p>
+
+	<h2>Colours</h2>
+	<ul class="colors not-content">
+		{
+			COLORS.map((c) => (
+				<li>
+					<span class="swatch" style={`background:${c.hex}`} />
+					<span>
+						<strong>{c.name}</strong> <code>{c.hex}</code>
+						<br />
+						<span class="muted">{c.use}</span>
+					</span>
+				</li>
+			))
+		}
+	</ul>
+
+	<h2>Fonts</h2>
+	<ul>
+		{
+			FONTS.map((f) => (
+				<li>
+					<a href={f.url}>{f.name}</a> {f.weight}: {f.use}
+				</li>
+			))
+		}
+	</ul>
+
+	<h2>Screenshot</h2>
+	<p>All screenshots come from a demo cluster with made-up data. Here is the overview; the rest are in the ZIP.</p>
+	<Screen id="topology" />
+
+	<h2>Contact</h2>
+	<p>Open an issue or a discussion on GitHub, or mention <a href={AUTHOR_URL}>{AUTHOR}</a>.</p>
+</StarlightPage>
+
+<style>
+	.lead { font-size: 1.1rem; max-width: 60ch; }
+	.muted { color: var(--site-muted); }
+	:global(.sl-markdown-content) .download {
+		display: inline-block;
+		padding: 0.6rem 1rem;
+		background: var(--site-accent);
+		color: #16202b;
+		font-weight: 700;
+		text-decoration: none;
+	}
+	.download:focus-visible { outline: 2px solid var(--site-text); outline-offset: 2px; }
+	blockquote { max-width: 70ch; border-left: 3px solid var(--site-accent); padding-left: 1rem; }
+	.facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.4rem 1.5rem; }
+	.facts dt { font-weight: 700; margin: 0; }
+	.facts dd { margin: 0; overflow-wrap: anywhere; }
+	.logos { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; margin-block: 1rem; }
+	.tile { display: flex; justify-content: center; padding: 2.5rem 1rem; border: 1px solid var(--site-border); }
+	.tile.light { background: #fbfcfd; --site-text: #1b232d; }
+	.tile.dark { background: #16202b; --site-text: #d5dee7; }
+	.colors { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; }
+	.colors li { display: flex; gap: 0.75rem; align-items: flex-start; }
+	.swatch { flex: none; width: 2.5rem; height: 2.5rem; border: 1px solid var(--site-border); }
+</style>
