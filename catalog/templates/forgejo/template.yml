@@ -1,0 +1,26 @@
+name: Forgejo
+description: Git hosting with issues, pull requests and packages
+expose:
+  container: forgejo
+  port: 3000
+backup:
+  mode: app-stop
+secrets: [SECRET_KEY, INTERNAL_TOKEN]
+env:
+  USER_UID: "1000"
+  USER_GID: "1000"
+  FORGEJO__database__DB_TYPE: sqlite3
+  FORGEJO__database__PATH: /data/gitea/forgejo.db
+  FORGEJO__security__INSTALL_LOCK: "true"
+  FORGEJO__security__SECRET_KEY: ${secret:SECRET_KEY}
+  FORGEJO__security__INTERNAL_TOKEN: ${secret:INTERNAL_TOKEN}
+  FORGEJO__server__DOMAIN: ${domain}
+  FORGEJO__server__ROOT_URL: https://${domain}/
+  # no published SSH port: clone and push over HTTPS
+  FORGEJO__server__DISABLE_SSH: "true"
+minMemoryMb: 128
+firstRunWarning: true
+notes: >-
+  The first account registered on the sign-up page becomes the administrator, so register it right away. Then set
+  FORGEJO__service__DISABLE_REGISTRATION=true in the service's .env if others should not sign up. Git works over
+  HTTPS only (no SSH port).

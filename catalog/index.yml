@@ -78,3 +78,13 @@ entries:
     license: MIT
     source: https://github.com/louislam/uptime-kuma
     homepage: https://uptime.kuma.pet
+  - id: forgejo
+    version: 17.0.1
+    status: stable
+    path: templates/forgejo
+    sha256:
+      template.yml: 7e3a8ab8839e6ed1b2e624c497c6724e617d8237c4ad7e1167159f8d09d949bd
+      compose.yml: 54b2096a348bf0f3545f834aef0014d3f59ef0f5eceb400b83c77a82f7dd1be7
+    license: GPL-3.0-or-later
+    source: https://codeberg.org/forgejo/forgejo
+    homepage: https://forgejo.org
