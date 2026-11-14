@@ -1,0 +1,228 @@
+# Screenshot manifest: zasloni GUI-ja iz demo klastera Northwind (dev/demo). Snima scripts/screenshots.mjs,
+# slike su u src/assets/screens/<id>.png (2x), a src/data/screens.ts se generira odavde.
+# Putovi su relativni na DEMO_URL (samo http://127.0.0.1:18080). Sadržaj upućuje na slike kroz
+# <Screen id="…"> ili ![alt](screen:<id>).
+screens:
+  - id: login
+    path: /
+    auth: false
+    viewport: { w: 1280, h: 800 }
+    theme: light
+    actions:
+      - waitFor: '#lu'
+      - fill: ['#lu', 'ana']
+      - blur: true
+    alt: The spaas sign-in page with a username and password form, the username field filled in with ana.
+
+  - id: topology
+    path: /
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    actions:
+      - waitFor: text=caddy on edge
+    alt: The overview page with the cluster topology. Caddy on the edge node routes the internet to node-1 (api, docs, postgres, web) and node-2 (garage, mail) over WireGuard; api has a yellow drift frame.
+
+  - id: topology-dark
+    path: /
+    viewport: { w: 1440, h: 900 }
+    theme: dark
+    actions:
+      - waitFor: text=caddy on edge
+    alt: The overview page with the cluster topology. Caddy on the edge node routes the internet to node-1 (api, docs, postgres, web) and node-2 (garage, mail) over WireGuard; api has a yellow drift frame.
+
+  - id: services
+    path: /services
+    viewport: { w: 1440, h: 680 }
+    theme: light
+    alt: The services list for northwind.example with six services, their containers, node, domain, last backup and state. api is in drift, docs is stopped, postgres has an upgrade available.
+
+  - id: services-dark
+    path: /services
+    viewport: { w: 1440, h: 680 }
+    theme: dark
+    alt: The services list for northwind.example with six services, their containers, node, domain, last backup and state. api is in drift, docs is stopped, postgres has an upgrade available.
+
+  - id: service-detail
+    path: /services/web
+    viewport: { w: 1440, h: 1000 }
+    theme: light
+    alt: The web service page. CPU, RAM and request charts for the last 24 hours, the nginx container with its limits, the generated Caddy route and the size of the data on disk.
+
+  - id: deploy-diff
+    path: /services/api
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    alt: The api service page warning that the state on the node differs from git, with a diff of compose.yml and buttons to accept the change into git or overwrite it.
+
+  - id: routes
+    path: /traffic
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    alt: The traffic page for Caddy on the edge. Requests per second and the 5xx rate over 24 hours, and a table of routes with domain, service, upstream address and a 60 minute sparkline.
+
+  - id: backups
+    path: /backups
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    alt: The backups page listing every service with its backup mode, last successful backup, number of snapshots, verification and retention.
+
+  - id: restore
+    path: /services/postgres?tab=backup
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    actions:
+      - scrollTo: 'text=in the catalogue'
+    clip: { x: 0, y: 0, w: 1440, h: 760 }
+    alt: The snapshot list of the postgres service with a month of daily backups, their size, duration and image, one failed attempt, two snapshots verified by a test restore, and a restore link on each row.
+
+  - id: upgrades
+    path: /services/postgres?tab=nadogradnja
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    clip: { x: 0, y: 0, w: 1440, h: 720 }
+    alt: The upgrade tab of the postgres service offering newer image tags than postgres:16.4-alpine, with a backup taken before the upgrade.
+
+  - id: users-rights
+    path: /settings/users
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    alt: The users settings page listing local accounts with their roles and scopes, MFA, SSH key and last login. Marko has developer rights on web and api only, ops-bot is read-only.
+
+  - id: metrics-node
+    path: /nodes/node-1
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    alt: The node-1 page with its front panel showing CPU, RAM and disk use, and CPU and RAM charts for the last 24 hours against the 75 percent threshold.
+
+  - id: metrics-node-dark
+    path: /nodes/node-1
+    viewport: { w: 1440, h: 900 }
+    theme: dark
+    alt: The node-1 page with its front panel showing CPU, RAM and disk use, and CPU and RAM charts for the last 24 hours against the 75 percent threshold.
+
+  - id: metrics-service
+    path: /services/web
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    actions:
+      - click: button:text-is("7d")
+      - wait: 800
+    clip: { selector: 'button:text-is("1h")', x: -30, y: -30, w: 1300, h: 215 }
+    alt: Seven days of CPU, RAM and request charts for the web service, with the daily rhythm of the traffic and the container limits.
+
+  - id: logs-live
+    path: /services/web?tab=logovi
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    alt: The logs tab of the web service following the nginx container log live, with timestamps and the container name on every line.
+
+  - id: alerts
+    path: /settings/monitoring
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    actions:
+      - scrollTo: 'text=notifications'
+    alt: Monitoring settings with the notification rules, the lowest severity, the kinds of attention items that are always sent, and the reminder interval.
+
+  - id: cluster-settings
+    path: /settings/cluster
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    alt: Cluster settings for northwind.example with the base domain, ACME email and default language on the left, and the git remote, container runtime and network on the right.
+
+  - id: network-swarm
+    path: /settings/cluster
+    requires: swarm
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    clip: { selector: 'text=Network', x: -40, y: -30, w: 640, h: 230 }
+    alt: The network settings with Swarm overlay selected as the network between nodes, and a note that services stay plain compose and switching back to WireGuard works at any time.
+
+  - id: node-chassis
+    path: /nodes/node-1
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    clip: { selector: 'text=adopted server', x: -70, y: -92, w: 1280, h: 206 }
+    alt: The front panel of node-1 drawn as a server chassis, with its addresses, status lights and CPU, RAM and disk gauges.
+
+  - id: node-wizard
+    path: /nodes/add
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    actions:
+      - waitFor: 'text=Node name'
+      - fill: ['#nw-name', 'node-3']
+      - fill: ['#nw-addr', '203.0.113.25']
+      - blur: true
+    alt: The first step of the add node wizard, choosing between a new server that spaas provisions and an already prepared server, with the name, address and SSH user.
+
+  - id: adopt-server
+    path: /nodes/add
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    actions:
+      - waitFor: 'text=Node name'
+      - click: 'text=already prepared server'
+      - fill: ['#nw-name', 'legacy-vps']
+      - fill: ['#nw-addr', '203.0.113.40']
+      - blur: true
+    alt: The add node wizard set to an already prepared server, so spaas adopts an existing machine without changing it, with its name, address and SSH user.
+
+  - id: command-palette
+    path: /
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    actions:
+      - waitFor: text=caddy on edge
+      - press: Control+K
+      - wait: 300
+      - press: p
+      - press: o
+      - press: s
+      - wait: 300
+    alt: The command palette opened with Ctrl K over the overview page, filtered to services, nodes and pages that match "pos".
+
+  - id: setup-wizard
+    path: /setup#northwind-demo-setup-token
+    auth: false
+    viewport: { w: 1280, h: 800 }
+    theme: light
+    actions:
+      - mock:
+          url: /api/setup
+          json:
+            sshPublicKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoNorthwindKeyForTheSetupWizardOnly spaas@northwind
+            basePath: /services
+            edgeAddress: 10.251.80.10
+            dnsProviders:
+              - { id: hetzner, envKeys: [HETZNER_API_TOKEN] }
+              - { id: cloudflare, envKeys: [CF_API_TOKEN] }
+              - { id: route53, envKeys: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY] }
+            publicAddress: 203.0.113.10
+      - waitFor: '#su-base'
+      - fill: ['#su-base', 'northwind.example']
+      - fill: ['#su-email', 'ops@northwind.example']
+      - blur: true
+    alt: The first step of the setup wizard after install.sh, asking for the base domain and the email for Let's Encrypt, with five steps listed at the top.
+
+  - id: self-upgrade
+    path: /settings/cluster
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    actions:
+      # demo kontroler nema pravi registry izdanja: prikaz kao nakon provjere ghcr.io s jednim novijim izdanjem
+      - mock:
+          url: /api/system/upgrade
+          json:
+            current: 0.9.0
+            options:
+              current: 0.9.0
+              image: ghcr.io/slavus/spaas-controller:0.9.0
+              tags: [0.9.1]
+              checkedAt: '2026-11-14T05:20:00Z'
+              error: null
+              refreshing: false
+            marker: null
+            head: c5055e7b10227837b28ce3647fd80eb9cf443e49
+    clip: { selector: 'text=spaas version', x: -30, y: -14, w: 610, h: 304 }
+    alt: The spaas version panel in cluster settings showing the current version, the controller image and a newer release found in the registry, ready to upgrade with a backup and automatic rollback.

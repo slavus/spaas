@@ -119,7 +119,7 @@ export function convertGuide(source, ctx) {
 
 /**
  * @param {{ from: string, to: string, base: string, screens?: Record<string, { path: string }> }} opts
- *   `screens`: id → apsolutni put slike (iz screenshot manifesta; dok ga Task 4b ne napravi, prazno).
+ *   `screens`: id → apsolutni put slike (iz site/screenshots.yml, `screenPaths`).
  * @returns {Promise<{ pages: string[], anchors: Map<string, string[]> }>}
  */
 export async function syncGuide({ from, to, base, screens = {} }) {
@@ -165,12 +165,12 @@ export function codeGuideRefs(repo) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const site = fileURLToPath(new URL('../', import.meta.url));
-	// Screenshot manifest (site/screenshots.yml) dolazi u Tasku 4b; do tada nema slika pa je mapa prazna.
+	const { loadManifest, screenPaths } = await import('./screenshots.mjs');
 	const { pages } = await syncGuide({
 		from: join(site, '../docs/guide'),
 		to: join(site, 'src/content/docs/docs/guide'),
 		base: '/spaas/',
-		screens: {},
+		screens: screenPaths(loadManifest(join(site, 'screenshots.yml'))),
 	});
 	console.log(`sync-guide: ${pages.length} uputa → src/content/docs/docs/guide/`);
 }
