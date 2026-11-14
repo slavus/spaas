@@ -1,7 +1,8 @@
 # Authelia reads its configuration from /etc/authelia/configuration.yml (a compose config with inline content: the
 # controller writes only compose.yml, app.yml and .env to the node). Secrets are not in it: the template filter reads
 # them from the environment (AUTHELIA_* variables and {{ env "..." }}). first-run.sh creates, once, the OIDC signing key and the user file
-# with the admin account (password hashed from ADMIN_PASSWORD through stdin, never as a command argument).
+# with the admin account (password hashed from ADMIN_PASSWORD through stdin, never as a command argument; busybox
+# mkpasswd has sha512-crypt but not argon2).
 # Every $ that Authelia or the shell must see is written as $$ (docker compose interpolation).
 services:
   authelia:
@@ -33,7 +34,10 @@ configs:
         rm -rf /config/keys
       fi
       if [ ! -f /config/users.yml ]; then
-        hash=$$(printf '%s' "$$ADMIN_PASSWORD" | mkpasswd -m sha512 -P 0)
+        # sha512-crypt with 500000 rounds (busybox mkpasswd reads the rounds from the salt)
+        salt=$$(head -c 12 /dev/urandom | base64 | tr -d '+/=')
+        rounds='rounds=500000$$'
+        hash=$$(printf '%s' "$$ADMIN_PASSWORD" | mkpasswd -m sha512 -S "$$rounds$$salt" -P 0)
         printf 'users:\n  admin:\n    displayname: Administrator\n    password: %s\n    email: admin@%s\n    groups: [admins]\n' \
           "'$$hash'" "${domain}" > /config/users.yml
       fi
