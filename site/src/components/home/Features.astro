@@ -1,6 +1,7 @@
 ---
 // Glavne mogućnosti, svaka sa screenshotom iz demo klastera i jednom-dvije rečenice. Sve slike su lazy.
 import Screen from '../Screen.astro';
+import { screens } from '../../data/screens';
 
 const features = [
 	{
@@ -53,7 +54,9 @@ const features = [
 						<p>{f.text}</p>
 					</div>
 					<figure class="shot">
-						<Screen id={f.id} sizes="(min-width: 64rem) 44rem, 100vw" />
+						<a href={screens[f.id].src.src} class="full" title="Open the full-size screenshot">
+							<Screen id={f.id} sizes="(min-width: 64rem) 44rem, 100vw" />
+						</a>
 					</figure>
 				</li>
 			))
@@ -112,6 +115,10 @@ const features = [
 		border: 1px solid var(--site-border);
 		border-radius: 4px;
 		padding: 6px;
+	}
+	.full {
+		display: block;
+		cursor: zoom-in;
 	}
 	.shot :global(img) {
 		display: block;

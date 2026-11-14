@@ -59,3 +59,9 @@ test('noForbiddenCopy', () => {
 	const problems = texts.flatMap((t) => lintText(t));
 	assert.deepEqual(problems, []);
 });
+
+test('weeklyRestoreDefaultStatedAccurately', () => {
+	// tjedni test povrata je zadano uključen samo za servise s postgres ili mariadb (VerifyService)
+	const row = data.rows.find((r) => r.id === 'backup-restore');
+	assert.match(row.values.spaas, /weekly test restore \(on by default for databases\)/);
+});

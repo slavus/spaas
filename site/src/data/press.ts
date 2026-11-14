@@ -12,7 +12,7 @@ export const LONG =
 	'Linux nodes over SSH. It routes HTTPS through Caddy, links the nodes with WireGuard, backs services up with restic ' +
 	'and shows metrics, logs and drift from git in a web GUI available in 12 languages. Everything it manages stays plain ' +
 	'files and plain compose projects, so you can always take over by hand. spaas is open source under the Apache 2.0 ' +
-	'licence and sends no telemetry.';
+	'license and sends no telemetry.';
 
 export const FACTS: [string, string][] = [
 	['Name', `${NAME} (simple PaaS)`],

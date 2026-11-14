@@ -194,7 +194,7 @@ rows:
   - id: backup-restore
     label: App backups with a restore check
     values:
-      spaas: restic backups, restore in the GUI, weekly test restore
+      spaas: restic backups, restore in the GUI, weekly test restore (on by default for databases)
       kubernetes: 'no'
       coolify: Database backups; restore tests are manual
       dokploy: Backups to S3 and restore, no test restore

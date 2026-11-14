@@ -66,6 +66,40 @@ describe('home', () => {
 		for (const n of pricing.nodes) assert.ok(html.includes(`href="${n.source}"`), `izvor ${n.source}`);
 	});
 
+	test('frontPanelTotalNotOneBill', () => {
+		// dva pružatelja (Hetzner i netcup) znače dva računa
+		assert.ok(new Set(pricing.nodes.map((n) => n.provider)).size > 1);
+		assert.doesNotMatch(textOf(/<p class="sum\b[^"]*"[^>]*>([\s\S]*?)<\/p>/), /\bbill\b/i);
+	});
+
+	test('pricingTermShown', () => {
+		// netcup VPS cijena vrijedi uz ugovor od 12 mjeseci; rok piše u pricing.yml i na ploči
+		const netcup = pricing.nodes.filter((n) => n.provider === 'netcup');
+		assert.ok(netcup.length > 0);
+		for (const n of netcup) assert.equal(n.term, '12-month term', `${n.name}: term`);
+		const note = textOf(/<p class="note\b[^"]*"[^>]*>([\s\S]*?)<\/p>/);
+		assert.ok(note.includes('netcup prices are for a 12-month term'), note);
+	});
+
+	test('installCmdBreaksOnlyAtSlashes', () => {
+		const code = html.match(/<code class="cmd\b[^"]*"[^>]*>([\s\S]*?)<\/code>/)[1];
+		// iza svakog „/“ putanje, ali ne unutar „https://“
+		const wbr = /<wbr\b[^>]*>/g;
+		assert.equal((code.match(wbr) ?? []).length, (constant('INSTALL_CMD').match(/[^/:]\//g) ?? []).length);
+		assert.match(code, /[^/:]\/<wbr\b/);
+		assert.doesNotMatch(code, /:\/<wbr|\/\/<wbr/);
+		const css = readFileSync(new URL('../src/components/CopyCommand.astro', import.meta.url), 'utf8');
+		const rule = css.match(/\.cmd \{([^}]*)\}/)[1];
+		assert.doesNotMatch(rule, /overflow-wrap:\s*anywhere|word-break:\s*break-all/);
+		assert.match(rule, /overflow-x:\s*auto/);
+	});
+
+	test('featureShotsOpenFullSize', () => {
+		const shots = [...html.matchAll(/<figure class="shot\b[^"]*"[^>]*>([\s\S]*?)<\/figure>/g)].map((m) => m[1]);
+		assert.ok(shots.length >= 7);
+		for (const s of shots) assert.match(s, /^\s*<a\b[^>]*href="[^"]+\.png"/, s.slice(0, 200));
+	});
+
 	test('onlyOneEagerImage', () => {
 		const imgs = [...html.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]);
 		assert.ok(imgs.length >= 7, 'screenshotovi mogućnosti');

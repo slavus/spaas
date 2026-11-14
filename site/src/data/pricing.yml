@@ -2,7 +2,8 @@
 # na datum `checked`; mijenjati samo uz novu provjeru i novi datum.
 # Hetzner: cijena bez PDV-a, lokacija HEL1 (Helsinki), kako piše na stranici.
 # netcup: stranica pokazuje cijenu s 19 % PDV-a (9,50 €, ugovor 12 mjeseci); ovdje je ta cijena
-# podijeljena s 1,19 da bude bez PDV-a kao kod Hetznera.
+# podijeljena s 1,19 da bude bez PDV-a kao kod Hetznera. `term` je ugovorni rok uz koji cijena vrijedi (prikazuje
+# se u napomeni ispod cijene).
 checked: '2026-11-14'
 currency: EUR
 vat: excluded
@@ -24,6 +25,7 @@ nodes:
     diskGb: 64
     monthly: 7.98
     source: https://www.netcup.com/en/server/vps
+    term: 12-month term
     runs: [web, api, postgres]
   - name: node-2
     provider: netcup
@@ -33,4 +35,5 @@ nodes:
     diskGb: 64
     monthly: 7.98
     source: https://www.netcup.com/en/server/vps
+    term: 12-month term
     runs: [garage, mail, backups]
