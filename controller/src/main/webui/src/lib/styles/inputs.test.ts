@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-
-const tokens = readFileSync('src/lib/styles/tokens.css', 'utf8');
+import tokens from './tokens.css?raw';
 
 /** Komponente GUI-ja kao tekst: koje vrste tekstualnih polja stvarno koriste. */
 const components = import.meta.glob<string>('/src/**/*.svelte', { query: '?raw', import: 'default', eager: true });
