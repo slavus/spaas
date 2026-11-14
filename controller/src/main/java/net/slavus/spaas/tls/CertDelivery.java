@@ -61,8 +61,8 @@ public class CertDelivery {
     }
 
     /**
-     * Isporučuje par i vraća sažetak izvora ({@link CertPair#sha256()}). Lozinka PKCS12 se nakon uporabe briše
-     * (popunjava nulama).
+     * Isporučuje par i vraća sažetak izvora ({@link CertPair#sha256()}). Polje lozinke PKCS12 se ne mijenja; isporuka
+     * briše samo svoju kopiju.
      */
     public String deliver(NodeExecutor node, Path serviceDir, TlsRequest r, CertPair c, Optional<char[]> p12Password) {
         Prepared p = prepare(node, serviceDir, r, c, p12Password);
@@ -182,8 +182,9 @@ public class CertDelivery {
                 out.put("combined.pem", new File(b, "600", true));
             }
             case PKCS12 -> {
+                // kopija: briše se samo vlastita, polje pozivatelja ostaje upotrebljivo
                 char[] pw = p12Password.orElseThrow(
-                        () -> new IllegalArgumentException("pkcs12 traži lozinku TLS_P12_PASSWORD"));
+                        () -> new IllegalArgumentException("pkcs12 traži lozinku TLS_P12_PASSWORD")).clone();
                 try {
                     out.put("cert.p12", new File(pkcs12(r.names().getFirst(), c, pw), "600", true));
                 } finally {
@@ -195,7 +196,10 @@ public class CertDelivery {
     }
 
     private static byte[] pkcs12(String alias, CertPair c, char[] password) {
-        if (password.length == 0) throw new IllegalArgumentException("pkcs12 traži nepraznu lozinku");
+        boolean blank = true;
+        for (char ch : password) blank &= ch == '\0';
+        // prazna ili same NUL (npr. već obrisano polje): aplikacija ne bi otvorila datoteku
+        if (blank) throw new IllegalArgumentException("pkcs12 traži nepraznu lozinku");
         PrivateKey key = Pem.privateKey(c.keyPem());
         List<X509Certificate> chain = Pem.certificates(c.chainPem());
         if (chain.isEmpty()) throw new IllegalArgumentException("lanac certifikata je prazan ili neispravan");

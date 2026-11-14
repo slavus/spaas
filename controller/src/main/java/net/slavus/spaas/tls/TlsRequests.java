@@ -34,6 +34,7 @@ public final class TlsRequests {
 
     static final String NAME_FOREIGN = "TLS_NAME_FOREIGN";
     static final String WILDCARD_NEEDS_DNS = "TLS_WILDCARD_NEEDS_DNS";
+    static final String CERTS_EXPOSED = "TLS_CERTS_EXPOSED";
 
     /** Direktorij certifikata pod {@code _data} (isključen iz backupa). */
     public static final String CERTS_DIR = "certs";
@@ -111,7 +112,41 @@ public final class TlsRequests {
                         + " ljuske, npr. [\"nginx\", \"-s\", \"reload\"]"));
             }
         }
+        if (f.containers().stream().anyMatch(k -> f.labels(k).get(NAME) != null)) {
+            for (String k : f.containers()) {
+                if (exposesCerts(f, k)) {
+                    out.add(new Violation(CERTS_EXPOSED, k, "Uz " + NAME + " nijedan kontejner ne smije montirati ./_data,"
+                            + " ./_data/" + CERTS_DIR + " ni ništa ispod osim vlastitog TLS mounta samo za čitanje"));
+                }
+            }
+        }
         return out;
+    }
+
+    /**
+     * Mount (osim točnog vlastitog TLS mounta s {@code :ro}) koji daje pristup {@code _data/certs}: sam {@code _data},
+     * {@code _data/certs} ili išta ispod. Duga sintaksa prema {@code _data} se odbija u cijelosti.
+     */
+    private static boolean exposesCerts(ComposeFile f, String k) {
+        Map<String, String> l = f.labels(k);
+        List<String> own = l.get(NAME) == null ? List.of() : names(l.get(NAME));
+        for (String v : f.volumes(k)) {
+            if (v.startsWith("{")) {
+                if (v.contains("_data")) return true;
+                continue;
+            }
+            String src = v.split(":")[0];
+            if (!src.startsWith("./_data") && !src.startsWith("_data")) continue;
+            String n = java.nio.file.Path.of(src).normalize().toString();
+            if (!n.equals("_data") && !n.equals("_data/" + CERTS_DIR) && !n.startsWith("_data/" + CERTS_DIR + "/")) {
+                continue;
+            }
+            boolean ownMount = !own.isEmpty() && l.get(DIR) != null
+                    && n.equals("_data/" + CERTS_DIR + "/" + dirName(own.getFirst()))
+                    && mountsOne(v, "./_data/" + CERTS_DIR + "/" + dirName(own.getFirst()), l.get(DIR));
+            if (!ownMount) return true;
+        }
+        return false;
     }
 
     /** Direktorij imena pod {@code _data/certs}: wildcard {@code *.x} je {@code _wildcard.x} (bez zvjezdice). */
@@ -135,17 +170,19 @@ public final class TlsRequests {
 
     private static boolean mounts(ComposeFile f, String k, String first, String dir) {
         String src = "./_data/" + CERTS_DIR + "/" + dirName(first);
-        String target = dir.length() > 1 ? dir.replaceAll("/+$", "") : dir;
         for (String v : f.volumes(k)) {
-            String[] p = v.split(":");
-            if (p.length >= 2 && p[0].replaceAll("/+$", "").equals(src)
-                    && (p[1].length() > 1 ? p[1].replaceAll("/+$", "") : p[1]).equals(target)
-                    // samo za čitanje: root na nodeu puni direktorij, kontejner u njega ne smije pisati
-                    && p.length == 3 && List.of(p[2].split(",")).contains("ro")) {
-                return true;
-            }
+            if (mountsOne(v, src, dir)) return true;
         }
         return false;
+    }
+
+    /** Točno {@code src:dir:ro} (samo za čitanje: root na nodeu puni direktorij, kontejner u njega ne smije pisati). */
+    private static boolean mountsOne(String v, String src, String dir) {
+        String target = dir.length() > 1 ? dir.replaceAll("/+$", "") : dir;
+        String[] p = v.split(":");
+        return p.length == 3 && p[0].replaceAll("/+$", "").equals(src)
+                && (p[1].length() > 1 ? p[1].replaceAll("/+$", "") : p[1]).equals(target)
+                && List.of(p[2].split(",")).contains("ro");
     }
 
     private static List<String> names(String raw) {
