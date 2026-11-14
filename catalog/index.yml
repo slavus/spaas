@@ -68,3 +68,13 @@ entries:
     license: AGPL-3.0-only
     source: https://github.com/dani-garcia/vaultwarden
     homepage: https://github.com/dani-garcia/vaultwarden
+  - id: uptime-kuma
+    version: 2.5.8
+    status: stable
+    path: templates/uptime-kuma
+    sha256:
+      template.yml: 185967b50cab2b99f1e9fa145450912327c40eb21b7e0a34ff429675b8c910a3
+      compose.yml: ae117d43bc3680c1dab235f1e00140c18fde6940dfd734bf70d03bbd376d23bb
+    license: MIT
+    source: https://github.com/louislam/uptime-kuma
+    homepage: https://uptime.kuma.pet
