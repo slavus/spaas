@@ -114,6 +114,9 @@ entries:
     sha256:
       template.yml: <hex>
       compose.yml: <hex>
+    license: AGPL-3.0-or-later                    # optional: SPDX licence of the application
+    source: https://github.com/nextcloud/server   # optional: source repository (https)
+    homepage: https://nextcloud.com               # optional: project home page (https)
 ```
 
 An error in the index as a whole (unknown key, other format version, too many entries) rejects the catalogue; an error
@@ -125,3 +128,24 @@ together with `.source.yml` (catalogue, URL, ref, commit, version, status and ch
 
 The directory `catalog/` of this repository is the start of the public catalogue (nextcloud, gitea, opencloud, all
 `draft`); those templates are not built into the controller.
+
+### Testing a catalogue template
+
+`CatalogTemplateE2EIT` runs catalogue templates on the demo cluster (`dev/demo/up.sh` must be running). For each id it
+checks the files against `sha256` in `index.yml`, pushes them to `templates/<id>/` of the cluster repository, creates
+the service on `node-1` with the domain `<id>.northwind.example`, then: HTTPS through Caddy, write a value, backup,
+remove the value, restore, read the value again, delete the service. It also records the peak memory of the
+service's containers (basis for `minMemoryMb`: peak + 25 %).
+
+```sh
+dev/demo/up.sh
+MAVEN_OPTS=-Xmx768m controller/mvnw -f controller/pom.xml test-compile failsafe:integration-test failsafe:verify \
+  -DskipITs=false -Dquarkus.quinoa=false -Dit.test=CatalogTemplateE2EIT -Dspaas.it.templates=nextcloud,gitea   # default: every draft entry
+```
+
+What to check per template is in `controller/src/test/java/net/slavus/spaas/e2e/templates/<id>.probe.yml`: `check`
+(the app answers), `write`, `read` and `remove` (the value that must survive backup and restore). Each step is either
+`http` (through Caddy: `method`, `path`, `user`, `password`, `body`, `headers`, `status`, `contains`) or `exec`
+(`docker compose exec` on the node: `container`, `user`, `command`, `contains`). `${marker}`, `${name}`, `${domain}`
+and `${credential:KEY}` (initial credentials from the create response) are replaced. Results go to
+`controller/target/catalog-e2e.txt`.

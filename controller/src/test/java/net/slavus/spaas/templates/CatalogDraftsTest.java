@@ -3,6 +3,7 @@ package net.slavus.spaas.templates;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -87,6 +88,54 @@ class CatalogDraftsTest {
                         e.id() + "/" + f);
             }
         }
+    }
+
+    private static final String SHA = "a".repeat(64);
+
+    private static String entry(String extra) {
+        return """
+                name: t
+                version: 1
+                entries:
+                  - id: app
+                    version: 1.0.0
+                    status: draft
+                    path: templates/app
+                %s    sha256: {template.yml: %s, compose.yml: %s}
+                """.formatted(extra, SHA, SHA);
+    }
+
+    /** Licenca, izvor (repo) i početna stranica aplikacije: opcionalni ključevi unosa. */
+    @Test
+    void indexAcceptsLicenseSourceHomepage() {
+        CatalogIndex idx = CatalogIndex.parse(entry("""
+                    license: AGPL-3.0-or-later
+                    source: https://github.com/nextcloud/server
+                    homepage: https://nextcloud.com
+                """).getBytes(StandardCharsets.UTF_8), 10);
+        CatalogIndex.Entry e = idx.entries().get(0);
+        assertEquals(List.of(), e.problems());
+        assertEquals("AGPL-3.0-or-later", e.license());
+        assertEquals("https://github.com/nextcloud/server", e.source());
+        assertEquals("https://nextcloud.com", e.homepage());
+
+        CatalogIndex.Entry bare = CatalogIndex.parse(entry("").getBytes(StandardCharsets.UTF_8), 10).entries().get(0);
+        assertEquals(List.of(), bare.problems());
+        assertNull(bare.license());
+
+        CatalogIndex.Entry bad = CatalogIndex.parse(entry("""
+                    source: http://example.com/repo
+                    homepage: javascript:alert(1)
+                """).getBytes(StandardCharsets.UTF_8), 10).entries().get(0);
+        assertEquals(2, bad.problems().size(), bad.problems().toString());
+    }
+
+    @Test
+    void unknownKeyStillRejected() {
+        CatalogIndex.Entry e = CatalogIndex.parse(entry("""
+                    licence: MIT
+                """).getBytes(StandardCharsets.UTF_8), 10).entries().get(0);
+        assertEquals(List.of("nepoznat ključ licence"), e.problems());
     }
 
     @Test
