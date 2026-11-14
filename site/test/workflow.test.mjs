@@ -71,6 +71,13 @@ test('lhciAssertsAll98', () => {
 	assert.match(read('../scripts/lhci-local.sh'), /preset=desktop/);
 });
 
+test('lhciMedianOfThreeRuns', () => {
+	// jedan run treperi na sporijem runneru; ocjenjuje se medijan triju
+	assert.equal(lhrc.ci.collect.numberOfRuns, 3);
+	for (const c of CATEGORIES) assert.equal(lhrc.ci.assert.assertions[`categories:${c}`][1].aggregationMethod, 'median', c);
+	assert.match(read('../scripts/lhci-local.sh'), /isRepresentativeRun/);
+});
+
 test('lhciCoversRequiredPages', () => {
 	const urls = lhrc.ci.collect.url.map((u) => new URL(u).pathname.replace(/^\/spaas/, ''));
 	for (const p of REQUIRED_PAGES) assert.ok(urls.includes(p), p);
