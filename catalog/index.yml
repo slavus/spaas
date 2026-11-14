@@ -171,3 +171,13 @@ entries:
     license: MIT
     source: https://github.com/atuinsh/atuin
     homepage: https://atuin.sh
+  - id: syncthing-relay
+    version: 2.1.7
+    status: stable
+    path: templates/syncthing-relay
+    sha256:
+      template.yml: d828c567ab6ace62e8833280d0d9fab214f0c73b26beaa5d31a4fcb313e3a9bc
+      compose.yml: 271848b90851b1f212fe29266df7ad9d7b9ca2e51dd5a2c78d2dc0047e33bcca
+    license: MPL-2.0
+    source: https://github.com/syncthing/syncthing
+    homepage: https://syncthing.net

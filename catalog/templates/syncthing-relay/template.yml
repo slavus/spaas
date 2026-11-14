@@ -1,0 +1,16 @@
+name: Syncthing relay and discovery
+description: Private Syncthing relay and discovery servers
+expose:
+  container: relay
+  port: 22070
+backup:
+  mode: app-stop
+minMemoryMb: 64
+notes: >-
+  The domain shows the relay status (/status). Syncthing devices reach both servers over L4 routes, which you add in
+  the service settings: port 22067, no TLS (plain TCP), container relay, port 22067; and port 8443, TLS passthrough,
+  SNI <domain>, container discovery, port 8443 (on the edge node also add the discovery container to the edge network
+  in compose.yml, as the route requires). The relay does not join the public pool. Its device ID is in the relay
+  log ("URI: relay://..."); the discovery server's ID is in its log too. In Syncthing set the relay as
+  relay://<domain>:22067/?id=<relay ID> in Listen Addresses and the discovery server as
+  https://<domain>:8443/?id=<discovery ID> in Global Discovery Servers.

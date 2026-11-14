@@ -1,0 +1,20 @@
+# CatalogTemplateE2EIT: Syncthing relay + discovery (files). Domena pokazuje status relaya. Podatak za backup je
+# identitet relaya (cert.pem, iz njega je ID uređaja): remove briše ključeve i gasi relay, koji pri ponovnom
+# pokretanju stvara novi.
+timeoutSec: 300
+check:
+  http: {path: /status, status: 200, contains: '"bytesProxied"'}
+write:
+  exec:
+    container: relay
+    command: [sha256sum, /var/strelaysrv/cert.pem]
+    capture: {FP: '^([0-9a-f]{64})'}
+read:
+  exec:
+    container: relay
+    command: [sha256sum, /var/strelaysrv/cert.pem]
+    contains: '${var:FP}'
+remove:
+  exec:
+    container: relay
+    command: [sh, -c, 'rm -f /var/strelaysrv/cert.pem /var/strelaysrv/key.pem && kill 1']
