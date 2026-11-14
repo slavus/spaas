@@ -97,10 +97,14 @@ class CatalogTemplateE2EIT {
      * login: {http: {method: POST, path: /api/login, body: '...', capture: {TOKEN: '"token":"([^"]+)"'}}}
      *                            # neobavezno: prije svakog write, read i remove (token za ${var:TOKEN})
      * ldap: {...}                # neobavezno: spaas se spaja na servis kao vanjski LDAP ({@link Ldap})
+     * env: {KEY: '${random}'}    # neobavezno: varijable koje predložak namjerno nema (npr. admin API ključ), dodane
+     *                            # u .env kao tajne odmah nakon stvaranja; vrijednost je zatim ${credential:KEY}
      * </pre>
+     *
+     * {@code ${random}} je 32 hex znaka, isti za cijelo pokretanje.
      */
     record Probe(Integer timeoutSec, Step check, List<Step> setup, Step login, Step write, Step read, Step remove,
-            Ldap ldap) {}
+            Ldap ldap, Map<String, String> env) {}
 
     /**
      * Servis kao vanjski LDAP spaasa (Postavke → LDAP): nakon {@code setup} L4 ruta {@code 636 → container:port}
@@ -142,6 +146,20 @@ class CatalogTemplateE2EIT {
         optional.add(p.login());
         for (Step s : optional) {
             assertTrue(s == null || (s.http() == null) != (s.exec() == null), id + ": korak je http ili exec");
+        }
+        optional.addAll(List.of(p.check(), p.write(), p.read(), p.remove()));
+        for (Step s : optional) {
+            Exec e = s == null ? null : s.exec();
+            if (e == null) {
+                continue;
+            }
+            assertTrue(e.command() != null && !e.command().isEmpty(), id + ": exec bez command");
+            if (Boolean.TRUE.equals(e.node())) {
+                assertTrue(e.container() == null && e.user() == null,
+                        id + ": exec s node: true ide na nodeu, bez container i user");
+            } else {
+                assertNotNull(e.container(), id + ": exec bez node: true treba container");
+            }
         }
         return p;
     }
@@ -221,8 +239,13 @@ class CatalogTemplateE2EIT {
             vars.put("domain", domain);
             vars.put("now", Long.toString(java.time.Instant.now().getEpochSecond()));
             vars.put("marker", "spaas-it-" + HexFormat.of().formatHex(java.security.SecureRandom.getSeed(6)));
+            vars.put("random", HexFormat.of().formatHex(java.security.SecureRandom.getSeed(16)));
             assertTrue(created.path("applied").asBoolean(), created.toPrettyString());
             awaitJob(created.get("jobId").asText(), timeout.plusMinutes(5));
+            if (probe.env() != null) {
+                say(id, "dodatne varijable za probe: " + probe.env().keySet());
+                addEnv(name, probe.env(), vars);
+            }
 
             say(id, "HTTPS kroz Caddy");
             awaitStep(id, "check", probe.check(), vars, name, domain, timeout);
@@ -246,8 +269,8 @@ class CatalogTemplateE2EIT {
 
             say(id, "brisanje podatka");
             assertStep(id, "remove", probe.login(), probe.remove(), vars, name, domain);
-            assertFalse(run(probe.login(), probe.read(), vars, name, domain).ok(),
-                    id + ": podatak je i dalje tu nakon remove");
+            // brisanje može biti asinkrono (npr. wakapi clear_data vraća 202): read mora prestati uspijevati
+            awaitGone(id, probe, vars, name, domain, Duration.ofMinutes(1));
 
             say(id, "povratak backupa " + ts);
             Map<String, Object> restore = new LinkedHashMap<>();
@@ -272,6 +295,59 @@ class CatalogTemplateE2EIT {
             removeLeftover(name);
             result(id, entry.version(), passed, start, mem.peakMb());
         }
+    }
+
+    /** Nakon {@code remove}: {@code read} ne uspijeva (ponavlja se dok podatak ne nestane). */
+    private static void awaitGone(String id, Probe probe, Map<String, String> vars, String name, String domain,
+            Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        Outcome o;
+        do {
+            o = run(probe.login(), probe.read(), vars, name, domain);
+            if (!o.ok()) {
+                return;
+            }
+            Thread.sleep(3000);
+        } while (System.nanoTime() < deadline);
+        fail(id + ": podatak je i dalje tu " + timeout.toSeconds() + " s nakon remove: " + o.detail());
+    }
+
+    /**
+     * Varijable iz {@code env} probea u .env servisa (kao tajne) kroz isto spremanje kao kartica .env, s primjenom;
+     * vrijednost je zatim {@code ${credential:KEY}}.
+     */
+    private static void addEnv(String name, Map<String, String> add, Map<String, String> vars) throws Exception {
+        JsonNode detail = get("/api/services/" + name);
+        List<Map<String, Object>> env = new ArrayList<>();
+        for (JsonNode e : detail.path("env")) {
+            assertFalse(add.containsKey(e.get("key").asText()), name + ": " + e.get("key").asText() + " već je u .env");
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("key", e.get("key").asText());
+            // tajne dolaze bez vrijednosti; null zadržava staru
+            m.put("value", e.hasNonNull("value") ? e.get("value").asText() : null);
+            m.put("secret", e.path("secret").asBoolean());
+            m.put("comment", e.hasNonNull("comment") ? e.get("comment").asText() : null);
+            env.add(m);
+        }
+        for (Map.Entry<String, String> a : add.entrySet()) {
+            String value = sub(a.getValue(), vars);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("key", a.getKey());
+            m.put("value", value);
+            m.put("secret", true);
+            env.add(m);
+            vars.put("credential:" + a.getKey(), value);
+        }
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("spec", JSON.convertValue(detail.get("spec"), Map.class));
+        req.put("compose", detail.get("compose").asText());
+        req.put("env", env);
+        req.put("envFooter", detail.hasNonNull("envFooter") ? detail.get("envFooter").asText() : null);
+        req.put("message", name + ": E2E, varijable za probe");
+        req.put("apply", true);
+        req.put("expectedHead", detail.get("head").asText());
+        JsonNode saved = ok("PUT", "/api/services/" + name, req);
+        assertTrue(saved.path("applied").asBoolean(), saved.toPrettyString());
     }
 
     /** Trajanje i vršna memorija (i za neuspjeh: memorija do pada je i dalje korisna) u target/catalog-e2e.txt. */

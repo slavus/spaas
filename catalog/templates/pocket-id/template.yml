@@ -5,20 +5,19 @@ expose:
   port: 1411
 backup:
   mode: online
-secrets: [ENCRYPTION_KEY, STATIC_API_KEY]
+secrets: [ENCRYPTION_KEY]
 env:
   APP_URL: https://${domain}
   ENCRYPTION_KEY: ${secret:ENCRYPTION_KEY}
   # Caddy on the edge passes the client address
   TRUST_PROXY: "true"
   ANALYTICS_DISABLED: "true"
-  # admin API key (header X-API-Key) for automation; remove it from .env if you do not need it
-  STATIC_API_KEY: ${secret:STATIC_API_KEY}
-credentials: [STATIC_API_KEY]
 minMemoryMb: 64
 firstRunWarning: true
 notes: >-
   Open https://<domain>/setup right away: the first visitor creates the admin account and its passkey. The OpenID
   Connect issuer is https://<domain> (discovery at /.well-known/openid-configuration); add clients in the admin UI.
-  STATIC_API_KEY is a full admin key for the REST API (header X-API-Key); delete STATIC_API_KEY from the service's
-  .env if you do not use it.
+  The REST API has no key by default. For automation add STATIC_API_KEY=<a long random value> on the service's .env
+  tab and save; requests then send it in the X-API-Key header. Whoever holds that key is admin: it bypasses
+  passkeys, never expires and keeps working after admin accounts are deleted, so remove it again when you no longer
+  need it.

@@ -158,17 +158,21 @@ MAVEN_OPTS=-Xmx768m controller/mvnw -f controller/pom.xml test-compile failsafe:
 ```
 
 What to check per template is in `controller/src/test/java/net/slavus/spaas/e2e/templates/<id>.probe.yml`: `check`
-(the app answers), `write`, `read` and `remove` (the value that must survive backup and restore). Each step is either
+(the app answers), `write`, `read` and `remove` (the value that must survive backup and restore; after `remove` the
+test retries `read` for up to a minute until it fails, since some apps delete asynchronously). Each step is either
 `http` (through Caddy: `method`, `path`, `user`, `password`, `body`, `headers`, `status`, `contains`) or `exec`
 (`docker compose exec` on the node: `container`, `user`, `command`, `contains`; with `node: true` the `command` runs
-on the node itself in the service directory, for images without a shell, e.g. deleting the database and running
-`docker compose restart`). Optional `setup` (a list of steps run
-once after the first `check`, e.g. creating the first user) and `login` (run before every `write`, `read` and
-`remove`) cover apps that need an account or a token. A step can `capture` values (`{KEY: regex}`, first group, from
-the response headers and body or the command output) for later steps as `${var:KEY}`. `${marker}`, `${name}`,
-`${domain}`, `${now}` (Unix time in seconds when the test started) and `${credential:KEY}` (initial credentials from the create response) are replaced. An optional `ldap` block
-(`container`, `port`, `bindDn`, `bindPassword`, `userBase`, optional `groupBase`, `group`, `user`, `password`) makes
-the test connect spaas to the service as its external LDAP after `setup`: an L4 route 636 → `container:port` (TLS
-terminate, SNI = the service domain), Caddy's internal CA as `caCertPem`, the settings through `/api/ldap` with `group`
-mapped to `viewer`; `user` must then log in to spaas, before the backup and again after the restore. Results go to
+on the node itself in the service directory, without `container` and `user`, for images without a shell, e.g. deleting
+the database and running `docker compose restart`). Optional `setup` (a list of steps run once after the first
+`check`, e.g. creating the first user) and `login` (run before every `write`, `read` and `remove`) cover apps that
+need an account or a token. A step can `capture` values (`{KEY: regex}`, first group, from the response headers and
+body or the command output) for later steps as `${var:KEY}`. `${marker}`, `${name}`, `${domain}`, `${now}` (Unix time
+in seconds when the test started), `${random}` (32 hex characters per run) and `${credential:KEY}` (initial
+credentials from the create response) are replaced. An optional `env` map (`{KEY: value}`) adds variables the template
+deliberately leaves out, such as an admin API key, to the service's `.env` as secrets right after it is created (the
+same save as the `.env` tab, applied); each value is then `${credential:KEY}`. An optional `ldap` block (`container`,
+`port`, `bindDn`, `bindPassword`, `userBase`, optional `groupBase`, `group`, `user`, `password`) makes the test
+connect spaas to the service as its external LDAP after `setup`: an L4 route 636 → `container:port` (TLS terminate,
+SNI = the service domain), Caddy's internal CA as `caCertPem`, the settings through `/api/ldap` with `group` mapped to
+`viewer`; `user` must then log in to spaas, before the backup and again after the restore. Results go to
 `controller/target/catalog-e2e.txt`.

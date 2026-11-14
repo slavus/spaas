@@ -1,7 +1,8 @@
 # CatalogTemplateE2EIT: Pocket ID (sqlite). check: OIDC discovery s issuerom https://<domena> (Host bez porta demo
 # Caddyja; capture pada ako issuer ima port ili putanju). Podatak za backup je korisnik stvoren kroz REST API sa
-# STATIC_API_KEY (prijava je samo passkeyem).
+# STATIC_API_KEY (prijava je samo passkeyem). Predložak ključ namjerno nema (trajni admin ključ); dodaje ga probe.
 timeoutSec: 300
+env: {STATIC_API_KEY: '${random}'}
 check:
   http:
     path: /.well-known/openid-configuration
