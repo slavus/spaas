@@ -276,18 +276,6 @@ entries:
     license: MIT
     source: https://github.com/henrygd/beszel
     homepage: https://beszel.dev
-  # metabase: projekt je open-core (direktorij enterprise/ pod komercijalnom licencom), ali image metabase/metabase
-  # je prema LICENSE.txt v0.65.2.4 izdan pod AGPL i potpuno radi; plaćeni su samo SAML/JWT, sandboxing i slično.
-  - id: metabase
-    version: 0.65.2.4
-    status: stable
-    path: templates/metabase
-    sha256:
-      template.yml: 7f2648bd3c2170592a9ff4befbff6c6efd75cd51f45ace85102bc5ce41cfdcc7
-      compose.yml: 3e54ef9c12ed3f4ead829eb57b620821284f6eaf234fb21d20c27f779dbe256c
-    license: AGPL-3.0-only
-    source: https://github.com/metabase/metabase
-    homepage: https://www.metabase.com
   - id: immich
     version: 3.3.5
     status: stable

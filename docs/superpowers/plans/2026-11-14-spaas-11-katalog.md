@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Popis (31; outline izbačen zbog BSL-1.1, odluka korisnika): nextcloud, opencloud, gitea (postojeći nacrti) + forgejo, vaultwarden, uptime-kuma, memos, microbin, lldap, authelia, pocket-id, dex, woodpecker, crow-ci, wakapi, atuin, filebrowser, syncthing-relay (relay + discovery), paperless-ngx, bookstack, vikunja, miniflux, readeck, immich, metabase, gatus, beszel, blocky, lemmy. (Ime id-a = ime direktorija, valjano ime servisa.)
+- Popis (30; outline izbačen zbog BSL-1.1, metabase jer je open-core — iznimka je samo Gitea; odluke korisnika): nextcloud, opencloud, gitea (postojeći nacrti) + forgejo, vaultwarden, uptime-kuma, memos, microbin, lldap, authelia, pocket-id, dex, woodpecker, crow-ci, wakapi, atuin, filebrowser, syncthing-relay (relay + discovery), paperless-ngx, bookstack, vikunja, miniflux, readeck, immich, gatus, beszel, blocky, lemmy. (Ime id-a = ime direktorija, valjano ime servisa.)
 - `catalog/templates/gitea/` je trenutno otvoren u korisnikovom editoru (`.template.yml.kate-swp`): ne mijenjati ga dok swap datoteka postoji; ako postoji kad val 1 dođe do gitee, preskočiti giteu i javiti.
 - Slike: točan tag (nikad `latest`), službeni image projekta; verzija u `index.yml` = verzija aplikacije.
 - Pravila composea i kataloga iz `docs/guide/templates.md` vrijede bez iznimke (bind mountovi pod `./_data`, bez objavljenih portova, `internal`/`edge` mreže, limiti, `spaas.backup` labela, bez host pristupa). Predložak koji treba host pristup (npr. Beszel agent) dijeli se: u katalog ide samo dio bez host pristupa, a ostatak se dokumentira kao ručni korak u `notes` — nikad iznimka u pravilima.
@@ -53,7 +53,7 @@
 ### Task 5: Val 4 — dokumenti i rad: paperless-ngx, bookstack, (outline uklonjen), vikunja, miniflux, readeck
 - [ ] Kao Task 2. Outline: S3 preko garagea na istom klasteru (notes: korak povezivanja), OIDC preko jednog od providera iz vala 2 u notes.
 
-### Task 6: Val 5 — teže i infrastruktura: immich, metabase, gatus, beszel, blocky, lemmy
+### Task 6: Val 5 — teže i infrastruktura: immich, gatus, beszel, blocky, lemmy
 - [ ] Kao Task 2. Blocky: DNS kroz L4 rutu 53/udp+tcp (notes + upozorenje o otvorenom resolveru). Beszel: hub u katalogu, agent ručno (notes). Immich: ML servis opcionalan (zasebni compose profil nije dopušten ⇒ dokumentirati ili isključiti).
 - [ ] IT nadogradnje za 3 predloška (vaultwarden, memos, miniflux): N → N+1 kroz tok nadogradnje.
 
