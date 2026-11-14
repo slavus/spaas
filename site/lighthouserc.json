@@ -7,6 +7,7 @@
       "url": [
         "http://127.0.0.1:4329/spaas/",
         "http://127.0.0.1:4329/spaas/compare/",
+        "http://127.0.0.1:4329/spaas/catalog/",
         "http://127.0.0.1:4329/spaas/press/",
         "http://127.0.0.1:4329/spaas/docs/",
         "http://127.0.0.1:4329/spaas/docs/guide/getting-started/",

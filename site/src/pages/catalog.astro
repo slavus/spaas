@@ -1,0 +1,112 @@
+---
+// Katalog predložaka (plan 11, Task 7). Podaci dolaze samo iz catalog/index.yml i templates/<id>/template.yml
+// (src/data/catalog.mjs); ovdje je samo prikaz.
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { loadCatalog } from '../data/catalog.mjs';
+import { REPO_URL, withBase } from '../data/site';
+
+const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, 'en');
+const all = loadCatalog();
+const stable = all.filter((t) => t.status === 'stable').sort(byName);
+const drafts = all.filter((t) => t.status !== 'stable').sort(byName);
+const ram = (mb: number) => (mb >= 1024 ? `${mb} MB (${(mb / 1024).toFixed(mb % 1024 ? 1 : 0)} GB)` : `${mb} MB`);
+const host = (url: string) => url.replace(/^https:\/\//, '').replace(/\/$/, '');
+const groups = [
+	{ id: 'stable', title: 'Stable', items: stable, lead: 'Installed, written to, backed up and restored on a real node by the end-to-end test.' },
+	{ id: 'drafts', title: 'Drafts', items: drafts, lead: 'Best effort, not yet passed the end-to-end test. Read the notes before you rely on one.' },
+];
+---
+
+<StarlightPage
+	frontmatter={{
+		title: 'Template catalogue',
+		description: `${all.length} ready-made spaas service templates: open source apps with their license, source, minimum memory and test status.`,
+		template: 'splash',
+	}}
+	hasSidebar={false}
+>
+	<p class="lead">
+		Ready-made templates for open source apps. Pick one in the new service dialog: spaas fills in the Compose file,
+		generates the secrets, sets up backups and puts the app behind HTTPS on its own domain.
+	</p>
+	<p class="counts">
+		<strong>{stable.length} stable</strong>, {drafts.length} {drafts.length === 1 ? 'draft' : 'drafts'}. Every app
+		is open source; open-core projects are left out, with Gitea as the one exception. How to use a catalogue or run
+		your own: <a href={withBase('docs/guide/templates/#catalogues')}>Service templates</a>.
+	</p>
+
+	{groups.filter((g) => g.items.length).map((g) => (
+		<section aria-labelledby={`h-${g.id}`}>
+			<h2 id={`h-${g.id}`}>{g.title}</h2>
+			<p class="glead">{g.lead}</p>
+			<div class="grid">
+				{g.items.map((t) => (
+					<article id={`t-${t.id}`} class="card">
+						<header>
+							<h3>{t.name}</h3>
+							<span class:list={['status', t.status]}>{t.status}</span>
+						</header>
+						<p class="desc">{t.description}</p>
+						{t.summary && <p class="note">{t.summary}</p>}
+						<dl>
+							<div><dt>Version</dt><dd>{t.version}</dd></div>
+							<div><dt>License</dt><dd>{t.license}</dd></div>
+							<div><dt>Min RAM</dt><dd>{ram(t.minMemoryMb)}</dd></div>
+						</dl>
+						<p class="links">
+							<a href={t.source} rel="noopener">Source<span class="sr"> code of {t.name}</span></a>
+							{t.homepage && <a href={t.homepage} rel="noopener">{host(t.homepage)}</a>}
+							<a href={`${REPO_URL}/tree/main/catalog/templates/${t.id}`} rel="noopener">Template<span class="sr"> files for {t.name}</span></a>
+						</p>
+					</article>
+				))}
+			</div>
+		</section>
+	))}
+</StarlightPage>
+
+<style>
+	.lead { font-size: 1.1rem; max-width: 62ch; }
+	.counts { color: var(--site-muted); max-width: 70ch; }
+	.counts strong { color: var(--site-text); }
+	.glead { color: var(--site-muted); margin-top: 0.25rem; }
+	.grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+		gap: 1rem;
+		margin-top: 1rem;
+	}
+	.card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.6rem;
+		margin: 0;
+		padding: 1rem 1.1rem;
+		border: 1px solid var(--site-border);
+		background: var(--site-panel);
+	}
+	.card > * { margin: 0; }
+	.card header { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; }
+	.card h3 { margin: 0; font-family: var(--cond); font-size: 1.35rem; line-height: 1.15; }
+	.status {
+		flex: none;
+		font-size: 0.7rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		padding: 0.1rem 0.45rem;
+		border: 1px solid currentColor;
+	}
+	.status.stable { color: var(--site-text); box-shadow: inset 3px 0 0 var(--ok); padding-left: 0.6rem; }
+	.status.draft { color: var(--site-muted); border-style: dashed; }
+	.desc { color: var(--site-text); }
+	.note { color: var(--site-muted); font-size: 0.875rem; overflow-wrap: anywhere; }
+	.card > dl { display: flex; flex-wrap: wrap; gap: 0.35rem 1.25rem; font-size: 0.8rem; margin-top: auto; }
+	.card dl div { margin: 0; }
+	.card dl dt { color: var(--site-muted); font-weight: 400; margin: 0; }
+	.card dl dd { margin: 0; padding: 0; font-family: var(--mono); }
+	.links { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; font-size: 0.85rem; padding-top: 0.6rem; border-top: 1px solid var(--site-border); }
+	.links a { overflow-wrap: anywhere; }
+	.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+	section + section { margin-top: 2.5rem; }
+</style>
