@@ -288,3 +288,13 @@ entries:
     license: AGPL-3.0-only
     source: https://github.com/metabase/metabase
     homepage: https://www.metabase.com
+  - id: immich
+    version: 3.3.5
+    status: stable
+    path: templates/immich
+    sha256:
+      template.yml: 02f57c2251a08cc547a3dc0f3a58f25f56ec8a6bfcf6d807603e1ca1c46ce012
+      compose.yml: 4523dcd8555aca7f73a47630a2160d955647225f094656c47bf81c56a691641e
+    license: AGPL-3.0-only
+    source: https://github.com/immich-app/immich
+    homepage: https://immich.app
