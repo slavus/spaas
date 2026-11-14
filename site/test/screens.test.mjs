@@ -30,9 +30,8 @@ test('manifestHasRequiredScreens', () => {
 	for (const id of REQUIRED) {
 		assert.equal(byId.get(id)?.theme, 'light', `${id}: nema svijetle varijante`);
 	}
-	for (const id of ['topology', 'services', 'metrics-node']) {
-		assert.equal(byId.get(`${id}-dark`)?.theme, 'dark', `${id}: nema tamne varijante (${id}-dark)`);
-	}
+	// GUI nema tamni način: tamne varijante bi bile kopije svijetlih
+	assert.deepEqual(manifest.filter((s) => s.theme !== 'light').map((s) => s.id), []);
 });
 
 test('everyReferencedScreenExists', () => {

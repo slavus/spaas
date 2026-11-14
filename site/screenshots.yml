@@ -2,6 +2,9 @@
 # slike su u src/assets/screens/<id>.png (2x), a src/data/screens.ts se generira odavde.
 # Putovi su relativni na DEMO_URL (samo http://127.0.0.1:18080). Sadržaj upućuje na slike kroz
 # <Screen id="…"> ili ![alt](screen:<id>).
+# GUI nema tamni način, pa su svi zasloni svijetli (theme: light).
+# Mock podaci (akcija mock, izmišljeni): setup-wizard (/api/setup, demo je već postavljen) i self-upgrade
+# (/api/system/upgrade, demo nema registry izdanja). Svi ostali zasloni prikazuju stvarno stanje demo klastera.
 screens:
   - id: login
     path: /
@@ -22,24 +25,10 @@ screens:
       - waitFor: text=caddy on edge
     alt: The overview page with the cluster topology. Caddy on the edge node routes the internet to node-1 (api, docs, postgres, web) and node-2 (garage, mail) over WireGuard; api has a yellow drift frame.
 
-  - id: topology-dark
-    path: /
-    viewport: { w: 1440, h: 900 }
-    theme: dark
-    actions:
-      - waitFor: text=caddy on edge
-    alt: The overview page with the cluster topology. Caddy on the edge node routes the internet to node-1 (api, docs, postgres, web) and node-2 (garage, mail) over WireGuard; api has a yellow drift frame.
-
   - id: services
     path: /services
     viewport: { w: 1440, h: 680 }
     theme: light
-    alt: The services list for northwind.example with six services, their containers, node, domain, last backup and state. api is in drift, docs is stopped, postgres has an upgrade available.
-
-  - id: services-dark
-    path: /services
-    viewport: { w: 1440, h: 680 }
-    theme: dark
     alt: The services list for northwind.example with six services, their containers, node, domain, last backup and state. api is in drift, docs is stopped, postgres has an upgrade available.
 
   - id: service-detail
@@ -92,12 +81,6 @@ screens:
     path: /nodes/node-1
     viewport: { w: 1440, h: 900 }
     theme: light
-    alt: The node-1 page with its front panel showing CPU, RAM and disk use, and CPU and RAM charts for the last 24 hours against the 75 percent threshold.
-
-  - id: metrics-node-dark
-    path: /nodes/node-1
-    viewport: { w: 1440, h: 900 }
-    theme: dark
     alt: The node-1 page with its front panel showing CPU, RAM and disk use, and CPU and RAM charts for the last 24 hours against the 75 percent threshold.
 
   - id: metrics-service
@@ -183,6 +166,7 @@ screens:
     alt: The command palette opened with Ctrl K over the overview page, filtered to services, nodes and pages that match "pos".
 
   - id: setup-wizard
+    # MOCK: /api/setup (izmišljeni ključ i adrese), jer je demo klaster već postavljen
     path: /setup#northwind-demo-setup-token
     auth: false
     viewport: { w: 1280, h: 800 }
