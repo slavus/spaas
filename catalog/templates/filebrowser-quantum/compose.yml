@@ -1,0 +1,45 @@
+# FileBrowser Quantum reads its configuration from /home/filebrowser/config.yaml (a compose config with inline
+# content: the controller writes only compose.yml, app.yml and .env to the node). The admin password is not in it:
+# FILEBROWSER_ADMIN_PASSWORD comes from .env. Files live in _data/files (the source "files"), users and settings in
+# the SQLite database in _data/data.
+services:
+  filebrowser:
+    image: ghcr.io/gtsteffaniak/filebrowser:2.0.2-stable-slim
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/data:/home/filebrowser/data", "./_data/files:/srv"]
+    configs:
+      - source: filebrowser_yaml
+        target: /home/filebrowser/config.yaml
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /home/filebrowser/data/database.sqlite
+      spaas.owner: "1000:1000"
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+configs:
+  filebrowser_yaml:
+    content: |
+      http:
+        port: 80
+        externalUrl: https://${domain}
+        # Caddy passes the client address, so the login rate limit counts each client
+        trustProxyHeaders: true
+      server:
+        disableUpdateCheck: true
+        sources:
+          - path: /srv
+            name: files
+      auth:
+        adminUsername: admin
+        methods:
+          password:
+            enabled: true
+            minLength: 12
+            signup: false
+networks:
+  internal: {}
+  edge:
+    external: true
