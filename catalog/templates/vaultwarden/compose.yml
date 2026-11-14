@@ -1,0 +1,17 @@
+services:
+  vaultwarden:
+    image: vaultwarden/server:1.37.4
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/data:/data"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /data/db.sqlite3
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+networks:
+  internal: {}
+  edge:
+    external: true
