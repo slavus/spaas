@@ -1,0 +1,43 @@
+---
+title: Environment
+description: The variables in /opt/spaas/.env that configure the spaas controller, and the DNS credentials in Caddy's .env.
+---
+
+## Controller: `/opt/spaas/.env`
+
+`install.sh` writes this file with mode 0600. The controller compose reads it, so a change takes effect after
+`docker compose up -d` in `/opt/spaas`.
+
+| Variable | Meaning |
+|---|---|
+| `SPAAS_CONTROLLER_IMAGE` | Controller image with its version tag. Written by install and by self-upgrade |
+| `SPAAS_IMAGES_PREFIX` | Registry prefix of `spaas-node` and `spaas-caddy`, for example `ghcr.io/slavus`. A fork sets its own |
+| `SPAAS_GUI_PORT` | Host port of the GUI on `127.0.0.1`. Default `8080` (`--gui-port`) |
+| `SPAAS_AGENT_PORT` | Host port of the agent listener. Default `7080` (`--agent-port`). The controller also uses it in the address it gives nodes |
+| `SPAAS_AGENT_BIND` | Address the agent port is published on. Default `0.0.0.0`. Set it to the edge's wg IP on an adopted edge whose firewall spaas does not manage; `wg0` must then be up before Docker |
+| `SPAAS_REPO_URL` | Repository of the cluster, for an install without the wizard |
+| `SPAAS_ADMIN_PASSWORD` | Initial password of the local `admin` account, for an install without the wizard. Remove it after the first login |
+
+While setup mode runs, the file also holds `SPAAS_SETUP_TOKEN`, `SPAAS_SETUP_BASE_PATH`, `SPAAS_SETUP_EDGE_HOSTKEYS`,
+`SPAAS_SETUP_PUBLIC_ADDRESS` and `SPAAS_SETUP_EDGE_PORT`. They are removed once setup is finished.
+
+Your own changes to the controller compose go to `/opt/spaas/compose.override.yml`; install and self-upgrade overwrite
+`compose.yml`.
+
+## Caddy: `<base path>/caddy/.env`
+
+DNS provider credentials, mode 0600. They are never in git and the GUI only shows whether they are set.
+
+| Variable | Provider |
+|---|---|
+| `DNS_API_TOKEN` | `hetzner` and `cloudflare` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` | `route53` |
+
+Change them in Settings → Cluster → DNS. Caddy checks the new values and the old file comes back if Caddy does not
+become healthy.
+
+## Services
+
+Each service has one `.env` shared by all its containers. It is stored in git encrypted (`services/<svc>/.env.age`)
+and written to the node readable only by root. Edit it in the service's **.env** tab; see
+[Services](/spaas/docs/guide/services/#environment-and-secrets).

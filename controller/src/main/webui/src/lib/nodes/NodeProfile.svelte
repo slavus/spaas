@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { profileDescription } from '../builtinText.ts';
 	import { canCluster, viewingAs } from '../access';
 	import { session } from '../session.svelte.ts';
 	import { goto } from '$app/navigation';
@@ -142,7 +143,7 @@
 					disabled={AUTO_PROFILES.includes(p.name)}
 					onchange={(e) => toggle(p.name, e.currentTarget.checked)}
 				/>
-				<label for="np-p-{p.name}"><b>{p.name}</b> <span class="mu">{p.description ?? ''}</span></label>
+				<label for="np-p-{p.name}"><b>{p.name}</b> <span class="mu">{profileDescription(p.name, p.description)}</span></label>
 				<a class="u ed" href="/settings/profiles?p={p.name}">{t('profil.uredi')}</a>
 			</div>
 		{/each}

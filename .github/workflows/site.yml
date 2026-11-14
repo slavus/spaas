@@ -1,0 +1,75 @@
+# Web stranica (site/): testovi, build, copy-lint i Lighthouse CI (≥ 0.98 u svim kategorijama, mobile i desktop) na
+# svaki push na main (samo kad se mijenja site/, upute, brand ili README) i PR; objava na GitHub Pages samo za tag v*
+# ili ručno pokretanje, i samo kad je repo varijabla SPAAS_PAGES_ENABLED=true (postupak: docs/guide/release.md).
+# Akcije su pinane commitom (verzija u komentaru); Dependabot (.github/dependabot.yml) predlaže nove.
+# @lhci/cli i playwright su devDependency (package-lock.json), bez npx dohvata u vrijeme izvođenja.
+# Lokalno isto: npm --prefix site ci && npm --prefix site test && npm --prefix site run build && site/scripts/lhci-local.sh
+name: site
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "site/**"
+      - "docs/guide/**"
+      - "brand/**"
+      - "README.md"
+      - ".github/workflows/site.yml"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      # na tagu v* write-version.mjs upisuje GITHUB_REF_NAME u podnožje (plitki checkout nema tagova)
+      - run: npm run build
+      - run: npm test
+      - run: npm run lint:copy
+      - name: Chromium za Lighthouse (Playwright)
+        run: npx playwright install --with-deps chromium
+      - name: Lighthouse CI (mobile i desktop, ≥ 0.98)
+        run: scripts/lhci-local.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lighthouse
+          path: site/.lighthouseci/
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/dist/
+
+  deploy:
+    needs: build
+    if: vars.SPAAS_PAGES_ENABLED == 'true' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

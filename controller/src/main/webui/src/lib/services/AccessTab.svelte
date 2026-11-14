@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { displayRoleName } from '../settings/rbac';
 	import { can, scopeText, viewingAs } from '../access';
 	import { api, describe, type AccessOptions, type AccessRow } from '../api';
 	import { t } from '../i18n/t';
@@ -134,7 +135,7 @@
 						<tr>
 							<td><b>{r.user}</b></td>
 							<td class="mu">{sourceText(r)}</td>
-							<td>{r.roleName}</td>
+							<td>{displayRoleName(r.role, r.roleName)}</td>
 							<td class="mu">{scopeText(r.scope)}</td>
 							<td class="mu">{originLabel(r)}</td>
 							<td class="act">
@@ -143,7 +144,7 @@
 										type="button"
 										class="u"
 										disabled={locked || busy}
-										aria-label={t('pristup.ukloniZa', { korisnik: r.user, uloga: r.roleName })}
+										aria-label={t('pristup.ukloniZa', { korisnik: r.user, uloga: displayRoleName(r.role, r.roleName) })}
 										onclick={() => revoke(r)}>{t('pristup.ukloni')}</button
 									>
 								{:else if kind === 'ldap'}
@@ -171,7 +172,7 @@
 				</select>
 				<select aria-label={t('pristup.uloga')} bind:value={role} disabled={locked || busy}>
 					{#each options?.roles ?? [] as r (r.id)}
-						<option value={r.id}>{r.name}</option>
+						<option value={r.id}>{displayRoleName(r.id, r.name)}</option>
 					{/each}
 				</select>
 				<Btn variant="dark" disabled={locked || busy || !user || !role} onclick={grant}>{t('pristup.dodijeli')}</Btn>
@@ -187,7 +188,7 @@
 
 <Confirm
 	open={confirmSelf !== null}
-	message={t('pristup.potvrdaSebe', { uloga: confirmSelf?.roleName ?? '' })}
+	message={t('pristup.potvrdaSebe', { uloga: confirmSelf ? displayRoleName(confirmSelf.role, confirmSelf.roleName) : '' })}
 	confirmLabel={t('pristup.ukloni')}
 	onconfirm={() => {
 		const r = confirmSelf;

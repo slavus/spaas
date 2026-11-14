@@ -1,0 +1,141 @@
+---
+// Naslovnica, raspored C: hero s prednjom pločom (Starlight Hero je zamijenjen components/home/Hero.astro),
+// mogućnosti sa screenshotovima, „How it works“, kratka usporedba, FAQ. Podnožje daje Starlight Footer.
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import Features from '../components/home/Features.astro';
+import HowItWorks from '../components/home/HowItWorks.astro';
+import Faq from '../components/home/Faq.astro';
+import { DESCRIPTION, NAME, TAGLINE, withBase } from '../data/site';
+import { softwareApplication } from '../data/jsonld';
+
+Astro.locals.seo = { title: `${NAME}: ${TAGLINE}`, jsonLd: [softwareApplication] };
+
+// Usporedba s kategorijama, ne s proizvodima: tvrdnje o konkretnim alatima (s izvorima) su na /compare/.
+const rows = [
+	{ q: 'What you write', one: 'compose.yml', k8s: 'manifests or Helm charts', spaas: 'compose.yml in git' },
+	{ q: 'Servers', one: 'one', k8s: 'a control plane and workers', spaas: 'an edge and a few nodes' },
+	{ q: 'Backups, routes, metrics', one: 'you script them', k8s: 'separate tools', spaas: 'built in' },
+];
+---
+
+<StarlightPage
+	frontmatter={{ title: NAME, description: DESCRIPTION, template: 'splash', pagefind: false, hero: { title: TAGLINE } }}
+	hasSidebar={false}
+>
+	<div class="home not-content">
+		<Features />
+		<HowItWorks />
+
+		<section class="compare" aria-labelledby="compare-title">
+			<h2 id="compare-title">Where it sits</h2>
+			<p class="intro">
+				Somewhere between a single server with docker compose and a Kubernetes cluster. Closer to the first.
+			</p>
+			<div class="table-wrap">
+				<table>
+					<thead>
+						<tr>
+							<th scope="col"><span class="sr-only">Topic</span></th>
+							<th scope="col">One server</th>
+							<th scope="col">Kubernetes</th>
+							<th scope="col" class="us">spaas</th>
+						</tr>
+					</thead>
+					<tbody>
+						{
+							rows.map((r) => (
+								<tr>
+									<th scope="row">{r.q}</th>
+									<td>{r.one}</td>
+									<td>{r.k8s}</td>
+									<td class="us">{r.spaas}</td>
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+			<p><a class="more" href={withBase('compare/')}>Full comparison, with sources</a></p>
+		</section>
+
+		<Faq />
+	</div>
+</StarlightPage>
+
+<style>
+	:global(:root[data-has-hero]) {
+		--sl-content-width: 72rem;
+	}
+	:global([data-has-hero] .sl-container) {
+		max-width: 72rem;
+	}
+	.home :global(section) {
+		margin-top: 4.5rem;
+	}
+	.home :global(h2) {
+		margin: 0 0 1.5rem;
+		font-family: var(--cond);
+		font-weight: 700;
+		font-size: clamp(2rem, 4vw, 2.75rem);
+		line-height: 1;
+		color: var(--site-text);
+	}
+	.intro {
+		margin: -0.5rem 0 1.5rem;
+		font-size: 0.875rem;
+		color: var(--site-muted);
+	}
+	.table-wrap {
+		overflow-x: auto;
+		border: 1px solid var(--site-border);
+		border-radius: 4px;
+	}
+	table {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 0.8125rem;
+	}
+	th,
+	td {
+		text-align: left;
+		padding: 0.75rem 1rem;
+		border-bottom: 1px solid var(--site-border);
+		vertical-align: top;
+	}
+	tbody tr:last-child > * {
+		border-bottom: 0;
+	}
+	thead th {
+		font-family: var(--cond);
+		font-size: 1.125rem;
+		color: var(--site-text);
+		background: var(--site-panel);
+	}
+	tbody th {
+		font-weight: 400;
+		color: var(--site-muted);
+	}
+	td {
+		color: var(--site-text);
+	}
+	.us {
+		box-shadow: inset 2px 0 0 var(--or);
+	}
+	thead .us {
+		color: var(--site-text);
+	}
+	.more {
+		display: inline-block;
+		margin-top: 1rem;
+		font-size: 0.875rem;
+		color: var(--site-link);
+	}
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+		white-space: nowrap;
+	}
+</style>

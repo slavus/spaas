@@ -22,7 +22,8 @@ const {
 	stableOrder,
 	sshCommand,
 	sshFingerprint,
-	visibleRange
+	visibleRange,
+	rackCpuLabel
 } = await import('./nodes');
 const { default: NodeWizard } = await import('./NodeWizard.svelte');
 const { default: RollingUpdate } = await import('./RollingUpdate.svelte');
@@ -875,5 +876,13 @@ describe('stableOrder', () => {
 		expect(stableOrder(['a', 'b'], [b, a], false).map((n) => n.name)).toEqual(['b', 'a']);
 		// promijenjen skup (novi node): novo sortiranje i pod kursorom
 		expect(stableOrder(['a'], [b, a], true).map((n) => n.name)).toEqual(['b', 'a']);
+	});
+});
+
+describe('rackCpuLabel', () => {
+	it('s poznatim brojem jezgri navodi jezgre, bez njega samo CPU (ne „? cores“)', () => {
+		expect(rackCpuLabel(4)).toBe(t('node.rackCpu', { n: 4 }));
+		expect(rackCpuLabel(null)).toBe('CPU');
+		expect(rackCpuLabel(undefined)).toBe('CPU');
 	});
 });

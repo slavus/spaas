@@ -49,10 +49,27 @@ multi-arch indexes and creates the GitHub release with `install.sh` (stamped wit
 - `spaas-node` and `spaas-caddy` tags are immutable. If the tag is already published with the same context, it is
   skipped; if `images/` changed without a new tag, the release fails.
 - `latest` of the controller moves only forward and never for pre-releases (versions with `-`).
-- **Push release tags one at a time** and wait for the previous release to finish. All releases share one concurrency
+- *Push release tags one at a time* and wait for the previous release to finish. All releases share one concurrency
   group, and GitHub cancels an older waiting run; re-run a cancelled one with "Re-run all jobs".
-- **First release:** the GHCR packages do not exist yet and GHCR answers 403 for them. Set the repository variable
-  `SPAAS_FIRST_RELEASE=true` for the first release, then **remove it**; the workflow fails while it is set and the
+- *First release:* the GHCR packages do not exist yet and GHCR answers 403 for them. Set the repository variable
+  `SPAAS_FIRST_RELEASE=true` for the first release, then *remove it*; the workflow fails while it is set and the
   controller image already has a tag.
-- **Make the GHCR packages public** (or link them to the public repository) after the first push. Otherwise nodes
+- *Make the GHCR packages public* (or link them to the public repository) after the first push. Otherwise nodes
   cannot pull anonymously and fall back to building images, which takes minutes.
+
+## Publishing the website
+
+The website in `site/` is built by `.github/workflows/site.yml` on every pull request and on pushes to `main` that
+touch the site, the guide, the brand assets or the README. Each build runs the tests, the copy lint and Lighthouse
+(mobile and desktop, every category at least 0.98). It deploys to GitHub Pages only for a tag `v*` or a manual run,
+and only when the repository variable `SPAAS_PAGES_ENABLED` is `true`. The first time:
+
+1. Make the repository public.
+2. Cut the first release with `SPAAS_FIRST_RELEASE=true` (see above).
+3. Set the repository variable `SPAAS_PAGES_ENABLED=true` and, under *Settings → Pages*, choose the source
+   *GitHub Actions*.
+4. Run the `site` workflow by hand (*Actions → site → Run workflow*) on `main`.
+5. Remove `SPAAS_FIRST_RELEASE`.
+
+After that, every release tag also publishes the website. Run Lighthouse locally with `site/scripts/lhci-local.sh`
+after `npm --prefix site run build`.

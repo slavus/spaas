@@ -38,7 +38,7 @@ public final class GitRemoteCheck {
 
     private static final String MAIN = Constants.R_HEADS + "main";
     /** Najdulje čekanje mreže po operaciji (s). */
-    private static final int TIMEOUT_S = 30;
+    static final int TIMEOUT_S = 30;
     /** Ukupno trajanje dohvata za provjeru (ms) i najveća veličina privremenog repoa (bajtovi). */
     static final long FETCH_MAX_MS = 60_000;
     static final long FETCH_MAX_BYTES = 64L * 1024 * 1024;

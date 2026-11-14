@@ -1,0 +1,30 @@
+---
+// Screenshot GUI-ja iz demo klastera po id-u iz site/screenshots.yml (src/data/screens.ts).
+// AVIF/WebP sa srcset; lazy osim kad je slika LCP (eager + fetchpriority high).
+import { Picture } from 'astro:assets';
+import { screens } from '../data/screens';
+
+interface Props {
+	id: string;
+	eager?: boolean;
+	sizes?: string;
+	class?: string;
+}
+const { id, eager = false, sizes = '(min-width: 72rem) 72rem, 100vw', class: cls } = Astro.props;
+const s = screens[id];
+if (!s) throw new Error(`<Screen id="${id}">: nema u site/screenshots.yml`);
+const widths = [480, 960, s.width, s.width * 2].filter((w, i, a) => w <= s.width * 2 && a.indexOf(w) === i);
+---
+<Picture
+	src={s.src}
+	alt={s.alt}
+	width={s.width}
+	height={s.height}
+	widths={widths}
+	sizes={sizes}
+	formats={['avif', 'webp']}
+	loading={eager ? 'eager' : 'lazy'}
+	fetchpriority={eager ? 'high' : undefined}
+	decoding="async"
+	class:list={['screen', cls]}
+/>

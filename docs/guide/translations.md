@@ -2,7 +2,7 @@
 
 The GUI is available in 12 languages: Croatian (`hr`), English (`en`), Chinese (`zh`), Hindi (`hi`), Spanish (`es`),
 French (`fr`), Arabic (`ar`, right to left), Portuguese (`pt`), Russian (`ru`), German (`de`), Japanese (`ja`) and
-Italian (`it`). Croatian and English are written by hand. The other ten are **machine translations** and are marked
+Italian (`it`). Croatian and English are written by hand. The other ten are *machine translations* and are marked
 **beta** in the language menus until a native speaker reviews them. Corrections are very welcome.
 
 Messages from the server (validation, job steps, notifications) stay in Croatian. The GUI translates every known
@@ -39,7 +39,7 @@ browser (login page), the browser language if supported, the cluster's default l
 
 ## Adding a key
 
-A new text needs a key in **all 12 catalogues**: write `hr` and `en` by hand and translate the others (they stay
+A new text needs a key in *all 12 catalogues*: write `hr` and `en` by hand and translate the others (they stay
 beta). Components must not contain hard-coded text; `noHardcodedText.test.ts` checks that.
 
 ## Formats

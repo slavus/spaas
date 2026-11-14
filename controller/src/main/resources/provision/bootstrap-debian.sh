@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------------------------------------------
-# Debian obitelj (Debian 12, Ubuntu 22.04 i 24.04): apt, nftables (resurs provision/bootstrap-debian.sh).
+# Debian family (Debian 12, Ubuntu 22.04 and 24.04): apt, nftables (resource provision/bootstrap-debian.sh).
 # ---------------------------------------------------------------------------------------------------------------
 
 CHRONY_UNIT=chrony
@@ -11,9 +11,9 @@ pkg_state() {
   if [ "$s" = installed ]; then echo installed; else echo missing; fi
 }
 
-# needrestart samo ispisuje (NEEDRESTART_MODE=l, NEEDRESTART_SUSPEND=1): apt iz skripte nikad ne restartira usluge
-# (Docker, sshd); confold zadržava lokalne izmjene konfiguracije. Brava dpkg-a (npr. unattended-upgrades) se čeka do
-# 10 min umjesto odmah neuspjeha.
+# needrestart only lists (NEEDRESTART_MODE=l, NEEDRESTART_SUSPEND=1): apt from the script never restarts services
+# (Docker, sshd); confold keeps local configuration changes. The dpkg lock (e.g. unattended-upgrades) is waited for up to
+# 10 min instead of failing right away.
 apt_get() {
   wait_cloud_init
   run env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1 \
@@ -37,10 +37,10 @@ upgrade_system() {
   apt_get -y full-upgrade
 }
 
-# Otisak ključa kojim Docker potpisuje apt repozitorij (docs.docker.com).
+# Fingerprint of the key Docker signs its apt repository with (docs.docker.com).
 DOCKER_APT_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 
-# Ključ se preuzima u privremenu datoteku i postavlja tek kad mu se otisak poklapa.
+# The key is downloaded into a temporary file and installed only when its fingerprint matches.
 docker_apt_key() {
   local id=$1 fprs
   run curl -fsSL "https://download.docker.com/linux/$id/gpg" -o "$TMPD/docker.asc"
@@ -80,12 +80,12 @@ step_repos() {
   fi
 }
 
-# Ulaz filtrira tablica inet spaas (zajednički korak); firewalld na Debianu se ne koristi.
+# Input is filtered by the inet spaas table (shared step); firewalld is not used on Debian.
 firewall_family() {
   :
 }
 
-# needrestart (i iz unattended-upgrades i iz ručnog apt-a) samo popisuje usluge za restart.
+# needrestart (from unattended-upgrades and from manual apt) only lists services to restart.
 system_family() {
   printf '%s\n' \
     '# spaas: needrestart samo ispisuje usluge za restart, ne restartira ih (generirano)' \
@@ -93,15 +93,15 @@ system_family() {
   ensure_file system /etc/needrestart/conf.d/50-spaas.conf 0644 "$TMPD/needrestart.conf"
 }
 
-# unattended-upgrades: samo sigurnosni izvori (popis izvora se briše i postavlja iznova), bez ponovnog pokretanja.
-# Docker repozitorij nije među izvorima, pa se Docker ovdje ne ažurira.
+# unattended-upgrades: security sources only (the source list is cleared and set again), no reboot.
+# The Docker repository is not among the sources, so Docker is not updated here.
 auto_updates() {
   printf '%s\n' \
     '// spaas: automatska ažuriranja (generirano; ne mijenjaj ručno)' \
     'APT::Periodic::Update-Package-Lists "1";' \
     'APT::Periodic::Unattended-Upgrade "1";' > "$TMPD/20auto-upgrades"
   ensure_file system /etc/apt/apt.conf.d/20auto-upgrades 0644 "$TMPD/20auto-upgrades"
-  # shellcheck disable=SC2016 # ${distro_codename} širi unattended-upgrades, ne bash
+  # shellcheck disable=SC2016 # ${distro_codename} is expanded by unattended-upgrades, not bash
   printf '%s\n' \
     '// spaas: samo sigurnosna ažuriranja, bez ponovnog pokretanja (generirano; ne mijenjaj ručno)' \
     '#clear Unattended-Upgrade::Allowed-Origins;' \

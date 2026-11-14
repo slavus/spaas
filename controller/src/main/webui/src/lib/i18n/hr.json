@@ -611,7 +611,10 @@
 		"odgovorIzgubljen": "Ako je servis ipak stvoren, lozinke se mogu preuzeti još jednom (unutar 15 minuta).",
 		"preuzmiLozinke": "Preuzmi lozinke (ako je servis stvoren)",
 		"tim": "Tim",
-		"timOpis": "neobavezno; dodjele s opsegom tim=… obuhvaćaju servis"
+		"timOpis": "neobavezno; dodjele s opsegom tim=… obuhvaćaju servis",
+		"opisiPredlozaka": {
+			"garage": "S3 za interne potrebe, malo resursa"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "radi: {op}",
@@ -2002,7 +2005,14 @@
 		"greske": "Profil nije ispravan:",
 		"neispravnoIme": "Samo mala slova, brojke i '-'.",
 		"potvrdaOdbacivanja": "Profil {ime} ima nespremljene promjene. Odbaciti ih i otvoriti {novi}?",
-		"potvrdaOdbacivanjaDa": "Da, odbaci"
+		"potvrdaOdbacivanjaDa": "Da, odbaci",
+		"opisi": {
+			"base": "Obavezna osnova svakog noda (Docker, ojačani sshd, fail2ban, vatrozid, sistemske postavke)",
+			"db": "Baze podataka (transparent hugepages never, dirty ratio, noatime za mapu servisa)",
+			"edge": "Edge node s Caddyjem (80/tcp, 443/tcp, 443/udp i međuspremnici za HTTP/3)",
+			"small": "Mali node, 16 G RAM-a ili manje (zram 50%, journald 200M, manje paralelnih preuzimanja)",
+			"tools": "Alati za administratora (fish, htop, btop, ncdu, tmux, ripgrep...), MOTD i fish skraćenice"
+		}
 	},
 	"kljucevi": {
 		"opis": "Ključevi iz cluster/ssh-keys/ upisuju se u blok spaas u authorized_keys roota na svim nodeovima. Tuđe linije se ne diraju; uklonjeni ključ nestaje sa svih nodeova.",
@@ -2560,6 +2570,13 @@
 			"servisi": "Servisi",
 			"infrastruktura": "Infrastruktura",
 			"klaster": "Klaster"
+		},
+		"imena": {
+			"admin": "Admin klastera",
+			"operator": "Operater",
+			"owner": "Vlasnik servisa",
+			"dev": "Developer",
+			"viewer": "Čitač"
 		}
 	},
 	"ldapPostavke": {

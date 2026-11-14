@@ -1,0 +1,323 @@
+# Usporedba spaasa s drugim alatima (Task 7). Svaka vrijednost drugog alata osim `no` ima izvor u `rows[].sources`,
+# a taj izvor je i u `tools[].sources`. `no` znači: u službenoj dokumentaciji na dan `checked` nismo našli tu mogućnost.
+# Retci s `better` i `note` su oni u kojima drugi alat ima prednost. Ponovi provjeru prije nego što prođe 30 dana.
+checked: '2026-11-14'
+intro: >-
+  Every claim about another tool links to its official docs or repository, checked on the date above.
+  "No" means we did not find the feature in the official docs that day. If something is wrong or out of date,
+  open an issue and we will fix it.
+
+tools:
+  - id: kubernetes
+    name: Kubernetes
+    url: https://kubernetes.io/
+    license: Apache-2.0
+    sources:
+      - https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm/
+      - https://kubernetes.io/docs/concepts/overview/working-with-objects/
+      - https://kubernetes.io/docs/reference/access-authn-authz/rbac/
+      - https://kubernetes.io/docs/tasks/access-application-cluster/web-ui-dashboard/
+      - https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-upgrade/
+      - https://github.com/kubernetes/kubernetes
+  - id: coolify
+    name: Coolify
+    url: https://coolify.io/
+    license: Apache-2.0
+    sources:
+      - https://coolify.io/docs/get-started/installation
+      - https://github.com/coollabsio/coolify
+      - https://coolify.io/docs/knowledge-base/server/multiple-servers
+      - https://coolify.io/docs/databases/backups
+      - https://coolify.io/docs/knowledge-base/self-update
+  - id: dokploy
+    name: Dokploy
+    url: https://dokploy.com/
+    license: Apache-2.0 with a proprietary directory
+    sources:
+      - https://docs.dokploy.com/docs/core/installation
+      - https://github.com/Dokploy/dokploy
+      - https://docs.dokploy.com/docs/core/cluster
+      - https://docs.dokploy.com/docs/core/applications
+      - https://docs.dokploy.com/docs/core/backups
+      - https://docs.dokploy.com/docs/core/permissions
+      - https://docs.dokploy.com/docs/core/domains
+      - https://docs.dokploy.com/en/docs/core/server/overview
+      - https://github.com/Dokploy/dokploy/blob/canary/LICENSE.MD
+  - id: dokku
+    name: Dokku
+    url: https://dokku.com/
+    license: MIT
+    sources:
+      - https://dokku.com/docs/getting-started/installation/
+      - https://dokku.com/docs/deployment/application-deployment/
+      - https://dokku.com/docs/getting-started/upgrading/
+      - https://github.com/dokku/dokku
+  - id: caprover
+    name: CapRover
+    url: https://caprover.com/
+    license: Apache-2.0 with extra terms
+    sources:
+      - https://caprover.com/docs/get-started.html
+      - https://github.com/caprover/caprover
+      - https://caprover.com/docs/deployments
+      - https://caprover.com/docs/deployments/other/docker-compose
+      - https://caprover.com/docs/server/backup
+      - https://github.com/caprover/caprover/blob/master/CHANGELOG.md
+      - https://github.com/caprover/caprover/blob/master/LICENSE
+  - id: portainer
+    name: Portainer
+    url: https://www.portainer.io/
+    license: zlib (CE), commercial (BE)
+    sources:
+      - https://docs.portainer.io/start/requirements-and-prerequisites
+      - https://github.com/portainer/portainer
+      - https://docs.portainer.io/admin/user/roles
+      - https://docs.portainer.io/user/docker/stacks/add
+      - https://docs.portainer.io/admin/environments/add/docker
+      - https://docs.portainer.io/start/upgrade/docker
+
+rows:
+  - id: multi-node
+    label: Several servers as one cluster
+    better: [kubernetes]
+    note: Kubernetes schedules and scales replicas across very large clusters. spaas runs each service on one node you pick and can move it, nothing more.
+    values:
+      spaas: Edge plus nodes over WireGuard
+      kubernetes: 'yes'
+      coolify: Independent servers, no shared cluster
+      dokploy: Docker Swarm, needs a registry
+      dokku: Single server; K3s scheduler for more
+      caprover: Docker Swarm
+      portainer: Manages Swarm and Kubernetes clusters
+    sources:
+      kubernetes: https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm/
+      coolify: https://coolify.io/docs/knowledge-base/server/multiple-servers
+      dokploy: https://docs.dokploy.com/docs/core/cluster
+      dokku: https://dokku.com/docs/getting-started/installation/
+      caprover: https://github.com/caprover/caprover
+      portainer: https://github.com/portainer/portainer
+
+  - id: small-vps
+    label: Stated minimum for a small VPS
+    better: [dokku, caprover]
+    note: Dokku and CapRover publish a 1 GB minimum. We have not published a measured minimum for spaas yet.
+    values:
+      spaas: No published minimum yet
+      kubernetes: 2 GB RAM per machine, 2 CPUs for the control plane
+      coolify: 2 CPUs, 2 GB RAM, 10 GB disk
+      dokploy: 2 GB RAM, 30 GB disk
+      dokku: 1 GB RAM (Docker scheduler)
+      caprover: 1 GiB RAM, 5 GiB disk
+      portainer: No fixed minimum listed
+    sources:
+      kubernetes: https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm/
+      coolify: https://coolify.io/docs/get-started/installation
+      dokploy: https://docs.dokploy.com/docs/core/installation
+      dokku: https://dokku.com/docs/getting-started/installation/
+      caprover: https://caprover.com/docs/get-started.html
+      portainer: https://docs.portainer.io/start/requirements-and-prerequisites
+
+  - id: app-format
+    label: Application format
+    better: [coolify, dokku]
+    note: Coolify and Dokku build from source (Dockerfile, buildpacks). spaas runs images that are already built.
+    values:
+      spaas: Plain Docker Compose with ready-made images
+      kubernetes: Its own YAML manifests
+      coolify: Compose, Dockerfile, Nixpacks, Railpack, images
+      dokploy: Docker Compose and applications
+      dokku: Buildpacks or Dockerfile
+      caprover: Own definition; Compose import is experimental
+      portainer: Compose stacks
+    sources:
+      kubernetes: https://kubernetes.io/docs/concepts/overview/working-with-objects/
+      coolify: https://github.com/coollabsio/coolify
+      dokploy: https://github.com/Dokploy/dokploy
+      dokku: https://dokku.com/docs/getting-started/installation/
+      caprover: https://caprover.com/docs/deployments/other/docker-compose
+      portainer: https://docs.portainer.io/user/docker/stacks/add
+
+  - id: git-source
+    label: Git as the source of truth
+    values:
+      spaas: Whole desired state in one git repo
+      kubernetes: 'no'
+      coolify: Deploys app code on git push
+      dokploy: Deploys app code on push via webhook
+      dokku: Builds app code on git push
+      caprover: Deploys a definition, an image or from the CLI
+      portainer: Stacks from a git repo, polling or webhook
+    sources:
+      coolify: https://github.com/coollabsio/coolify
+      dokploy: https://docs.dokploy.com/docs/core/applications
+      dokku: https://dokku.com/docs/getting-started/installation/
+      caprover: https://caprover.com/docs/deployments
+      portainer: https://docs.portainer.io/user/docker/stacks/add
+
+  - id: gui
+    label: Web GUI
+    values:
+      spaas: 'yes'
+      kubernetes: Dashboard archived; Headlamp suggested
+      coolify: 'yes'
+      dokploy: 'yes'
+      dokku: Command line only
+      caprover: 'yes'
+      portainer: 'yes'
+    sources:
+      kubernetes: https://kubernetes.io/docs/tasks/access-application-cluster/web-ui-dashboard/
+      coolify: https://github.com/coollabsio/coolify
+      dokploy: https://docs.dokploy.com/docs/core/installation
+      dokku: https://dokku.com/docs/getting-started/installation/
+      caprover: https://caprover.com/docs/get-started.html
+      portainer: https://github.com/portainer/portainer
+
+  - id: rbac
+    label: Users, roles and permissions
+    better: [kubernetes]
+    note: Kubernetes RBAC is finer grained than the spaas permission set.
+    values:
+      spaas: Roles and permissions, optional external LDAP
+      kubernetes: 'yes'
+      coolify: Team-based permissions
+      dokploy: Owner, admin, member; custom roles in Enterprise
+      dokku: 'no'
+      caprover: One dashboard password
+      portainer: RBAC in Business Edition
+    sources:
+      kubernetes: https://kubernetes.io/docs/reference/access-authn-authz/rbac/
+      coolify: https://github.com/coollabsio/coolify
+      dokploy: https://docs.dokploy.com/docs/core/permissions
+      caprover: https://caprover.com/docs/get-started.html
+      portainer: https://docs.portainer.io/admin/user/roles
+
+  - id: backup-restore
+    label: App backups with a restore check
+    values:
+      spaas: restic backups, restore in the GUI, weekly test restore (on by default for databases)
+      kubernetes: 'no'
+      coolify: Database backups; restore tests are manual
+      dokploy: Backups to S3 and restore, no test restore
+      dokku: 'no'
+      caprover: Own config only; app volumes not included
+      portainer: 'no'
+    sources:
+      coolify: https://coolify.io/docs/databases/backups
+      dokploy: https://docs.dokploy.com/docs/core/backups
+      caprover: https://caprover.com/docs/server/backup
+
+  - id: adopt-server
+    label: Take over an existing server
+    values:
+      spaas: Adopts running compose projects and their servers
+      kubernetes: 'no'
+      coolify: 'no'
+      dokploy: 'no'
+      dokku: 'no'
+      caprover: 'no'
+      portainer: Connects to existing Docker hosts
+    sources:
+      portainer: https://docs.portainer.io/admin/environments/add/docker
+
+  - id: node-network
+    label: Network between nodes
+    values:
+      spaas: WireGuard, optional Swarm overlay
+      kubernetes: Needs a pod network plugin
+      coolify: None between servers
+      dokploy: Docker Swarm overlay
+      dokku: Single server
+      caprover: Docker Swarm
+      portainer: Uses the cluster's own
+    sources:
+      kubernetes: https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm/
+      coolify: https://coolify.io/docs/knowledge-base/server/multiple-servers
+      dokploy: https://docs.dokploy.com/docs/core/cluster
+      dokku: https://dokku.com/docs/getting-started/installation/
+      caprover: https://github.com/caprover/caprover
+      portainer: https://github.com/portainer/portainer
+
+  - id: auto-tls
+    label: Automatic TLS
+    values:
+      spaas: Caddy with ACME
+      kubernetes: 'no'
+      coolify: 'yes'
+      dokploy: Let's Encrypt, switched on per domain
+      dokku: Optional letsencrypt plugin
+      caprover: Let's Encrypt
+      portainer: 'no'
+    sources:
+      coolify: https://github.com/coollabsio/coolify
+      dokploy: https://docs.dokploy.com/docs/core/domains
+      dokku: https://dokku.com/docs/deployment/application-deployment/
+      caprover: https://github.com/caprover/caprover
+
+  - id: self-upgrade
+    label: Upgrading the tool itself
+    better: [coolify]
+    note: Coolify can upgrade itself on a schedule. spaas upgrades only when you click, though it rolls back on failure.
+    values:
+      spaas: From the GUI, with rollback
+      kubernetes: Manual, node by node (kubeadm)
+      coolify: From the dashboard, optionally automatic
+      dokploy: From the UI
+      dokku: apt packages
+      caprover: No upgrade guide found
+      portainer: Manual Docker commands
+    sources:
+      kubernetes: https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-upgrade/
+      coolify: https://coolify.io/docs/knowledge-base/self-update
+      dokploy: https://docs.dokploy.com/en/docs/core/server/overview
+      dokku: https://dokku.com/docs/getting-started/upgrading/
+      caprover: https://github.com/caprover/caprover/blob/master/CHANGELOG.md
+      portainer: https://docs.portainer.io/start/upgrade/docker
+
+  - id: license
+    label: License
+    values:
+      spaas: Apache-2.0
+      kubernetes: Apache-2.0
+      coolify: Apache-2.0
+      dokploy: Apache-2.0, except a proprietary directory
+      dokku: MIT
+      caprover: Apache-2.0 with extra terms
+      portainer: zlib (CE); Business Edition is commercial
+    sources:
+      kubernetes: https://github.com/kubernetes/kubernetes
+      coolify: https://github.com/coollabsio/coolify
+      dokploy: https://github.com/Dokploy/dokploy/blob/canary/LICENSE.MD
+      dokku: https://github.com/dokku/dokku
+      caprover: https://github.com/caprover/caprover/blob/master/LICENSE
+      portainer: https://github.com/portainer/portainer
+
+  - id: external-service
+    label: Needs an outside service
+    better: [coolify, dokku, caprover]
+    note: spaas needs a git remote it can push to, hosted somewhere. Coolify, Dokku and CapRover run with nothing outside the server.
+    values:
+      spaas: A git repository you host
+      kubernetes: 'no'
+      coolify: 'no'
+      dokploy: A Docker registry for clusters
+      dokku: 'no'
+      caprover: 'no'
+      portainer: 'no'
+    sources:
+      dokploy: https://docs.dokploy.com/docs/core/cluster
+
+  - id: hosted
+    label: Hosted version from the same project
+    better: [coolify, dokploy]
+    note: If you do not want to run the control panel yourself, Coolify Cloud and Dokploy Cloud exist. spaas is self-hosted only.
+    values:
+      spaas: 'no'
+      kubernetes: 'no'
+      coolify: Coolify Cloud
+      dokploy: Dokploy Cloud
+      dokku: 'no'
+      caprover: 'no'
+      portainer: 'no'
+    sources:
+      coolify: https://github.com/coollabsio/coolify
+      dokploy: https://github.com/Dokploy/dokploy

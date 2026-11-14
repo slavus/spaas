@@ -124,14 +124,14 @@ public final class BootstrapRenderer {
                 partial);
         StringBuilder s = new StringBuilder();
         s.append("#!/usr/bin/env bash\n");
-        s.append("# spaas: skripta pripreme noda ").append(ctx.node).append(" (generirano iz profila ")
+        s.append("# spaas: bootstrap script for node ").append(ctx.node).append(" (generated from profile ")
                 .append(p.name() == null || p.name().isEmpty() ? "-" : safeName(p.name()))
-                .append("; ne mijenjaj ručno, promjene idu kroz profile)\n");
+                .append("; do not edit by hand, change the profiles instead)\n");
         if (partial) {
-            s.append("# Samo koraci: ").append(steps.stream().map(BootstrapStep::scriptName)
-                    .collect(Collectors.joining(" "))).append(" (preuzeti server, postupno ojačavanje)\n");
+            s.append("# Only steps: ").append(steps.stream().map(BootstrapStep::scriptName)
+                    .collect(Collectors.joining(" "))).append(" (adopted server, gradual hardening)\n");
         }
-        s.append("# Upotreba: bash bootstrap.sh [--check] [--step <korak>] [--skip-upgrade]\n");
+        s.append("# Usage: bash bootstrap.sh [--check] [--step <step>] [--skip-upgrade]\n");
         s.append("set -euo pipefail\n\n");
         ctx.data(s);
         s.append('\n').append(resource("bootstrap-common.sh"));
@@ -387,7 +387,7 @@ public final class BootstrapRenderer {
         }
 
         void data(StringBuilder s) {
-            s.append("# --- podaci noda (generirano) ---\n");
+            s.append("# --- node data (generated) ---\n");
             var(s, "NODE", node);
             var(s, "FAMILY", familyName);
             var(s, "BASE_PATH", basePath);

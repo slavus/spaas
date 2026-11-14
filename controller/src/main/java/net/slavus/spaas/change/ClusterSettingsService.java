@@ -752,8 +752,8 @@ public class ClusterSettingsService {
      * Neposredno prije izlaza, pod RepoLockom: HEAD (s commitovima poslova nastalima dok je restart čekao) ide
      * fast-forwardom na novi remote, s potvrđenim host ključem (kao {@link GitRemoteCheck#pushHead}); zatim, još pod
      * RepoLockom, {@link CommitPush} odbija svaki daljnji commit do izlaza (posao zakazan za vrijeme gašenja ne može
-     * commitati samo lokalno). Neuspio push se zapisuje u {@value #REMOTE_BEHIND_FILE}: nakon restarta watcher ne javlja
-     * ništa kad novi remote samo zaostaje (lokalno ispred je za njega „nema promjene“), pa pažnju
+     * commitati samo lokalno). Neuspio push se zapisuje u {@value #REMOTE_BEHIND_FILE}: nakon restarta watcher pokušava
+     * poslati lokalne commitove kojih remote nema (RepoWatcher.pushAhead), a do tada pažnju
      * {@value #KIND_REMOTE_BEHIND} daje {@link #attention()} dok remote ne sustigne HEAD. Vraća grešku ili null.
      */
     public String pushToNewRemote() {
@@ -777,6 +777,20 @@ public class ClusterSettingsService {
             CommitPush.freeze("Kontroler se ponovno pokreće s novim git remoteom");
             return error;
         });
+    }
+
+    /** Watcher: lokalni commitovi nisu stigli na remote (pažnja {@value #KIND_REMOTE_BEHIND}). */
+    public void remoteBehind(String message) {
+        writeRemoteBehind(message);
+    }
+
+    /** Watcher: remote je sustigao HEAD; pažnja nestaje. */
+    public void remoteCaughtUp() {
+        try {
+            Files.deleteIfExists(stateDir.resolve(REMOTE_BEHIND_FILE));
+        } catch (IOException e) {
+            LOG.warnf("Brisanje %s nije uspjelo: %s", REMOTE_BEHIND_FILE, e.getMessage());
+        }
     }
 
     private void writeRemoteBehind(String message) {

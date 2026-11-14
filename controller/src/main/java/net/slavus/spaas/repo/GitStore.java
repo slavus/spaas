@@ -40,6 +40,14 @@ public interface GitStore {
     SyncResult fetchAndFastForward();
 
     /**
+     * Nakon dohvata: lokalna grana je strogo ispred remotea (remote je predak HEAD-a), npr. commit čiji je push
+     * prekinut izlazom procesa. Razišle grane nisu „ispred“.
+     */
+    default boolean aheadOfRemote() {
+        return false;
+    }
+
+    /**
      * Odbacuje lokalne commitove koje remote nema i postavlja granu na {@code origin/main}. Putanje koje se
      * time mijenjaju dodaju se u skup neprimijenjenih promjena s remotea. {@code oldHead} rezultata je odbačeni commit.
      */

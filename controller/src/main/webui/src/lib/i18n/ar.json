@@ -614,7 +614,10 @@
 		"odgovorIzgubljen": "إذا أُنشئت الخدمة رغم ذلك، يمكن جلب كلمات المرور مرة أخرى (خلال 15 دقيقة).",
 		"preuzmiLozinke": "جلب كلمات المرور (إذا أُنشئت الخدمة)",
 		"tim": "الفريق",
-		"timOpis": "اختياري؛ التعيينات ذات النطاق team=… تشمل الخدمة"
+		"timOpis": "اختياري؛ التعيينات ذات النطاق team=… تشمل الخدمة",
+		"opisiPredlozaka": {
+			"garage": "S3 للاستخدام الداخلي، بموارد قليلة"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "قيد التنفيذ: {op}",
@@ -2005,7 +2008,14 @@
 		"greske": "الملف الشخصي غير صالح:",
 		"neispravnoIme": "أحرف صغيرة وأرقام و'-' فقط.",
 		"potvrdaOdbacivanja": "في الملف الشخصي {ime} تغييرات غير محفوظة. تجاهلها وفتح {novi}؟",
-		"potvrdaOdbacivanjaDa": "نعم، تجاهل"
+		"potvrdaOdbacivanjaDa": "نعم، تجاهل",
+		"opisi": {
+			"base": "الأساس الإلزامي لكل عقدة (Docker، وsshd مُحصَّن، وfail2ban، وجدار الحماية، وإعدادات النظام)",
+			"db": "قواعد البيانات (transparent hugepages never، وdirty ratio، وnoatime لمجلد الخدمة)",
+			"edge": "عقدة طرفية مع Caddy (80/tcp و443/tcp و443/udp ومخازن مؤقتة لـ HTTP/3)",
+			"small": "عقدة صغيرة، 16 GB من الذاكرة أو أقل (zram 50%، وjournald 200M، وتنزيلات متوازية أقل)",
+			"tools": "أدوات المسؤول (fish وhtop وbtop وncdu وtmux وripgrep...)، وMOTD واختصارات fish"
+		}
 	},
 	"kljucevi": {
 		"opis": "تُكتب المفاتيح من cluster/ssh-keys/ في كتلة spaas داخل authorized_keys الخاص بـ root على كل عقدة. لا تُمس الأسطر الغريبة؛ والمفتاح المُزال يختفي من كل العُقد.",
@@ -2563,6 +2573,13 @@
 			"servisi": "الخدمات",
 			"infrastruktura": "البنية التحتية",
 			"klaster": "العنقود"
+		},
+		"imena": {
+			"admin": "مدير العنقود",
+			"operator": "مشغّل",
+			"owner": "مالك الخدمة",
+			"dev": "مطوّر",
+			"viewer": "قارئ"
 		}
 	},
 	"ldapPostavke": {

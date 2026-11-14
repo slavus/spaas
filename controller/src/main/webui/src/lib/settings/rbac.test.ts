@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RoleView, UserView } from '../api';
-import { directGrants, matrixDiff, originText, roleIdFor, scopeOptions, scopeText, teamsFrom } from './rbac';
+import { directGrants, matrixDiff, originText, roleIdFor, roleName, scopeOptions, scopeText, teamsFrom } from './rbac';
+import { t } from '../i18n/t';
+import { addCatalog, locale } from '../i18n/locale.svelte';
+import en from '../i18n/en.json';
 
 function role(id: string, perms: string[], over: Partial<RoleView> = {}): RoleView {
 	return { id, name: id, perms, builtin: false, locked: false, ...over };
@@ -60,5 +63,33 @@ describe('rbac', () => {
 		expect(roleIdFor('dev', ['dev'])).toBe('dev-2');
 		// id mora početi slovom i imati barem dva znaka
 		expect(roleIdFor('1', [])).toMatch(/^[a-z][a-z0-9-]{1,31}$/);
+	});
+});
+
+describe('imena ugrađenih uloga', () => {
+	beforeEach(() => {
+		addCatalog('en', en);
+		locale.lang = 'en';
+	});
+	afterEach(() => {
+		locale.lang = 'hr';
+	});
+
+	it('builtinRoleNamesTranslatedById: zadano ime s poslužitelja ide kroz katalog, preimenovana i vlastita ostaju', () => {
+		const roles = [
+			role('admin', [], { name: 'Admin klastera', builtin: true, locked: true }),
+			role('viewer', [], { name: 'Čitač', builtin: true }),
+			role('dev', [], { name: 'Razvoj web tima', builtin: true }),
+			role('cluster-ops', [], { name: 'Dežurni' })
+		];
+		expect(roleName(roles, 'admin')).toBe('Cluster admin');
+		expect(roleName(roles, 'viewer')).toBe(t('uloge.imena.viewer'));
+		expect(roleName(roles, 'dev')).toBe('Razvoj web tima');
+		expect(roleName(roles, 'cluster-ops')).toBe('Dežurni');
+		expect(roleName(roles, 'nepostojeca')).toBe('nepostojeca');
+	});
+
+	it('builtinOriginTranslated: oznaka ugrađene dodjele (breakglass) ide kroz katalog', () => {
+		expect(originText('ugrađeno')).toBe('built-in');
 	});
 });

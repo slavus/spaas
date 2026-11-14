@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { profileDescription } from '#lib/builtinText.ts';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, ApiError, describe, ValidationError, type ProfileInfo } from '#lib/api.ts';
@@ -144,7 +145,7 @@
 						<span class="arrow">{p.name === current ? '▸' : ''}</span>
 						<span>
 							<b>{p.name}</b>
-							<small class="mu">{p.description ?? ''}</small>
+							<small class="mu">{profileDescription(p.name, p.description)}</small>
 						</span>
 						<span class="cnt mu" title={p.usedBy.join(', ')}>{p.usedBy.length}</span>
 					</button>

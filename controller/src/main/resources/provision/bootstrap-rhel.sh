@@ -1,16 +1,16 @@
 # ---------------------------------------------------------------------------------------------------------------
-# RHEL obitelj (Rocky, Alma, RHEL 9): dnf, firewalld, SELinux (resurs provision/bootstrap-rhel.sh).
+# RHEL family (Rocky, Alma, RHEL 9): dnf, firewalld, SELinux (resource provision/bootstrap-rhel.sh).
 # ---------------------------------------------------------------------------------------------------------------
 
 CHRONY_UNIT=chronyd
 
-# Svaki poziv dnf-a (i kroz run) najprije jednom čeka cloud-init svježeg servera (wait_cloud_init).
+# Every dnf call (also through run) first waits once for cloud-init of a fresh server (wait_cloud_init).
 dnf() {
   wait_cloud_init
   command dnf "$@"
 }
 
-# Paket ili paket koji ga pruža (npr. curl-minimal za curl), da dnf ne javlja sukob.
+# The package or a package that provides it (e.g. curl-minimal for curl), so dnf does not report a conflict.
 pkg_state() {
   if rpm -q --quiet --whatprovides "$1" 2>/dev/null; then echo installed; else echo missing; fi
 }
@@ -27,7 +27,7 @@ is_rhel() {
   [ "$(os_field ID)" = rhel ]
 }
 
-# CRB (codeready-builder na RHEL-u) je uključen ako je u nekoj .repo datoteci sekcija s enabled=1 (zadano 1).
+# CRB (codeready-builder on RHEL) is enabled if some .repo file has its section with enabled=1 (default 1).
 crb_state() {
   local f state=disabled
   for f in "$R"/etc/yum.repos.d/*.repo; do
@@ -56,7 +56,7 @@ step_repos() {
   fi
   if need repos "paket epel-release" installed "$(pkg_state epel-release)"; then
     if is_rhel; then
-      # paket s URL-a: ključ EPEL-a prvo, pa provjera potpisa (localpkg_gpgcheck)
+      # package from a URL: the EPEL key first, then signature check (localpkg_gpgcheck)
       run rpm --import https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9
       run dnf -y install --setopt=localpkg_gpgcheck=1 -- \
         https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
@@ -75,10 +75,10 @@ step_repos() {
   fi
 }
 
-# Ulaz filtrira firewalld: zona spaas (profil + port SSH-a noda + WireGuard) je zadana, a wg0 je u zoni trusted.
-# Ako firewalld dosad nije radio, zona se postavlja prije pokretanja (port SSH-a je otvoren od prve sekunde), a
-# Docker se nakon prvog pokretanja restarta (live-restore čuva kontejnere) da u firewalldu dobije zonu docker;
-# bez toga firewalld odbija promet kontejnera.
+# Input is filtered by firewalld: the spaas zone (profile + the node's SSH port + WireGuard) is the default, and wg0 is in the trusted zone.
+# If firewalld has not been running, the zone is set before it starts (the SSH port is open from the first second), and
+# Docker is restarted after the first start (live-restore keeps containers) so it gets the docker zone in firewalld;
+# without that firewalld rejects container traffic.
 firewall_family() {
   local active=0 reload=0 started=0 default_zone trusted=no
   if [ "$CHECK" = 0 ] && ! command -v firewall-cmd >/dev/null 2>&1; then
@@ -127,11 +127,11 @@ firewall_family() {
   default_route_zone
 }
 
-# Docker 29+ i sam reagira na pokretanje firewalld-a: dodaje trajnu zonu docker i zatim radi reload. Ako ga restart
-# prekine između ta dva poziva, zona docker postoji samo u trajnoj konfiguraciji. Svaki novi dockerd tada pada
-# ("INVALID_ZONE: docker", sve dok firewalld ne napravi reload), a ni systemctl reset-failed ni ponovni restart sami ne
-# pomažu. Zato se nakon neuspjelog restarta radi reload firewalld-a i Docker se pokreće još jednom. Ako ni tada ne
-# krene, ispisuje se njegov journal i skripta staje.
+# Docker 29+ reacts to firewalld starting by itself: it adds a permanent docker zone and then reloads. If a restart
+# interrupts it between those two calls, the docker zone exists only in the permanent configuration. Every new dockerd then fails
+# ("INVALID_ZONE: docker", until firewalld reloads), and neither systemctl reset-failed nor another restart
+# helps on its own. So after a failed restart firewalld is reloaded and Docker is started once more. If it still does not
+# start, its journal is printed and the script stops.
 restart_docker_after_firewalld() {
   if run systemctl restart docker; then return 0; fi
   warn "Docker se nakon prvog pokretanja firewalld-a nije pokrenuo (npr. INVALID_ZONE: docker, zona docker samo u trajnoj konfiguraciji); firewalld radi reload i Docker se pokreće još jednom"
@@ -144,8 +144,8 @@ restart_docker_after_firewalld() {
   die "Docker se ni nakon reloada firewalld-a i ponovnog pokušaja nije pokrenuo (journal Dockera je iznad)"
 }
 
-# Sučelje zadane rute mora biti u zoni spaas; sučelje izričito vezano uz drugu zonu (npr. connection.zone u
-# NetworkManageru) zaobilazi zonu iz profila. Ne mijenja se automatski, samo se javlja.
+# The interface of the default route must be in the spaas zone; an interface explicitly bound to another zone (e.g. connection.zone in
+# NetworkManager) bypasses the profile's zone. It is not changed automatically, only reported.
 default_route_zone() {
   local iface zone
   if ! svc_active firewalld; then return 0; fi
@@ -153,7 +153,7 @@ default_route_zone() {
     || iface=""
   if [ -z "$iface" ]; then return 0; fi
   zone="$(firewall-cmd --get-zone-of-interface="$iface" 2>/dev/null)" || zone=""
-  # sučelje bez zone ide u zadanu zonu
+  # an interface without a zone goes into the default zone
   zone="${zone:-$(conf_value "$R/etc/firewalld/firewalld.conf" DefaultZone)}"
   if need firewall "$iface u zoni" spaas "${zone:-nepoznata}"; then
     warn "sučelje $iface je u zoni $zone, ne u zoni spaas; veži ga uz zonu spaas (npr. nmcli connection modify <veza> connection.zone spaas)"
@@ -164,8 +164,8 @@ system_family() {
   :
 }
 
-# dnf-automatic: samo sigurnosna ažuriranja, primjenjuju se, bez ponovnog pokretanja (reboot = never). Docker CE
-# repo nema sigurnosnih obavijesti, pa se Docker ovdje ne ažurira.
+# dnf-automatic: security updates only, applied, no reboot (reboot = never). The Docker CE
+# repo has no security advisories, so Docker is not updated here.
 auto_updates() {
   printf '%s\n' \
     '# spaas: samo sigurnosna ažuriranja, bez ponovnog pokretanja (generirano; ne mijenjaj ručno)' \
@@ -186,8 +186,8 @@ auto_updates() {
   svc_ensure system dnf-automatic.timer
 }
 
-# SELinux: način u /etc/selinux/config (vrijedi nakon ponovnog pokretanja; isključeni SELinux se ne uključuje
-# automatski jer traži relabel) i oznaka container_file_t za basePath.
+# SELinux: mode in /etc/selinux/config (takes effect after a reboot; a disabled SELinux is not enabled
+# automatically because it needs a relabel) and the container_file_t label for basePath.
 step_selinux() {
   local cfg rule have
   if [ "$IN_CONTAINER" = 1 ]; then
@@ -224,7 +224,7 @@ step_selinux() {
   fi
 }
 
-# Novi basePath dobiva oznaku iz pravila koraka SELINUX.
+# A new basePath gets the label from the rules of the SELINUX step.
 base_path_created() {
   if [ "$IN_CONTAINER" != 1 ] && command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
     run restorecon "$BASE_PATH"

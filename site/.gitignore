@@ -1,0 +1,11 @@
+dist/
+node_modules/
+.astro/
+src/content/docs/docs/guide/
+src/data/version.ts
+src/content/docs/reference/error-codes.md
+src/content/docs/reference/install-sh.md
+src/content/docs/reference/cluster-yml.md
+src/content/docs/reference/node-yml.md
+src/content/docs/reference/app-yml.md
+.lighthouseci/

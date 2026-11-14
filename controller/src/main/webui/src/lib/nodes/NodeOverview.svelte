@@ -10,7 +10,7 @@
 	import Led from '../ui/Led.svelte';
 	import Meter from '../ui/Meter.svelte';
 	import Panel from '../ui/Panel.svelte';
-	import { gb, labelChips, modeLed, nodeMode } from './nodes';
+	import { gb, labelChips, modeLed, nodeMode, rackCpuLabel } from './nodes';
 	import NodeMetrics from './NodeMetrics.svelte';
 	import Sparkline from '../charts/Sparkline.svelte';
 	import UsageMeter from '../services/UsageMeter.svelte';
@@ -186,7 +186,7 @@
 		</div>
 		{#if now && (now.cpu != null || now.mem != null || now.disk != null)}
 			<div class="rd" data-testid="rack-cpu">
-				<small>{t('node.rackCpu', { n: node.hw?.cores ?? '?' })}</small>
+				<small>{rackCpuLabel(node.hw?.cores)}</small>
 				<span class="v">{now.cpu == null ? '–' : Math.round(now.cpu)}<em>%</em></span>
 				<Sparkline values={lastHour(metrics?.series?.cpu)} height={34} tone={hot(now.cpu, th.cpu) ? 'hot' : 'ink'} />
 				{#if now.cpu != null}<Meter value={now.cpu} hot={th.cpu} large title={fmtPct(now.cpu)} />{/if}

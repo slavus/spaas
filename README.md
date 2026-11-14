@@ -1,4 +1,25 @@
-# spaas
+<p align="center">
+  <a href="https://slavus.github.io/spaas/"><img src="brand/readme-banner.png" width="640" alt="spaas, simple PaaS. A cluster for people who'd rather not run a cluster."></a>
+</p>
+
+<h1 align="center">A cluster for people who'd rather not run a cluster.</h1>
+
+<p align="center"><strong>Compose in git. Running on servers you can afford.</strong></p>
+
+<p align="center">
+  <a href="https://github.com/slavus/spaas/releases/latest"><img src="https://img.shields.io/github/v/release/slavus/spaas?color=ff5b1f&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1b232d" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/slavus/spaas/actions/workflows/site.yml"><img src="https://github.com/slavus/spaas/actions/workflows/site.yml/badge.svg" alt="Site build"></a>
+</p>
+
+<p align="center">
+  <a href="https://slavus.github.io/spaas/">Website</a> ·
+  <a href="https://slavus.github.io/spaas/docs/">Docs</a> ·
+  <a href="https://slavus.github.io/spaas/compare/">Compared</a> ·
+  <a href="https://slavus.github.io/spaas/press/">Press kit</a>
+</p>
+
+## What it is
 
 spaas is a small self-hosted platform for running `docker compose` services on your own servers. One controller on
 the edge server manages the nodes over SSH, keeps the whole desired state in a git repository, routes HTTPS through
@@ -11,6 +32,8 @@ plain compose projects, so you can always operate by hand.
 - WireGuard between nodes, optionally a Docker Swarm overlay; metrics over SSH or a push agent.
 - Users, roles and permissions, with an external LDAP directory if you have one.
 - A web GUI in 12 languages. No telemetry.
+
+<img src="site/src/assets/screens/topology.png" alt="The spaas overview: Caddy on the edge routes traffic over WireGuard to services on two nodes." width="100%">
 
 ## Install
 
@@ -45,3 +68,7 @@ The controller is Java 25 with Quarkus (`controller/`), the GUI SvelteKit with S
 controller/mvnw -f controller/pom.xml test
 npm --prefix controller/src/main/webui test
 ```
+
+## License
+
+[Apache-2.0](LICENSE). Made by [@slavus](https://github.com/slavus).

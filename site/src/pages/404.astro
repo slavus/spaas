@@ -1,0 +1,17 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { withBase } from '../data/site';
+---
+
+<StarlightPage
+	frontmatter={{
+		title: 'Page not found',
+		description: 'This page does not exist. It may have moved when the docs changed. Try the docs index or the home page.',
+		template: 'splash',
+		pagefind: false,
+	}}
+	hasSidebar={false}
+>
+	<p>We could not find that page. It may have moved when the docs changed.</p>
+	<p><a href={withBase('')}>Home</a> · <a href={withBase('docs/')}>Docs</a></p>
+</StarlightPage>
