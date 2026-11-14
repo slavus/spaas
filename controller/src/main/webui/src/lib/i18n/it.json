@@ -1203,7 +1203,8 @@
 			"SELF_UPGRADE_RUNNING": "Un aggiornamento di spaas è già in corso.",
 			"POST_INSTALL_NOT_PENDING": "Il servizio non ha alcuna rotta in attesa di postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall è già in esecuzione per questo servizio; attendi la fine del processo.",
-			"ROUTE_AFTER_POST_INSTALL": "La rotta viene attivata solo dopo il successo di postInstall; fino ad allora il servizio non è esposto."
+			"ROUTE_AFTER_POST_INSTALL": "La rotta viene attivata solo dopo il successo di postInstall; fino ad allora il servizio non è esposto.",
+			"POST_INSTALL_TEMPLATE_GONE": "Il modello del servizio non è più nel catalogo, quindi postInstall non può essere rieseguito."
 		}
 	},
 	"backup": {

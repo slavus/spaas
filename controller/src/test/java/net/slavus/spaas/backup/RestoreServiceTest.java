@@ -1435,4 +1435,14 @@ class RestoreServiceTest {
         busy.release("alfa");
         assertTrue(nodeOps.busy("edge").isEmpty());
     }
+
+    /** Hook iz stare snimke koji blokira vraćanje: poruka kaže kako dalje (hook najprije u app.yml). */
+    @Test
+    void snapshotHookProblemSaysHowToProceed() {
+        ServiceSpec snap = new ServiceSpec("app", "n", null, null, null, null,
+                new ServiceSpec.Backup("files", null, null, null, List.of("rm -rf /"), null), null);
+        List<String> p = RestoreService.snapshotHookProblems(snap, null, List.of("app"));
+        assertEquals(1, p.size(), p.toString());
+        assertTrue(p.get(0).contains("najprije ga dodaj u backup.pre u app.yml"), p.get(0));
+    }
 }

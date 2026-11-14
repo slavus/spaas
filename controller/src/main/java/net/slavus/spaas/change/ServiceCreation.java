@@ -329,11 +329,12 @@ public class ServiceCreation {
         // red čekanja prije commita: bez njega bi servis ostao tiho neizložen, bez pažnje i ponovnog pokretanja;
         // greška zapisa odbija stvaranje (ništa nije commitano). Bez zadržavanja briše se stari red istog imena.
         if (hold) {
+            requireHeldDomainFree(svc, s0, p.domain(), state);
             pending.put(svc, p.template().id(), p.domain(), s0.expose());
         } else {
             pending.remove(svc);
         }
-        // domenu rezerviranu za drugi servis koji čeka postInstall odbija ChangeService (DOMAIN_DUPLICATE)
+        // commit sa zadržanom rutom nema domenu, pa je ChangeService ne provjerava: to radi requireHeldDomainFree
         ChangeResult cr;
         try {
             cr = changes.save(new ChangeRequest(svc, compose, spec, p.env().entries(), message,
@@ -477,7 +478,14 @@ public class ServiceCreation {
             throw new ValidationException(List.of(new Violation("POST_INSTALL_NOT_PENDING", null, "Servis " + svc
                     + " već ima domenu " + spec.domain() + "; ruta više ne čeka postInstall")));
         }
-        Template t = templates.get(e.template());
+        Template t;
+        try {
+            t = templates.get(e.template());
+        } catch (RuntimeException ex) {
+            throw new ValidationException(List.of(new Violation("POST_INSTALL_TEMPLATE_GONE", null, "Predložak "
+                    + e.template() + " više nije u katalogu, pa se postInstall ne može ponovno pokrenuti; vrati"
+                    + " predložak ili pokreni naredbe ručno i postavi domenu u Postavkama")));
+        }
         List<ServiceDeployer.ExecStep> post = TemplateRenderer.postInstallSteps(t, svc, e.domain(),
                 state.cluster().baseDomain());
         EnvFile env = changes.currentEnv(svc);
@@ -510,6 +518,30 @@ public class ServiceCreation {
                     state.cluster().baseDomain()).isEmpty();
         } catch (RuntimeException e) {
             return false;
+        }
+    }
+
+    /**
+     * Zadržana ruta: commit nema domenu, pa se domena provjerava ovdje, prije zapisa reda i commita: ne smije je
+     * čekati drugi servis ni držati drugi servis u gitu (pravila kao u {@link ChangeChecks#preCheck}).
+     *
+     * @throws ValidationException DOMAIN_DUPLICATE (i ostala kršenja domene)
+     */
+    private void requireHeldDomainFree(String svc, ServiceSpec unheld, String domain, ClusterState state) {
+        List<Violation> v = new ArrayList<>();
+        Violation w = ChangeChecks.waitingDomain(svc, domain, state, applyState.waitingDomains());
+        if (w != null) v.add(w);
+        Map<String, ServiceSpec> services = new HashMap<>(state.services());
+        services.put(svc, unheld);
+        try {
+            ChangeChecks.preCheck(svc, unheld, state, services,
+                    new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)));
+        } catch (ValidationException e) {
+            // ostala pravila provjerava ChangeService na specu koji se stvarno commita
+            e.violations().stream().filter(x -> x.code().startsWith("DOMAIN")).forEach(v::add);
+        }
+        if (!v.isEmpty()) {
+            throw new ValidationException(v);
         }
     }
 

@@ -382,7 +382,8 @@ class CatalogTemplateE2EIT {
 
             say(id, "tagovi registryja (kao gumb Osvježi)");
             HttpResponse<String> refresh = call("POST", "/api/services/" + name + "/upgrades/refresh", null);
-            assertTrue(refresh.statusCode() == 202 || refresh.statusCode() == 429, refresh.body());
+            // 429: osvježavanje je nedavno već bilo, popis tagova možda ne sadrži cilj; test to ne smije prešutjeti
+            assertEquals(202, refresh.statusCode(), id + ": osvježavanje tagova: " + refresh.body());
             await(id + ": popis tagova", Duration.ofMinutes(3), () -> {
                 try {
                     return !get("/api/services/" + name + "/upgrades").path("refreshing").asBoolean();
@@ -400,6 +401,11 @@ class CatalogTemplateE2EIT {
             String now = ComposeFile.parse(get("/api/services/" + name).get("compose").asText()
                     .getBytes(StandardCharsets.UTF_8)).image(u.container());
             assertEquals(image, now, id + ": compose.yml u gitu nakon nadogradnje");
+            // i kontejner koji stvarno radi (primjena koja ništa ne napravi ne smije proći)
+            Result running = exec(List.of("docker", "exec", "-w", BASE_PATH + "/" + name, container(NODE), "sh", "-c",
+                    "docker inspect -f '{{.Config.Image}}' $(docker compose ps -q " + u.container() + ")"), null);
+            assertEquals(0, running.status(), running.body());
+            assertEquals(image, running.body().strip(), id + ": image kontejnera koji radi nakon nadogradnje");
 
             say(id, "podatak nakon nadogradnje");
             awaitStep(id, "check", probe.check(), vars, name, domain, timeout);

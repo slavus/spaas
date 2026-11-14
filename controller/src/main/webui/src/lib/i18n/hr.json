@@ -1203,7 +1203,8 @@
 			"SELF_UPGRADE_RUNNING": "Nadogradnja spaasa je već u tijeku.",
 			"POST_INSTALL_NOT_PENDING": "Servis nema rutu koja čeka postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall servisa već radi; pričekaj kraj posla.",
-			"ROUTE_AFTER_POST_INSTALL": "Ruta se uključuje tek kad postInstall uspije; do tada servis nije izložen."
+			"ROUTE_AFTER_POST_INSTALL": "Ruta se uključuje tek kad postInstall uspije; do tada servis nije izložen.",
+			"POST_INSTALL_TEMPLATE_GONE": "Predložak servisa više nije u katalogu, pa se postInstall ne može ponovno pokrenuti."
 		}
 	},
 	"backup": {
