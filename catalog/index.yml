@@ -121,3 +121,13 @@ entries:
     license: BSD-2-Clause
     source: https://github.com/pocket-id/pocket-id
     homepage: https://pocket-id.org
+  - id: dex
+    version: 2.46.1
+    status: stable
+    path: templates/dex
+    sha256:
+      template.yml: 504aeda402d457f54056a26bfe6869f1e8ebbc1ba89deda57a77c9e8cfee5a14
+      compose.yml: c765a44e8c08fbce2bc8d5b0aec502933150a8a083b390a525b885a927d568aa
+    license: Apache-2.0
+    source: https://github.com/dexidp/dex
+    homepage: https://dexidp.io
