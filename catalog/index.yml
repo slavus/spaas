@@ -66,7 +66,7 @@ entries:
     status: stable
     path: templates/uptime-kuma
     sha256:
-      template.yml: 185967b50cab2b99f1e9fa145450912327c40eb21b7e0a34ff429675b8c910a3
+      template.yml: 6f8f6c8fef4d16ee592d59a19c5a286dedbc77f52d3b4537ea2bc5b66b979c63
       compose.yml: ae117d43bc3680c1dab235f1e00140c18fde6940dfd734bf70d03bbd376d23bb
     license: MIT
     source: https://github.com/louislam/uptime-kuma
@@ -86,7 +86,7 @@ entries:
     status: stable
     path: templates/forgejo
     sha256:
-      template.yml: 7e3a8ab8839e6ed1b2e624c497c6724e617d8237c4ad7e1167159f8d09d949bd
+      template.yml: 4d369ee8e3d8a6ca3e90a84f7568364bf8a329ba59aed937ff32b48612975486
       compose.yml: 54b2096a348bf0f3545f834aef0014d3f59ef0f5eceb400b83c77a82f7dd1be7
     license: GPL-3.0-or-later
     source: https://codeberg.org/forgejo/forgejo
