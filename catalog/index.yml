@@ -214,7 +214,7 @@ entries:
     homepage: https://vikunja.io
   - id: readeck
     version: 0.23.5
-    status: draft
+    status: stable
     path: templates/readeck
     sha256:
       template.yml: 536187e800df2fc31003c26ea2f9c04a028db335c87a377e96da215ac0d88e90

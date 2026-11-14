@@ -1,0 +1,18 @@
+name: Readeck
+description: Save web pages to read later, with highlights and e-book export
+expose:
+  container: readeck
+  port: 8000
+backup:
+  mode: online
+secrets: [READECK_SECRET_KEY]
+env:
+  READECK_SECRET_KEY: ${secret:READECK_SECRET_KEY}
+  READECK_SERVER_BASE_URL: https://${domain}/
+  READECK_ALLOWED_HOSTS: ${domain}
+minMemoryMb: 64
+firstRunWarning: true
+notes: >-
+  Open the domain right away: the first visit asks for the administrator account, and anyone can create it until you
+  do. Further users are added by the administrator in Settings → Users. Browser extensions and apps sign in with the
+  same account.
