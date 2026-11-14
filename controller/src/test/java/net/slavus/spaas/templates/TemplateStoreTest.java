@@ -328,9 +328,14 @@ class TemplateStoreTest {
     }
 
     /** Najmanje major.minor: plutajući {@code 17} ili {@code latest} nisu dopušteni. */
-    /** Točna verzija, uz dopušten sufiks varijante ({@code -alpine}) ili kanala izdanja ({@code -stable[-slim]}). */
+    /**
+     * Točna verzija (do četiri dijela, npr. Metabase {@code v0.65.2.4}), uz dopušten sufiks varijante ({@code -alpine})
+     * ili kanala izdanja ({@code -stable[-slim]}); ili major s točno zakucanim dodacima (Immich postgres
+     * {@code 14-vectorchord0.4.3-pgvectors0.2.0}).
+     */
     static boolean pinned(String tag) {
-        return tag.matches("v?[0-9]+\\.[0-9]+(\\.[0-9]+)?(-alpine|-stable(-slim)?)?");
+        return tag.matches("v?[0-9]+\\.[0-9]+(\\.[0-9]+){0,2}(-alpine|-stable(-slim)?)?")
+                || tag.matches("[0-9]+(-[a-z]+[0-9]+\\.[0-9]+\\.[0-9]+)+");
     }
 
     @Test
@@ -343,6 +348,10 @@ class TemplateStoreTest {
         assertTrue(pinned("17.11"));
         assertTrue(pinned("2.0.2-stable-slim"));
         assertTrue(pinned("v2.5.0"));
+        assertTrue(pinned("v0.65.2.4"));
+        assertTrue(pinned("14-vectorchord0.4.3-pgvectors0.2.0"));
+        assertFalse(pinned("14-vectorchord"));
+        assertFalse(pinned("14-vectorchord0.4"));
         assertTrue(pinned("7.4.12-alpine"));
     }
 

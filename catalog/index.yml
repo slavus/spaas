@@ -304,7 +304,7 @@ entries:
     path: templates/lemmy
     sha256:
       template.yml: 324e41bc82e628fd881f575f31683a2f4d23ce4d2808befe0d9ed1182b11d529
-      compose.yml: ededeb13b75149874a14ec138530e11097bcc1431f1ff870da5684cd31d33cb4
+      compose.yml: 6e3ca6274f085ab2021290bb06ea239a23c13b9ef67a917104c31b5bcac3440b
     license: AGPL-3.0-only
     source: https://github.com/LemmyNet/lemmy
     homepage: https://join-lemmy.org
