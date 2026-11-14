@@ -1,0 +1,135 @@
+---
+// Glavne mogućnosti, svaka sa screenshotom iz demo klastera i jednom-dvije rečenice. Sve slike su lazy.
+import Screen from '../Screen.astro';
+
+const features = [
+	{
+		id: 'topology',
+		title: 'See the whole cluster on one page',
+		text: 'The edge, every node and every service, with what routes where. A service that no longer matches git gets a yellow frame, so you notice before your users do.',
+	},
+	{
+		id: 'deploy-diff',
+		title: 'Git is the truth, drift is a diff',
+		text: 'Push a change and spaas deploys it. If someone edits a file on the server by hand, you get the diff and two buttons: keep it in git, or put git back.',
+	},
+	{
+		id: 'backups',
+		title: 'Backups you have actually restored',
+		text: 'Every service with data gets a restic schedule and retention. Snapshots checked by a test restore are marked, so you know which ones work.',
+	},
+	{
+		id: 'upgrades',
+		title: 'Image upgrades with a safety net',
+		text: 'spaas lists newer tags for the images you run and takes a backup before it moves you to one.',
+	},
+	{
+		id: 'users-rights',
+		title: 'People get only what they need',
+		text: 'Local accounts or your LDAP, roles scoped to single services, MFA and SSH keys. A contractor can deploy web and api and see nothing else.',
+	},
+	{
+		id: 'metrics-node',
+		title: 'Metrics without another stack',
+		text: 'CPU, RAM, disk and requests per node and per service, kept on the edge. No Prometheus to babysit, and alerts when a threshold is crossed.',
+	},
+	{
+		id: 'network-swarm',
+		title: 'WireGuard by default, Swarm if you want it',
+		text: 'Nodes talk to the edge over WireGuard. Switch on a Swarm overlay when you need it; services stay plain docker compose projects either way.',
+	},
+];
+---
+
+<section class="features" aria-labelledby="features-title">
+	<h2 id="features-title">What you get</h2>
+	<ol class="list">
+		{
+			features.map((f, i) => (
+				<li class="feature">
+					<div class="copy">
+						<span class="num" aria-hidden="true">{String(i + 1).padStart(2, '0')}</span>
+						<h3>{f.title}</h3>
+						<p>{f.text}</p>
+					</div>
+					<figure class="shot">
+						<Screen id={f.id} sizes="(min-width: 64rem) 44rem, 100vw" />
+					</figure>
+				</li>
+			))
+		}
+	</ol>
+</section>
+
+<style>
+	.list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.feature {
+		display: grid;
+		grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.6fr);
+		gap: 2.5rem;
+		align-items: start;
+		margin: 0;
+		padding: 2.5rem 0;
+		border-top: 1px solid var(--site-border);
+	}
+	.feature:nth-child(even) {
+		grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.8fr);
+	}
+	.feature:nth-child(even) .copy {
+		order: 2;
+	}
+	.copy {
+		position: sticky;
+		top: calc(var(--sl-nav-height, 4rem) + 1.5rem);
+	}
+	.num {
+		font-family: var(--cond);
+		font-weight: 700;
+		font-size: 0.875rem;
+		letter-spacing: 0.12em;
+		color: var(--or);
+	}
+	h3 {
+		margin: 0.25rem 0 0.75rem;
+		font-size: 1.625rem;
+		line-height: 1.1;
+		color: var(--site-text);
+	}
+	p {
+		margin: 0;
+		font-size: 0.875rem;
+		line-height: 1.65;
+		color: var(--site-muted);
+	}
+	.shot {
+		margin: 0;
+		background: var(--scr);
+		border: 1px solid var(--site-border);
+		border-radius: 4px;
+		padding: 6px;
+	}
+	.shot :global(img) {
+		display: block;
+		width: 100%;
+		height: auto;
+		border-radius: 2px;
+	}
+	@media (max-width: 52rem) {
+		.feature,
+		.feature:nth-child(even) {
+			grid-template-columns: 1fr;
+			gap: 1.25rem;
+			padding: 2rem 0;
+		}
+		.feature:nth-child(even) .copy {
+			order: 0;
+		}
+		.copy {
+			position: static;
+		}
+	}
+</style>

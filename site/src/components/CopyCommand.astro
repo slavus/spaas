@@ -1,0 +1,76 @@
+---
+// Naredba u tamnom „terminalu“. Bez JS-a je to običan označiv tekst; skripta samo dodaje gumb Copy.
+interface Props {
+	cmd: string;
+}
+const { cmd } = Astro.props;
+---
+
+<div class="term" data-copy-command>
+	<span class="prompt" aria-hidden="true">$</span>
+	<code class="cmd">{cmd}</code>
+</div>
+
+<script>
+	for (const box of document.querySelectorAll<HTMLElement>('[data-copy-command]')) {
+		const code = box.querySelector('code');
+		if (!code || !navigator.clipboard) continue;
+		const btn = document.createElement('button');
+		btn.type = 'button';
+		btn.className = 'copy';
+		btn.textContent = 'Copy';
+		btn.addEventListener('click', async () => {
+			try {
+				await navigator.clipboard.writeText(code.textContent ?? '');
+				btn.textContent = 'Copied';
+			} catch {
+				btn.textContent = 'Select it';
+			}
+			setTimeout(() => (btn.textContent = 'Copy'), 1600);
+		});
+		box.append(btn);
+	}
+</script>
+
+<style>
+	.term {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.75rem;
+		background: var(--scr);
+		color: var(--scrtx);
+		border: 1px solid var(--scr2);
+		border-radius: 3px;
+		padding: 0.75rem 0.75rem 0.75rem 1rem;
+		font-size: 0.8125rem;
+		line-height: 1.5;
+	}
+	.prompt {
+		color: var(--scrmu);
+		user-select: none;
+	}
+	.cmd {
+		flex: 1;
+		min-width: 0;
+		background: none;
+		padding: 0;
+		color: inherit;
+		font: inherit;
+		overflow-wrap: anywhere;
+		user-select: all;
+	}
+	.term :global(.copy) {
+		flex: none;
+		font: inherit;
+		font-size: 0.75rem;
+		color: var(--scrtx);
+		background: var(--scr2);
+		border: 1px solid #3d4f63;
+		border-radius: 3px;
+		padding: 0.15rem 0.6rem;
+		cursor: pointer;
+	}
+	.term :global(.copy:hover) {
+		border-color: var(--or);
+	}
+</style>

@@ -35,6 +35,7 @@ export default defineConfig({
 				{ label: 'Examples', items: [{ label: 'Examples', link: '/examples/' }] },
 			],
 			components: {
+				Hero: './src/components/home/Hero.astro',
 				Head: './src/components/Head.astro',
 				ThemeProvider: './src/components/ThemeProvider.astro',
 				SiteTitle: './src/components/SiteTitle.astro',

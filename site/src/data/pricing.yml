@@ -1,0 +1,36 @@
+# Cijene primjernog klastera na naslovnici (FrontPanel). Provjereno ručno na službenim stranicama
+# na datum `checked`; mijenjati samo uz novu provjeru i novi datum.
+# Hetzner: cijena bez PDV-a, lokacija HEL1 (Helsinki), kako piše na stranici.
+# netcup: stranica pokazuje cijenu s 19 % PDV-a (9,50 €, ugovor 12 mjeseci); ovdje je ta cijena
+# podijeljena s 1,19 da bude bez PDV-a kao kod Hetznera.
+checked: '2026-11-14'
+currency: EUR
+vat: excluded
+nodes:
+  - name: edge
+    provider: Hetzner Cloud
+    plan: CPX12
+    vcpu: 1
+    ramGb: 2
+    diskGb: 40
+    monthly: 9.99
+    source: https://www.hetzner.com/cloud/regular-performance
+    runs: [Caddy, spaas controller]
+  - name: node-1
+    provider: netcup
+    plan: VPS 500 G12.5
+    vcpu: 2
+    ramGb: 4
+    diskGb: 64
+    monthly: 7.98
+    source: https://www.netcup.com/en/server/vps
+    runs: [web, api, postgres]
+  - name: node-2
+    provider: netcup
+    plan: VPS 500 G12.5
+    vcpu: 2
+    ramGb: 4
+    diskGb: 64
+    monthly: 7.98
+    source: https://www.netcup.com/en/server/vps
+    runs: [garage, mail, backups]
