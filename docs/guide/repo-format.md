@@ -202,10 +202,10 @@ a newer format than the controller supports is read leniently). Fields marked *s
 
 A controller supports exactly one current format (`RepoFormat.CURRENT`) and migrates older repositories at startup
 (after fetching the remote) and when the watcher sees an older format. A migration chain runs on top of HEAD and goes
-into **one** commit `spaas: format repoa N → M` with the trailer `Spaas-Repo-Format: N->M`. If any step fails, nothing
+into *one* commit `spaas: format repoa N → M` with the trailer `Spaas-Repo-Format: N->M`. If any step fails, nothing
 is committed and attention `repo-format-migration-failed` appears.
 
-A controller that sees a **newer** format is read-only (`REPO_FORMAT_NEWER`, see
+A controller that sees a *newer* format is read-only (`REPO_FORMAT_NEWER`, see
 [Upgrade](upgrade.md#repo_format_newer-read-only-controller)).
 
 ### Writing a migration

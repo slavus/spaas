@@ -3,11 +3,16 @@
 The New service wizard offers templates. Sources, in increasing priority:
 
 1. **built-in**: only `garage` (S3 storage for internal use);
-2. **catalogues**: external git repositories listed in `cluster.yml` (`catalogs`); a template is vendored into the
+2. *catalogues*: external git repositories listed in `cluster.yml` (`catalogs`); a template is vendored into the
    cluster repository before use;
-3. **own templates** in the cluster repository, `templates/<id>/`. A template in the repository overrides a built-in
+3. *own templates* in the cluster repository, `templates/<id>/`. A template in the repository overrides a built-in
    one with the same id. A broken template in the repository is shown with its error and never silently replaced by
    the built-in one.
+
+A service made from a template is an ordinary service: it shows up in the services list like any other and can be
+edited, backed up and upgraded the same way.
+
+![The services list with six services, their containers, node, domain, last backup and state.](screen:services)
 
 A template is a directory `<id>/` (the id is the directory name, a valid service name) with two files:
 `template.yml` and `compose.yml`.
@@ -68,7 +73,7 @@ that do this stay `draft`.
 
 ## Backup hooks
 
-`backup.pre` and `backup.post` are shell commands run **as root on the node** in the service directory before and
+`backup.pre` and `backup.post` are shell commands run *as root on the node* in the service directory before and
 after a backup (for example a maintenance mode). They end up in `app.yml` of the new service.
 
 For templates from a **catalogue** (not written by you) spaas only accepts hooks of exactly this form, words separated

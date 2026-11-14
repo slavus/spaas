@@ -12,13 +12,18 @@ in both modes.
 - The edge publishes the agent listener: `${SPAAS_AGENT_BIND:-0.0.0.0}:${SPAAS_AGENT_PORT:-7080}` in
   `/opt/spaas/compose.yml`. Change the host port with `SPAAS_AGENT_PORT` in `/opt/spaas/.env` (`install.sh
   --agent-port`); the controller uses the same value in the URL it gives the nodes.
-- The controller must see the **node's wg IP as the source address** of each request. Docker's DNAT on the edge keeps
-  it. It does **not** with the userland proxy only, `"iptables": false` in `daemon.json`, or rootless Docker: then every
+- The controller must see the *node's wg IP as the source address* of each request. Docker's DNAT on the edge keeps
+  it. It does *not* with the userland proxy only, `"iptables": false` in `daemon.json`, or rootless Docker: then every
   request is rejected (401), and switching to agent mode reports `AGENT_UNREACHABLE`.
 
 ## Switching
 
-In the node wizard choose "Mode: agent", or on an existing node use **Switch to agent mode** (permission
+![The node-1 page with its front panel and CPU and RAM charts for the last 24 hours.](screen:metrics-node)
+
+The node's **System and updates** tab shows the operating mode and, in agent mode, when the last push arrived.
+
+
+In the node wizard choose **agent** under **Operating mode**, or on an existing node (tab **System and updates**) use **Switch to agent mode** (permission
 `node.manage`; API `PUT /api/nodes/<node>/mode` with `{"mode": "agent", "expectedHead": …}`). One commit writes
 `mode: agent` to `nodes/<node>.yml` and a new key to `secrets/agent/<node>.age`. A job then:
 
