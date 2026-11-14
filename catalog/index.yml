@@ -33,7 +33,7 @@ entries:
     status: draft
     path: templates/opencloud
     sha256:
-      template.yml: fd87ad12e0d990134f06c751069607d646fb1a367db0fd7721f77e33744eb195
+      template.yml: 00a64996205f0eb30c56ab6eba6883d7fdc323e6b2e87768d8f9b54f5b8898b8
       compose.yml: fa5ea5bc4406015a649478f06351812975b01e3e479cea3057b1aa4fff613cc3
     license: Apache-2.0
     source: https://github.com/opencloud-eu/opencloud
