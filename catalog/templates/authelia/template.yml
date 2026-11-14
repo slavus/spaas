@@ -1,0 +1,29 @@
+name: Authelia
+description: Single sign-on and OpenID Connect provider with two-factor login
+expose:
+  container: authelia
+  port: 9091
+backup:
+  mode: online
+secrets: [ADMIN_PASSWORD, SESSION_SECRET, STORAGE_ENCRYPTION_KEY, RESET_PASSWORD_JWT_SECRET, OIDC_HMAC_SECRET,
+  OIDC_CLIENT_SECRET]
+env:
+  X_AUTHELIA_CONFIG: /etc/authelia/configuration.yml
+  X_AUTHELIA_CONFIG_FILTERS: template
+  PUID: "1000"
+  PGID: "1000"
+  # used once, on the first start, to create the admin user in /config/users.yml
+  ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
+  AUTHELIA_SESSION_SECRET: ${secret:SESSION_SECRET}
+  AUTHELIA_STORAGE_ENCRYPTION_KEY: ${secret:STORAGE_ENCRYPTION_KEY}
+  AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET: ${secret:RESET_PASSWORD_JWT_SECRET}
+  AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET: ${secret:OIDC_HMAC_SECRET}
+  OIDC_CLIENT_SECRET: ${secret:OIDC_CLIENT_SECRET}
+credentials: [ADMIN_PASSWORD, OIDC_CLIENT_SECRET]
+minMemoryMb: 128
+notes: >-
+  Sign in to https://<domain> as admin with ADMIN_PASSWORD. Users are in _data/config/users.yml (file backend; add
+  users with password hashes from "authelia crypto hash generate"). The OpenID Connect issuer is https://<domain>
+  (discovery at /.well-known/openid-configuration). One client is set up: client_id app with OIDC_CLIENT_SECRET;
+  change its redirect_uris (and add clients) in the authelia_yml config of compose.yml. Without SMTP, one-time codes
+  (for example to register TOTP) are written to _data/config/notification.txt.

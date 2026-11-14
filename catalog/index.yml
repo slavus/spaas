@@ -101,3 +101,13 @@ entries:
     license: GPL-3.0-only
     source: https://github.com/lldap/lldap
     homepage: https://github.com/lldap/lldap
+  - id: authelia
+    version: 4.39.28
+    status: stable
+    path: templates/authelia
+    sha256:
+      template.yml: df17c30a46d9f9caa1abe30282bed6e7b09a82994b1a230404394ae3724f05cb
+      compose.yml: 3cdb9fda598d74580a6f7bcc89222e7f2aaa33f6a5d0b79d0216fd393fd3f739
+    license: Apache-2.0
+    source: https://github.com/authelia/authelia
+    homepage: https://www.authelia.com
