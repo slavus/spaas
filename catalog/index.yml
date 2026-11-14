@@ -96,7 +96,7 @@ entries:
     status: stable
     path: templates/lldap
     sha256:
-      template.yml: f2ec241e1e21d1f160b239a6fb7254ab6a45aa883152e6aa1c2ce87032368c87
+      template.yml: 3be5cf651bde5dfa9070fef25b7b9bff76b580ced48579895a737dfa0ef907d1
       compose.yml: d94689d18a482eeb4140bd039f8ba3b88d01c9e0cfc5c873f6ba4a79008adb7a
     license: GPL-3.0-only
     source: https://github.com/lldap/lldap
@@ -106,8 +106,8 @@ entries:
     status: stable
     path: templates/authelia
     sha256:
-      template.yml: df17c30a46d9f9caa1abe30282bed6e7b09a82994b1a230404394ae3724f05cb
-      compose.yml: 3cdb9fda598d74580a6f7bcc89222e7f2aaa33f6a5d0b79d0216fd393fd3f739
+      template.yml: df486c0ecd73516f316a23633c237fdd8e41d3b7ca5039caa24324febac56faa
+      compose.yml: 2e9e4f3f8e04beb837843502c41090772d48165014460f83ae3e1d49c04b596e
     license: Apache-2.0
     source: https://github.com/authelia/authelia
     homepage: https://www.authelia.com
@@ -126,8 +126,8 @@ entries:
     status: stable
     path: templates/dex
     sha256:
-      template.yml: 504aeda402d457f54056a26bfe6869f1e8ebbc1ba89deda57a77c9e8cfee5a14
-      compose.yml: c765a44e8c08fbce2bc8d5b0aec502933150a8a083b390a525b885a927d568aa
+      template.yml: 0f75e50c90799dce2bf9016c95098dfd88d2cfc1e213c41960230b99f6af2c15
+      compose.yml: faba0f984907731ad1b913cae83a447510f5679fab3ff21ee6da7ddd98823334
     license: Apache-2.0
     source: https://github.com/dexidp/dex
     homepage: https://dexidp.io
