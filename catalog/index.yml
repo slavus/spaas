@@ -38,3 +38,13 @@ entries:
     license: Apache-2.0
     source: https://github.com/opencloud-eu/opencloud
     homepage: https://opencloud.eu
+  - id: microbin
+    version: 2.1.4
+    status: stable
+    path: templates/microbin
+    sha256:
+      template.yml: 73eba7b6d507b94630de89208f1dcf5c03ae3eebe03c9d76b982a2cac766db70
+      compose.yml: 93b58af58bb184f555b9f46744dbad21f882be5af80f7c5640eeb0ecce4c4519
+    license: BSD-3-Clause
+    source: https://github.com/szabodanika/microbin
+    homepage: https://microbin.eu

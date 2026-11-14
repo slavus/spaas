@@ -1,0 +1,26 @@
+name: MicroBin
+description: Pastebin and file sharing
+expose:
+  container: microbin
+  port: 8080
+backup:
+  mode: online
+secrets: [UPLOADER_PASSWORD, ADMIN_PASSWORD]
+env:
+  MICROBIN_PUBLIC_PATH: https://${domain}
+  # anyone with a link can read; uploading needs the uploader password
+  MICROBIN_READONLY: "true"
+  MICROBIN_UPLOADER_PASSWORD: ${secret:UPLOADER_PASSWORD}
+  MICROBIN_ADMIN_USERNAME: admin
+  MICROBIN_ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
+  # without this, anyone could delete a public paste through /remove/<id>
+  MICROBIN_EDITABLE: "false"
+  MICROBIN_NO_LISTING: "true"
+  MICROBIN_DISABLE_TELEMETRY: "true"
+  MICROBIN_DISABLE_UPDATE_CHECKING: "true"
+credentials: [MICROBIN_UPLOADER_PASSWORD, MICROBIN_ADMIN_PASSWORD]
+minMemoryMb: 64
+notes: >-
+  Uploading asks for the uploader password (MICROBIN_UPLOADER_PASSWORD); reading needs only the link. The admin
+  page is /admin (user admin, MICROBIN_ADMIN_PASSWORD). Pastes expire after 24 hours by default
+  (MICROBIN_DEFAULT_EXPIRY).
