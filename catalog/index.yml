@@ -28,6 +28,9 @@ entries:
     license: MIT
     source: https://github.com/go-gitea/gitea
     homepage: https://about.gitea.com
+  # opencloud: draft. CatalogTemplateE2EIT prolazi do upisa: WebDAV PUT vraća 500 jer frontend sprema kroz javni
+  # URL (https://<domena>/data), a domena demo klastera se iz kontejnera ne razrješava. Uz pravi DNS treba raditi
+  # (nije provjereno na pravom nodeu).
   - id: opencloud
     version: 7.2.4
     status: draft
@@ -58,16 +61,6 @@ entries:
     license: MIT
     source: https://github.com/usememos/memos
     homepage: https://usememos.com
-  - id: vaultwarden
-    version: 1.37.4
-    status: stable
-    path: templates/vaultwarden
-    sha256:
-      template.yml: eb7e981e6cd312d31598c5c51ba33cc00c766d5abc15772b19305293988244a1
-      compose.yml: 36b16162db61b2836695847cb8a05bec23d5fc7af491e4e4f4173dd56d67d755
-    license: AGPL-3.0-only
-    source: https://github.com/dani-garcia/vaultwarden
-    homepage: https://github.com/dani-garcia/vaultwarden
   - id: uptime-kuma
     version: 2.5.8
     status: stable
@@ -78,6 +71,16 @@ entries:
     license: MIT
     source: https://github.com/louislam/uptime-kuma
     homepage: https://uptime.kuma.pet
+  - id: vaultwarden
+    version: 1.37.4
+    status: stable
+    path: templates/vaultwarden
+    sha256:
+      template.yml: eb7e981e6cd312d31598c5c51ba33cc00c766d5abc15772b19305293988244a1
+      compose.yml: 36b16162db61b2836695847cb8a05bec23d5fc7af491e4e4f4173dd56d67d755
+    license: AGPL-3.0-only
+    source: https://github.com/dani-garcia/vaultwarden
+    homepage: https://github.com/dani-garcia/vaultwarden
   - id: forgejo
     version: 17.0.1
     status: stable
