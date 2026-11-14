@@ -15,8 +15,8 @@ export const AUTHOR = '@slavus';
 export const AUTHOR_URL = 'https://github.com/slavus';
 export const LICENSE = 'Apache-2.0';
 export const LICENSE_URL = 'https://www.apache.org/licenses/LICENSE-2.0';
-/** Zadana slika za društvene mreže (Task 8 je zamjenjuje social karticom 1200×630). */
-export const DEFAULT_OG_IMAGE = 'icons/icon-512.png';
+/** Zadana slika za društvene mreže: social kartica 1200×630 (scripts/social-cards.mjs). */
+export const DEFAULT_OG_IMAGE = 'og/default.png';
 
 /** Putanja pod `base` (bez vodeće kose crte u argumentu). */
 export const withBase = (path = '') => `${BASE}/${path.replace(/^\//, '')}`;

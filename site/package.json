@@ -13,7 +13,9 @@
     "build": "npm run version:write && npm run sync:guide && astro build && node scripts/check-dist.mjs",
     "preview": "astro preview",
     "test": "node --test \"test/**/*.test.mjs\"",
-    "lint:copy": "node scripts/copy-lint.mjs"
+    "lint:copy": "node scripts/copy-lint.mjs",
+    "brand:cards": "node scripts/social-cards.mjs",
+    "brand:press": "node scripts/press-kit.mjs"
   },
   "dependencies": {
     "@astrojs/sitemap": "3.7.4",

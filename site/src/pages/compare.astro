@@ -4,6 +4,8 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 import { parse } from 'yaml';
 import raw from '../data/compare.yml?raw';
 
+Astro.locals.seo = { image: 'og/compare.png' };
+
 const data = parse(raw);
 const cols = [{ id: 'spaas', name: 'spaas' }, ...data.tools];
 const label = (v: string) => (v === 'yes' ? 'Yes' : v === 'no' ? 'No' : v === 'partial' ? 'Partly' : v);

@@ -14,6 +14,14 @@ import { Icon } from '@astrojs/starlight/components';
 	})();
 </script>
 <script is:inline>
+	// U načinu „auto“ (bez spremljenog izbora) tema prati promjenu teme sustava.
+	matchMedia('(prefers-color-scheme: light)').addEventListener('change', (e) => {
+		let t;
+		try {
+			t = localStorage.getItem('starlight-theme');
+		} catch (err) {}
+		if (t !== 'light' && t !== 'dark') document.documentElement.dataset.theme = e.matches ? 'light' : 'dark';
+	});
 	window.StarlightThemeProvider = {
 		updatePickers(theme) {
 			if (!theme) {
