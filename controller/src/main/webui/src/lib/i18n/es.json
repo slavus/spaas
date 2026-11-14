@@ -2560,6 +2560,13 @@
 			"servisi": "Servicios",
 			"infrastruktura": "Infraestructura",
 			"klaster": "Clúster"
+		},
+		"imena": {
+			"admin": "Administrador del clúster",
+			"operator": "Operador",
+			"owner": "Propietario del servicio",
+			"dev": "Desarrollador",
+			"viewer": "Lector"
 		}
 	},
 	"ldapPostavke": {

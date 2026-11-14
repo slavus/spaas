@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { displayRoleName } from './rbac';
 	import { api, describe, type RoleView, type UserView } from '../api';
 	import { t } from '../i18n/t';
 	import Btn from '../ui/Btn.svelte';
@@ -269,7 +270,7 @@
 					<div class="sel">
 						<label for="um-role">{t('korisnici.uloga')}</label>
 						<select id="um-role" bind:value={newRole}>
-							{#each roleChoices as r (r.id)}<option value={r.id}>{r.name}</option>{/each}
+							{#each roleChoices as r (r.id)}<option value={r.id}>{displayRoleName(r.id, r.name)}</option>{/each}
 						</select>
 					</div>
 					<div class="sel">

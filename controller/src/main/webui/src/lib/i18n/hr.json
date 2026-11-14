@@ -2560,6 +2560,13 @@
 			"servisi": "Servisi",
 			"infrastruktura": "Infrastruktura",
 			"klaster": "Klaster"
+		},
+		"imena": {
+			"admin": "Admin klastera",
+			"operator": "Operater",
+			"owner": "Vlasnik servisa",
+			"dev": "Developer",
+			"viewer": "Čitač"
 		}
 	},
 	"ldapPostavke": {

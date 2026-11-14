@@ -2559,6 +2559,13 @@
 			"servisi": "सर्विसें",
 			"infrastruktura": "इन्फ्रास्ट्रक्चर",
 			"klaster": "क्लस्टर"
+		},
+		"imena": {
+			"admin": "क्लस्टर एडमिन",
+			"operator": "ऑपरेटर",
+			"owner": "सेवा स्वामी",
+			"dev": "डेवलपर",
+			"viewer": "दर्शक"
 		}
 	},
 	"ldapPostavke": {

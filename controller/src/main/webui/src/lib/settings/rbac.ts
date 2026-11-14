@@ -6,6 +6,8 @@ export { scopeText };
 
 /** Porijeklo izravne dodjele u `rbac.yml` (`Rbac.ORIGIN_DIRECT`). */
 export const ORIGIN_DIRECT = 'izravno';
+/** `Rbac.ORIGIN_BUILTIN`: dodjela ugrađenog računa (breakglass) */
+export const ORIGIN_BUILTIN = 'ugrađeno';
 
 /** Oznaka tima na servisu (`labels.tim`) i u opsegu `label:tim=<v>`. */
 export const TEAM_LABEL = 'tim';
@@ -54,6 +56,7 @@ export function directGrants(u: Pick<UserView, 'grants'>): { role: string; scope
 /** Porijeklo dodjele za prikaz u zagradi: prazno za izravnu, DN grupe za LDAP, inače kakvo jest. */
 export function originText(origin: string): string {
 	if (origin === ORIGIN_DIRECT) return '';
+	if (origin === ORIGIN_BUILTIN) return t('pristup.porijekloUgradeno');
 	if (origin.startsWith('LDAP ')) return origin.slice('LDAP '.length);
 	return origin;
 }
@@ -82,8 +85,23 @@ export function scopeOptions(services: string[], teams: string[]): { value: stri
 }
 
 /** Ime uloge po id-u (nepoznata uloga ostaje id). */
+/** Zadana imena ugrađenih uloga kako ih poslužitelj sprema (`Role.java`); takva se prikazuju iz kataloga. */
+export const BUILTIN_ROLE_NAMES: Record<string, string> = {
+	admin: 'Admin klastera',
+	operator: 'Operater',
+	owner: 'Vlasnik servisa',
+	dev: 'Developer',
+	viewer: 'Čitač'
+};
+
+/** Ime uloge za prikaz: ugrađena s nepromijenjenim imenom kroz katalog (`uloge.imena.<id>`), ostale kako su zapisane. */
+export function displayRoleName(id: string, name: string | null | undefined): string {
+	if (name == null) return id;
+	return BUILTIN_ROLE_NAMES[id] === name ? t(`uloge.imena.${id}`) : name;
+}
+
 export function roleName(roles: RoleView[], id: string): string {
-	return roles.find((r) => r.id === id)?.name ?? id;
+	return displayRoleName(id, roles.find((r) => r.id === id)?.name);
 }
 
 /** Dodjela čitljivo: „Čitač na oznaka tim=web“. */

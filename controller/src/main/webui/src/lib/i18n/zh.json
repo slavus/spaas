@@ -2558,6 +2558,13 @@
 			"servisi": "服务",
 			"infrastruktura": "基础设施",
 			"klaster": "集群"
+		},
+		"imena": {
+			"admin": "集群管理员",
+			"operator": "运维",
+			"owner": "服务所有者",
+			"dev": "开发者",
+			"viewer": "只读用户"
 		}
 	},
 	"ldapPostavke": {

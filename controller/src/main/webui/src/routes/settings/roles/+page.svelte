@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { displayRoleName } from '#lib/settings/rbac.ts';
 	import { refreshMe } from '#lib/session.svelte.ts';
 	import { ConflictError, ForbiddenError, api, describe, type PermView, type RbacRaw, type RoleView } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
@@ -174,7 +175,7 @@
 					<th>{t('uloge.pravo')}</th>
 					{#each draft as r (r.id)}
 						<th>
-							{r.name}
+							{displayRoleName(r.id, r.name)}
 							{#if r.locked}
 								<div class="lock">{t('uloge.zakljucano')}</div>
 							{:else if r.builtin}
@@ -196,7 +197,7 @@
 								<td>
 									<input
 										type="checkbox"
-										aria-label="{r.name}: {p.id}"
+										aria-label="{displayRoleName(r.id, r.name)}: {p.id}"
 										checked={r.perms.includes(p.id)}
 										disabled={r.locked || busy}
 										onchange={(e) => toggle(r, p.id, e.currentTarget.checked)}

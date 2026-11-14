@@ -2563,6 +2563,13 @@
 			"servisi": "الخدمات",
 			"infrastruktura": "البنية التحتية",
 			"klaster": "العنقود"
+		},
+		"imena": {
+			"admin": "مدير العنقود",
+			"operator": "مشغّل",
+			"owner": "مالك الخدمة",
+			"dev": "مطوّر",
+			"viewer": "قارئ"
 		}
 	},
 	"ldapPostavke": {

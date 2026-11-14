@@ -2558,6 +2558,13 @@
 			"servisi": "サービス",
 			"infrastruktura": "インフラストラクチャ",
 			"klaster": "クラスター"
+		},
+		"imena": {
+			"admin": "クラスター管理者",
+			"operator": "オペレーター",
+			"owner": "サービスオーナー",
+			"dev": "開発者",
+			"viewer": "閲覧者"
 		}
 	},
 	"ldapPostavke": {
