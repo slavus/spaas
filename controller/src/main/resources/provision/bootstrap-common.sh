@@ -1,17 +1,17 @@
 # ---------------------------------------------------------------------------------------------------------------
-# Zajednički dio skripte pripreme (resurs provision/bootstrap-common.sh, BootstrapRenderer).
+# Shared part of the node bootstrap script (resource provision/bootstrap-common.sh, BootstrapRenderer).
 #
-# Svaki korak uspoređuje željeno i postojeće stanje prije bilo kakve promjene, pa drugo pokretanje ne mijenja ništa
-# i ne restartira nijednu uslugu. S --check se ništa ne mijenja (ni paketi ni repozitoriji): za svaku razliku
-# ispisuje se JSON linija {"step","item","want","have"} na stdout, a izlaz je 0 (nema razlika) ili 3 (ima ih).
-# Ostali izlazni kodovi su greške.
+# Every step compares the desired and the current state before changing anything, so a second run changes nothing
+# and restarts no service. With --check nothing changes (neither packages nor repositories): for every difference
+# a JSON line {"step","item","want","have"} is printed on stdout, and the exit code is 0 (no differences) or 3 (some).
+# Any other exit code is an error.
 #
-# Varijable okoline:
-#   SPAAS_IN_CONTAINER=1  node je kontejner sa systemd-om (e2e test): zram, timedatectl i SELinux se preskaču i
-#                         bilježe kao preskočeni ("skipped": true u --check).
-#   SPAAS_ROOT            prefiks svih putanja na disku. Postoji SAMO zbog testova (BootstrapScriptRunTest, lažni
-#                         alati u PATH-u); u produkciji je prazan i kontroler ga nikad ne postavlja. Naredbe
-#                         sustava (systemctl, dnf, nft...) ga ne poznaju, pa izvan testova nema smisla.
+# Environment variables:
+#   SPAAS_IN_CONTAINER=1  the node is a container with systemd (e2e test): zram, timedatectl and SELinux are skipped and
+#                         reported as skipped ("skipped": true in --check).
+#   SPAAS_ROOT            prefix of every path on disk. It exists ONLY for tests (BootstrapScriptRunTest, fake
+#                         tools in PATH); in production it is empty and the controller never sets it. System
+#                         commands (systemctl, dnf, nft...) do not know it, so outside tests it makes no sense.
 # ---------------------------------------------------------------------------------------------------------------
 
 umask 022
@@ -27,7 +27,7 @@ DIFF=0
 FILE_CHANGED=0
 TMPD=""
 
-# 00-: sshd uzima prvu vrijednost, a drop-inovi se čitaju abecedno (50-cloud-init.conf, RHEL 01-permitrootlogin.conf)
+# 00-: sshd takes the first value, and drop-ins are read alphabetically (50-cloud-init.conf, RHEL 01-permitrootlogin.conf)
 SSHD_DROPIN=/etc/ssh/sshd_config.d/00-spaas.conf
 SSHD_DROPIN_OLD=/etc/ssh/sshd_config.d/50-spaas.conf
 SSHD_HEADER='# spaas: ojačavanje sshd-a iz profila (generirano; ne mijenjaj ručno)'
@@ -35,14 +35,14 @@ NFT_FILE=/etc/nftables.d/spaas.nft
 NFT_STATE=/etc/spaas/firewall.sha256
 UPGRADE_DONE=/etc/spaas/first-upgrade.done
 SHA_FILE=/etc/spaas/bootstrap.sha256
-# Odstupanja prihvaćena u git (driftAccepted u nodes/<n>.yml): korak, stavka i vrijednost na nodeu odvojeni
-# tabulatorom, redak po stavci. Zapisuje ih kontroler prije ponovne primjene; primjena ih ne vraća.
+# Deviations accepted into git (driftAccepted in nodes/<n>.yml): step, item and the value on the node separated
+# by a tab, one line per item. The controller writes them before applying again; applying does not revert them.
 ACCEPTED_FILE=/etc/spaas/drift-accepted.tsv
 DOCKER_PACKAGES=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
 
-# --- ispis ------------------------------------------------------------------------------------------------------
+# --- output -----------------------------------------------------------------------------------------------------
 
-# U --check je stdout rezerviran za JSON linije, pa poruke idu na stderr.
+# In --check stdout is reserved for JSON lines, so messages go to stderr.
 log() {
   if [ "$CHECK" = 1 ]; then printf 'spaas: %s\n' "$*" >&2; else printf 'spaas: %s\n' "$*"; fi
 }
@@ -61,9 +61,9 @@ run() {
   "$@"
 }
 
-# Svjež cloud server: cloud-init u prvim minutama sam pokreće apt/dnf (paketi, ažuriranja) i drži bravu paketa.
-# Prije prvog poziva upravitelja paketa čeka se da završi (najviše 10 min; greška cloud-inita ne zaustavlja skriptu).
-# U --check se ne čeka (provjera ne zove upravitelja paketa).
+# Fresh cloud server: in the first minutes cloud-init runs apt/dnf itself (packages, updates) and holds the package lock.
+# Before the first package manager call we wait for it to finish (at most 10 min; a cloud-init error does not stop the script).
+# --check does not wait (the check does not call the package manager).
 CLOUD_INIT_WAITED=0
 wait_cloud_init() {
   if [ "$CHECK" = 1 ] || [ "$CLOUD_INIT_WAITED" = 1 ]; then return 0; fi
@@ -83,8 +83,8 @@ json_str() {
   printf '"%s"' "$(printf '%s' "$s" | tr -d '\000-\037')"
 }
 
-# need <korak> <stavka> <želi> <ima>: 0 ako stanje treba promijeniti (samo bez --check). U --check razliku ispisuje
-# kao JSON liniju i vraća 1, pa pozivatelj nikad ne mijenja stanje.
+# need <step> <item> <want> <have>: 0 if the state has to change (only without --check). In --check it prints the
+# difference as a JSON line and returns 1, so the caller never changes the state.
 need() {
   [ "$3" = "$4" ] && return 1
   if [ "$CHECK" != 1 ] && accepted "$1" "$2" "$4"; then
@@ -101,8 +101,8 @@ need() {
   return 0
 }
 
-# accepted <korak> <stavka> <ima>: je li ova vrijednost stavke prihvaćena u git ($ACCEPTED_FILE). Sigurnosni koraci
-# se nikad ne prihvaćaju (i kad bi ih datoteka navodila); provjera (--check) ih uvijek ispisuje, a kontroler ih označava.
+# accepted <step> <item> <have>: whether this value of the item is accepted into git ($ACCEPTED_FILE). Security steps
+# are never accepted (even if the file listed them); the check (--check) always prints them, and the controller flags them.
 accepted() {
   case "$1" in
     sshd|firewall|fail2ban|keys|selinux|spaas_dirs|wireguard|repos|bootstrap) return 1 ;;
@@ -111,7 +111,7 @@ accepted() {
   grep -qxF -- "$1"$'\t'"$2"$'\t'"$3" "$R$ACCEPTED_FILE"
 }
 
-# skipped <korak> <stavka> <želi>: stavka koja se u kontejneru (SPAAS_IN_CONTAINER=1) ne može primijeniti.
+# skipped <step> <item> <want>: an item that cannot be applied inside a container (SPAAS_IN_CONTAINER=1).
 skipped() {
   if [ "$CHECK" = 1 ]; then
     printf '{"step":%s,"item":%s,"want":%s,"have":%s,"skipped":true}\n' "$(json_str "$1")" "$(json_str "$2")" \
@@ -121,9 +121,9 @@ skipped() {
   fi
 }
 
-# --- datoteke ---------------------------------------------------------------------------------------------------
+# --- files ------------------------------------------------------------------------------------------------------
 
-# b64file <ime> <base64>: sadržaj iz skripte u privremenu datoteku $TMPD/<ime> (bez heredoca i bez interpolacije).
+# b64file <name> <base64>: content from the script into the temporary file $TMPD/<name> (no heredoc, no interpolation).
 b64file() {
   printf '%s' "$2" | base64 -d > "$TMPD/$1"
 }
@@ -142,8 +142,8 @@ file_sig() {
   fi
 }
 
-# ensure_file <korak> <putanja> <mode> <izvor>: datoteka mora imati sadržaj izvora i mode; FILE_CHANGED=1 ako je
-# upisana.
+# ensure_file <step> <path> <mode> <source>: the file must have the source's content and mode; FILE_CHANGED=1 if it was
+# written.
 ensure_file() {
   local step=$1 path=$2 mode=$3 src=$4
   FILE_CHANGED=0
@@ -154,8 +154,8 @@ ensure_file() {
   fi
 }
 
-# ensure_file_validated <korak> <putanja> <mode> <izvor> <naredba...>: kao ensure_file, ali nakon upisa pokreće
-# provjeru; ako ne prođe, vraća prethodnu datoteku (ili je briše) i prekida.
+# ensure_file_validated <step> <path> <mode> <source> <command...>: like ensure_file, but runs a check after
+# writing; if it fails, restores the previous file (or deletes it) and aborts.
 ensure_file_validated() {
   local step=$1 path=$2 mode=$3 src=$4 had=0 old
   shift 4
@@ -171,7 +171,7 @@ ensure_file_validated() {
   fi
 }
 
-# dir_mode <korak> <putanja> <mode>
+# dir_mode <step> <path> <mode>
 dir_mode() {
   local step=$1 path=$2 mode=$3 have=missing
   if [ -d "$R$path" ]; then
@@ -186,7 +186,7 @@ dir_mode() {
   fi
 }
 
-# Vrijednost KLJUČ=vrijednost iz datoteke (os-release, selinux/config, firewalld.conf), bez navodnika.
+# Value of KEY=value from a file (os-release, selinux/config, firewalld.conf), without quotes.
 conf_value() {
   local v=""
   if [ -f "$1" ]; then v="$(sed -n "s/^$2=//p" "$1" | head -n 1 | tr -d "\"'")"; fi
@@ -197,7 +197,7 @@ os_field() {
   conf_value "$R/etc/os-release" "$1"
 }
 
-# --- usluge i paketi --------------------------------------------------------------------------------------------
+# --- services and packages --------------------------------------------------------------------------------------
 
 svc_state() {
   local s=""
@@ -209,13 +209,13 @@ svc_active() {
   systemctl is-active --quiet "$1" 2>/dev/null
 }
 
-# svc_ensure <korak> <jedinica>: omogućena i pokrenuta (bez restarta ako već radi).
+# svc_ensure <step> <unit>: enabled and running (no restart if it already runs).
 svc_ensure() {
   if need "$1" "$2 enabled" enabled "$(svc_state is-enabled "$2")"; then run systemctl enable "$2"; fi
   if need "$1" "$2 active" active "$(svc_state is-active "$2")"; then run systemctl start "$2"; fi
 }
 
-# ensure_packages <korak> <paket...>: instalira samo pakete koji nedostaju, jednom naredbom.
+# ensure_packages <step> <package...>: installs only the missing packages, in one command.
 ensure_packages() {
   local step=$1 p
   local missing=()
@@ -226,10 +226,10 @@ ensure_packages() {
   if [ "${#missing[@]}" -gt 0 ]; then pkg_install "${missing[@]}"; fi
 }
 
-# --- koraci -----------------------------------------------------------------------------------------------------
+# --- steps ------------------------------------------------------------------------------------------------------
 
-# Blok spaas ključeva u authorized_keys: tuđe linije ostaju gdje jesu; blok se zamjenjuje na mjestu ili dodaje na
-# kraj. Neispravan blok (nezatvoren, ponovljen) zaustavlja skriptu, jer bi zamjena mogla obrisati tuđe linije.
+# Block of spaas keys in authorized_keys: other lines stay where they are; the block is replaced in place or appended
+# at the end. A broken block (unclosed, repeated) stops the script, because replacing it could delete other lines.
 ak_merge() {
   local cur=$1 block=$2 starts ends
   if [ ! -s "$cur" ]; then
@@ -254,7 +254,7 @@ ak_merge() {
   fi
 }
 
-# Retci bloka spaas s ključem korisnika (komentar spaas-user:<ime>) bez sebe: upisuje ih kontroler mimo skripte.
+# Lines of the spaas block with a user key (comment spaas-user:<name>) without themselves: the controller writes them outside the script.
 ak_without_users() {
   awk '
     $0 == "# >>> spaas" { inb = 1; print; next }
@@ -263,8 +263,8 @@ ak_without_users() {
     { print }' "$1"
 }
 
-# Pokretanje skripte zamjenjuje blok, pa privremeno uklanja ključeve korisnika (sljedeći upis kontrolera ih vraća).
-# Provjera (--check) ih ne smatra odstupanjem.
+# Running the script replaces the block, so it temporarily removes user keys (the controller's next write restores them).
+# The check (--check) does not count them as a deviation.
 step_keys() {
   local ak="/root/.ssh/authorized_keys"
   dir_mode keys /root/.ssh 700
@@ -286,9 +286,9 @@ upgrade_marker() {
   printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" > "$R$UPGRADE_DONE"
 }
 
-# Prvo ažuriranje sustava (spec 13, korak 3) radi se jednom (oznaka $UPGRADE_DONE); kasnija ažuriranja idu kroz
-# ažuriranja OS-a (kontroler) i automatska sigurnosna ažuriranja. --skip-upgrade (preuzeti server) ga trajno
-# preskače i to bilježi u oznaci; izričit --step upgrade ga ipak radi.
+# The first system upgrade (spec 13, step 3) runs once (marker $UPGRADE_DONE); later updates go through
+# OS updates (controller) and automatic security updates. --skip-upgrade (adopted server) skips it for good
+# and records that in the marker; an explicit --step upgrade still runs it.
 step_upgrade() {
   if [ "$CHECK" = 1 ]; then
     if [ "$SKIP_UPGRADE" = 0 ] && [ ! -f "$R$UPGRADE_DONE" ]; then
@@ -313,8 +313,8 @@ step_packages() {
   ensure_packages packages "${PACKAGES[@]}"
 }
 
-# Putanja do dockerd ili prazno. Uz SPAAS_ROOT (samo testovi) traži se ispod njega, da Docker računala na kojem
-# se testovi izvode ne utječe na ishod.
+# Path to dockerd or empty. With SPAAS_ROOT (tests only) it is looked up below it, so that Docker on the machine
+# running the tests does not affect the outcome.
 dockerd_bin() {
   if [ -n "$R" ]; then
     if [ -x "$R/usr/bin/dockerd" ]; then echo "$R/usr/bin/dockerd"; fi
@@ -323,12 +323,12 @@ dockerd_bin() {
   fi
 }
 
-# Docker iz drugog izvora (docker.io, moby): dockerd postoji, a paket docker-ce nije instaliran.
+# Docker from another source (docker.io, moby): dockerd exists, but the docker-ce package is not installed.
 docker_foreign() {
   [ -n "$(dockerd_bin)" ] && [ "$(pkg_state docker-ce)" != installed ]
 }
 
-# Docker CE samo ako na nodeu nema Dockera; postojeći Docker iz drugog izvora se ne dira.
+# Docker CE only if the node has no Docker; an existing Docker from another source is left alone.
 docker_install() {
   if docker_foreign; then
     log "docker: Docker je instaliran izvan paketa docker-ce; paketi se ne mijenjaju"
@@ -345,9 +345,9 @@ python_bin() {
   fi
 }
 
-# Spajanje daemon.json: postojeći ključevi ostaju, ključevi profila pobjeđuju (mape se spajaju duboko). Argumenti:
-# postojeći, profil, izlaz. Na stdout: "danger <ključ>" za promjenu ključa koji seli podatke ili mreže kontejnera i
-# "restart <ključ>" za promjenu koju Docker ne preuzima reloadom (SIGHUP).
+# Merging daemon.json: existing keys stay, profile keys win (maps are merged deeply). Arguments:
+# existing, profile, output. On stdout: "danger <key>" for a change of a key that moves container data or networks and
+# "restart <key>" for a change Docker does not pick up on reload (SIGHUP).
 DOCKER_MERGE_PY='
 import json, sys
 DANGER = {"data-root", "storage-driver", "bip", "default-address-pools", "hosts"}
@@ -387,7 +387,7 @@ for k in sorted(set(old) | set(new)):
 PY=""
 ROLLBACK=""
 
-# data-root iz daemon.json (zadano /var/lib/docker), za provjeru kontejnera dok Docker ne radi.
+# data-root from daemon.json (default /var/lib/docker), to check for containers while Docker is not running.
 docker_data_root() {
   local d="" py="${PY:-$(python_bin)}"
   if [ -n "$py" ] && [ -f "$1" ]; then
@@ -403,9 +403,9 @@ except Exception:
   printf '%s' "${d:-/var/lib/docker}"
 }
 
-# Ima li Docker kontejnera (i zaustavljenih). Ako se to ne može utvrditi (Docker radi, a docker ps ne), smatra
-# se da ih ima (fail closed): Docker se tada ne restarta i opasni ključevi daemon.json se ne mijenjaju. Uz to se
-# gleda direktorij kontejnera ispod data-root iz daemon.json ($1, zadano trenutni /etc/docker/daemon.json).
+# Whether Docker has containers (stopped ones too). If that cannot be determined (Docker runs, but docker ps fails), it is
+# assumed that it has (fail closed): Docker is then not restarted and dangerous daemon.json keys are not changed. It also
+# looks at the containers directory below data-root from daemon.json ($1, default the current /etc/docker/daemon.json).
 has_containers() {
   local ids="" dir
   if svc_active docker; then
@@ -425,8 +425,8 @@ docker_live_restore() {
   printf '%s' "${v:-unknown}"
 }
 
-# Povratak na stari daemon.json; ako je reload već uključio live-restore, stari dobiva i live-restore: true
-# (ROLLBACK), da sljedeći restart ne zaustavi kontejnere.
+# Back to the old daemon.json; if the reload has already turned on live-restore, the old one also gets live-restore: true
+# (ROLLBACK), so the next restart does not stop containers.
 docker_restore_config() {
   if [ -n "$ROLLBACK" ]; then
     cp "$ROLLBACK" "$R/etc/docker/daemon.json"
@@ -445,9 +445,9 @@ docker_rollback_with_live_restore() {
   fi
 }
 
-# Docker radi, a daemon.json je promijenjen. Promjene koje Docker preuzima reloadom idu samo reloadom. Za ostale
-# treba restart: ako ima kontejnera, live-restore se najprije uključuje reloadom i provjerava (docker info), da
-# restart ne zaustavi kontejnere. Neuspjeli restart vraća stari daemon.json i ponovno pokreće Docker.
+# Docker runs and daemon.json has changed. Changes Docker picks up on reload are applied by reload only. The rest
+# need a restart: if there are containers, live-restore is first turned on by reload and checked (docker info), so
+# the restart does not stop containers. A failed restart restores the old daemon.json and starts Docker again.
 docker_apply_config() {
   local restart=0 containers=0 lr
   if grep -q '^restart ' "$TMPD/daemon.changes"; then restart=1; fi
@@ -478,7 +478,7 @@ docker_apply_config() {
   fi
 }
 
-# daemon.json: spojen s postojećim; Docker se dira samo kad se datoteka promijenila i Docker radi.
+# daemon.json: merged with the existing one; Docker is touched only when the file changed and Docker runs.
 step_docker() {
   local danger dockerd k
   docker_install
@@ -520,8 +520,8 @@ step_docker() {
   svc_ensure docker docker
 }
 
-# Učinkovite vrijednosti (sshd -T): sshd uzima prvu vrijednost, pa drop-in koji se čita prije 50-spaas.conf (npr.
-# 50-cloud-init.conf) može nadjačati profil. Vremena (1m...) sshd -T ispisuje u sekundama, pa se ne uspoređuju.
+# Effective values (sshd -T): sshd takes the first value, so a drop-in read before 50-spaas.conf (e.g.
+# 50-cloud-init.conf) can override the profile. sshd -T prints times (1m...) in seconds, so they are not compared.
 sshd_effective() {
   local i key want have
   if ! command -v sshd >/dev/null 2>&1; then return 0; fi
@@ -541,7 +541,7 @@ sshd_effective() {
   done
 }
 
-# Drop-in i sshd -t; reload (i provjeru novom sesijom) radi kontroler, nikad ova skripta.
+# Drop-in and sshd -t; the reload (and the check with a new session) is done by the controller, never by this script.
 step_sshd() {
   local i old=missing
   printf '%s\n' "$SSHD_HEADER" > "$TMPD/sshd.conf"
@@ -549,7 +549,7 @@ step_sshd() {
     printf '%s %s\n' "${SSHD_CONF[i]}" "${SSHD_CONF[i + 1]}" >> "$TMPD/sshd.conf"
   done
   ensure_file_validated sshd "$SSHD_DROPIN" 0600 "$TMPD/sshd.conf" sshd -t
-  # stari spaas drop-in (50-spaas.conf) se miče samo ako je naš (zaglavlje); tuđa datoteka istog imena ostaje
+  # the old spaas drop-in (50-spaas.conf) is removed only if it is ours (header); someone else's file of the same name stays
   if [ -f "$R$SSHD_DROPIN_OLD" ] && [ "$(head -n 1 "$R$SSHD_DROPIN_OLD")" = "$SSHD_HEADER" ]; then
     old="stari spaas drop-in"
   fi
@@ -568,8 +568,8 @@ F2B_LOG=/var/log/fail2ban.log
 
 step_fail2ban() {
   b64file jail.local "$FAIL2BAN_B64"
-  # Jail recidive čita log fail2bana. Paket na RHEL-u ne pokreće uslugu, pa na novom nodeu log još ne postoji, a
-  # fail2ban-client -t (i pokretanje) bez njega ne prolazi; prazan log je ono što bi fail2ban sam stvorio.
+  # The recidive jail reads the fail2ban log. On RHEL the package does not start the service, so on a new node the log does not exist yet, and
+  # fail2ban-client -t (and starting) fails without it; an empty log is what fail2ban would create itself.
   if [ "$CHECK" = 0 ] && grep -qx '\[recidive\]' "$TMPD/jail.local" && [ ! -e "$R$F2B_LOG" ]; then
     log "fail2ban: $F2B_LOG: missing -> prazan (za jail recidive)"
     install -D -m 0600 /dev/null "$R$F2B_LOG"
@@ -586,9 +586,9 @@ step_fail2ban() {
   svc_ensure fail2ban fail2ban
 }
 
-# Tablica inet spaas (nftables) postoji na obje obitelji: na Debianu filtrira ulaz, a na obje ograničava objavljene
-# portove kontejnera (Docker ih DNAT-om šalje mimo ulaznog lanca). Učitava je vlastita jedinica spaas-firewall
-# (nikad "flush ruleset" ni restart nftables.service, koji bi obrisali pravila Dockera).
+# The inet spaas table (nftables) exists on both families: on Debian it filters input, and on both it limits published
+# container ports (Docker DNATs them past the input chain). It is loaded by its own unit spaas-firewall
+# (never "flush ruleset" or a restart of nftables.service, which would delete Docker's rules).
 nft_unit() {
   printf '%s\n' \
     '# spaas: vatrozid noda (tablica inet spaas); generirano, ne mijenjaj ručno' \
@@ -609,10 +609,10 @@ nft_unit() {
     'WantedBy=multi-user.target' > "$TMPD/spaas-firewall.service"
 }
 
-# Portovi na kojima sshd stvarno sluša (sshd -T) moraju biti među dopuštenima, inače bi deny zaključao kontroler
-# (npr. sshPort noda nije port sshd-a, ili je sshd iza NAT-a na drugom portu). Provjerava se prije svake promjene.
-# Portovi SSH-a: uz aktivan ssh.socket (Ubuntu 24.04, socket activation) sluša socket (ListenStream), a Port iz
-# sshd_config se ne koristi; inače sshd -T (port i listenaddress host:port ili [v6]:port).
+# Ports sshd actually listens on (sshd -T) must be among the allowed ones, otherwise deny would lock out the controller
+# (e.g. the node's sshPort is not sshd's port, or sshd is behind NAT on another port). Checked before every change.
+# SSH ports: with an active ssh.socket (Ubuntu 24.04, socket activation) the socket listens (ListenStream), and Port from
+# sshd_config is not used; otherwise sshd -T (port and listenaddress host:port or [v6]:port).
 ssh_listen_ports() {
   if svc_active ssh.socket; then
     systemctl show ssh.socket -p Listen --value 2>/dev/null | grep -oE ':[0-9]+ \(Stream' | grep -oE '[0-9]+' || true
@@ -638,7 +638,7 @@ ssh_ports_guard() {
     ok=no
     for a in "${FW_TCP[@]}"; do
       if [ "$a" = "$p" ]; then ok=yes; fi
-      # raspon od-do (portovi preuzetog servera iz revizije)
+      # from-to range (ports of an adopted server from the audit)
       case "$a" in
         *-*) if [ "$p" -ge "${a%-*}" ] && [ "$p" -le "${a#*-}" ]; then ok=yes; fi ;;
       esac
@@ -674,8 +674,8 @@ step_firewall() {
   if need firewall "spaas-firewall.service enabled" enabled "$(svc_state is-enabled spaas-firewall.service)"; then
     run systemctl enable spaas-firewall.service
   fi
-  # učitana tablica mora biti ona iz datoteke: sažetak ispisa (nft list) zapisuje se pri učitavanju, pa ručna
-  # promjena pravila ili nedostajuća tablica daju odstupanje
+  # the loaded table must be the one from the file: a digest of the listing (nft list) is recorded on load, so a manual
+  # rule change or a missing table shows up as a deviation
   live="$(nft_live_sum)"
   stored="$(cat "$R$NFT_STATE" 2>/dev/null)" || stored=""
   if need firewall "nft tablica inet spaas" "${stored:-učitana iz $NFT_FILE}" "$live" || [ "$nft_changed" = 1 ]
@@ -687,7 +687,7 @@ step_firewall() {
   fi
 }
 
-# Ključ i wg0.conf piše kontroler (WireguardService); ovdje samo alat i direktorij.
+# The key and wg0.conf are written by the controller (WireguardService); here only the tool and the directory.
 step_wireguard() {
   if need wireguard "wg" installed "$(if command -v wg >/dev/null 2>&1; then echo installed; else echo missing; fi)"
   then
@@ -715,9 +715,9 @@ system_zram() {
   fi
 }
 
-# ROOT_SHELL (npr. fish) je shell za interaktivnu prijavu korisnika root: pokreće ga /root/.bashrc (blok između
-# oznaka spaas), a login shell ostaje /bin/bash, jer kontroler i alati izvode naredbe kroz POSIX shell. Ako je stari
-# profil postavio ROOT_SHELL kao login shell (usermod), vraća se na /bin/bash.
+# ROOT_SHELL (e.g. fish) is the shell for root's interactive login: /root/.bashrc starts it (the block between
+# spaas markers), and the login shell stays /bin/bash, because the controller and tools run commands through a POSIX shell. If an old
+# profile set ROOT_SHELL as the login shell (usermod), it goes back to /bin/bash.
 system_root_shell() {
   local have bashrc=/root/.bashrc
   if [ -z "$ROOT_SHELL" ]; then return 0; fi
@@ -742,7 +742,7 @@ system_root_shell() {
     "$TMPD/bashrc"
 }
 
-# Opcije mounta basePath (npr. noatime) samo kad je basePath zaseban mount: odmah (remount) i trajno (fstab).
+# Mount options of basePath (e.g. noatime) only when basePath is a separate mount: right away (remount) and for good (fstab).
 system_mount_options() {
   local opts fopts o tmpf fstab="$R/etc/fstab"
   if [ "${#MOUNT_OPTIONS[@]}" -eq 0 ]; then return 0; fi
@@ -762,7 +762,7 @@ system_mount_options() {
     elif need system "fstab $BASE_PATH $o" yes "$(if [[ ",$fopts," == *",$o,"* ]]; then echo yes; else echo no; fi)"
     then
       cp -p "$fstab" "$fstab.spaas-$(date -u +%Y%m%d%H%M%S)"
-      # privremena datoteka u istom direktoriju pa mv: fstab je u svakom trenutku stari ili novi, nikad napola
+      # temporary file in the same directory, then mv: fstab is always either old or new, never half written
       tmpf="$(mktemp "$R/etc/.fstab.spaas.XXXXXX")"
       awk -v mp="$BASE_PATH" -v opt="$o" '
         $1 !~ /^#/ && $2 == mp { $4 = $4 "," opt }
@@ -782,8 +782,8 @@ system_files() {
   done
 }
 
-# Hookovi iz profiles/hooks/ izvode se zasebnim bashom (nikad source), pa ne mogu mijenjati stanje ove skripte.
-# Moraju biti idempotentni; --check ih ne pokreće.
+# Hooks from profiles/hooks/ run in a separate bash (never source), so they cannot change the state of this script.
+# They must be idempotent; --check does not run them.
 system_hooks() {
   local i
   for ((i = 0; i < ${#HOOKS[@]}; i += 2)); do
@@ -846,7 +846,7 @@ step_spaas_dirs() {
   if [ "$CHECK" = 0 ] && [ "$created" = 1 ]; then base_path_created; fi
 }
 
-# Sažetak primijenjene skripte; kontroler ga uspoređuje sa skriptom u gitu (odstupanje od profila).
+# Digest of the applied script; the controller compares it with the script in git (deviation from the profile).
 record_sha() {
   local self="${BASH_SOURCE[0]}"
   if [ ! -f "$self" ]; then
@@ -921,8 +921,8 @@ main() {
       "step_$step"
     fi
   done
-  # sažetak skripte znači "cijela skripta primijenjena", pa samo nakon punog pokretanja (i u punoj provjeri)
-  # skripta s dijelom koraka (preuzeti server prije revizije vatrozida) nema RECORD_SHA=1
+  # the script digest means "the whole script was applied", so only after a full run (and in a full check)
+  # a script with some of the steps (adopted server before the firewall audit) has no RECORD_SHA=1
   if [ -z "$ONLY" ] && [ "$RECORD_SHA" = 1 ]; then record_sha; fi
   if [ "$CHECK" = 1 ]; then
     if [ "$DIFF" = 1 ]; then exit 3; fi

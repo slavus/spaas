@@ -610,7 +610,10 @@
 		"odgovorIzgubljen": "यदि सर्विस फिर भी बन गई हो, तो पासवर्ड एक बार और (15 मिनट के भीतर) प्राप्त किए जा सकते हैं।",
 		"preuzmiLozinke": "पासवर्ड प्राप्त करें (यदि सर्विस बनी हो)",
 		"tim": "टीम",
-		"timOpis": "वैकल्पिक; team=… दायरे वाले असाइनमेंट सर्विस को कवर करते हैं"
+		"timOpis": "वैकल्पिक; team=… दायरे वाले असाइनमेंट सर्विस को कवर करते हैं",
+		"opisiPredlozaka": {
+			"garage": "आंतरिक उपयोग के लिए S3, कम संसाधन"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "चल रहा है: {op}",
@@ -2001,7 +2004,14 @@
 		"greske": "प्रोफ़ाइल मान्य नहीं है:",
 		"neispravnoIme": "केवल छोटे अक्षर, अंक और '-'।",
 		"potvrdaOdbacivanja": "प्रोफ़ाइल {ime} में बिना सहेजे बदलाव हैं। उन्हें छोड़कर {novi} खोलें?",
-		"potvrdaOdbacivanjaDa": "हाँ, छोड़ें"
+		"potvrdaOdbacivanjaDa": "हाँ, छोड़ें",
+		"opisi": {
+			"base": "हर नोड का अनिवार्य आधार (Docker, मज़बूत sshd, fail2ban, फ़ायरवॉल, सिस्टम सेटिंग्स)",
+			"db": "डेटाबेस (transparent hugepages never, dirty ratio, सेवा फ़ोल्डर के लिए noatime)",
+			"edge": "Caddy वाला एज नोड (80/tcp, 443/tcp, 443/udp और HTTP/3 के लिए बफ़र)",
+			"small": "छोटा नोड, 16 GB RAM या कम (zram 50%, journald 200M, कम समानांतर डाउनलोड)",
+			"tools": "व्यवस्थापक उपकरण (fish, htop, btop, ncdu, tmux, ripgrep...), MOTD और fish संक्षेप"
+		}
 	},
 	"kljucevi": {
 		"opis": "cluster/ssh-keys/ की कुंजियाँ हर नोड पर root के authorized_keys के spaas ब्लॉक में लिखी जाती हैं। बाहरी पंक्तियों को छुआ नहीं जाता; हटाई गई कुंजी सभी नोड से गायब हो जाती है।",

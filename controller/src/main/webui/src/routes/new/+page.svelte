@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { templateDescription } from '#lib/builtinText.ts';
 	import { onDestroy, onMount } from 'svelte';
 	import { pollJob } from '#lib/adopt.ts';
 	import {
@@ -311,7 +312,7 @@
 				onclick={() => choose(tp.id)}
 			>
 				<b>{tp.name}</b>
-				<small>{tp.error ?? tp.description}</small>
+				<small>{tp.error ?? templateDescription(tp.id, tp.description)}</small>
 				<span class="meta">
 					{#if tp.status === 'draft'}<Chip variant="drift">{t('katalog.uPripremi')}</Chip>{/if}
 					{#if tp.error}<Chip variant="primary">{t('novi.neispravan')}</Chip>{/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { profileDescription } from '../builtinText.ts';
 	import { onMount } from 'svelte';
 	import {
 		api,
@@ -399,7 +400,7 @@
 								disabled={locked}
 								onchange={(e) => toggle(p.name, e.currentTarget.checked)}
 							/>
-							<span><b>{p.name}</b> <span class="mu">{p.description ?? ''}</span></span>
+							<span><b>{p.name}</b> <span class="mu">{profileDescription(p.name, p.description)}</span></span>
 							<span class="mu tag"
 								>{p.name === 'base' ? t('noviNode.obavezan') : p.name === 'edge' ? t('noviNode.samEdge') : ''}</span
 							>
