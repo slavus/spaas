@@ -1,0 +1,112 @@
+---
+// Usporedba s drugim alatima (Task 7). Podaci i izvori su u src/data/compare.yml; ovdje je samo prikaz.
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { parse } from 'yaml';
+import raw from '../data/compare.yml?raw';
+
+const data = parse(raw);
+const cols = [{ id: 'spaas', name: 'spaas' }, ...data.tools];
+const label = (v: string) => (v === 'yes' ? 'Yes' : v === 'no' ? 'No' : v === 'partial' ? 'Partly' : v);
+const nameOf = (id: string) => data.tools.find((t: { id: string }) => t.id === id)?.name ?? id;
+const checked = new Date(`${data.checked}T00:00:00Z`).toLocaleDateString('en-GB', {
+	day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
+});
+const honest = data.rows.filter((r: { better?: string[]; note?: string }) => r.better?.length && r.note);
+---
+
+<StarlightPage
+	frontmatter={{
+		title: 'spaas compared',
+		description:
+			'How spaas compares with Kubernetes, Coolify, Dokploy, Dokku, CapRover and Portainer, row by row, with a source link for every claim.',
+		template: 'splash',
+	}}
+	hasSidebar={false}
+>
+	<p class="lead">
+		spaas is not the right tool for everyone. Here is where it stands next to tools you may already know,
+		including the rows where they do better.
+	</p>
+	<p class="checked">Checked on <time datetime={data.checked}>{checked}</time>. {data.intro}</p>
+
+	<p class="hint">Scroll the table sideways to see all seven tools.</p>
+	<div class="wrap" role="region" aria-labelledby="cmp-caption" tabindex="0">
+		<table class="cmp">
+			<caption id="cmp-caption">spaas and six other tools. Each value links to its source.</caption>
+			<thead>
+				<tr>
+					<th scope="col"><span class="sr">Feature</span></th>
+					{cols.map((c) => <th scope="col" class={c.id === 'spaas' ? 'us' : undefined}>{c.name}</th>)}
+				</tr>
+			</thead>
+			<tbody>
+				{data.rows.map((r: any) => (
+					<tr id={r.id}>
+						<th scope="row">{r.label}</th>
+						{cols.map((c) => {
+							const v = String(r.values[c.id]);
+							const src = r.sources?.[c.id];
+							const cls = [c.id === 'spaas' ? 'us' : '', v === 'no' ? 'no' : '', r.better?.includes(c.id) ? 'adv' : '']
+								.filter(Boolean).join(' ') || undefined;
+							return (
+								<td class={cls}>
+									{src ? <a href={src} rel="noopener">{label(v)}</a> : label(v)}
+									{r.better?.includes(c.id) && <span class="tag">better here</span>}
+								</td>
+							);
+						})}
+					</tr>
+				))}
+			</tbody>
+		</table>
+	</div>
+
+	<h2 id="where-others-win">Where others do better</h2>
+	<ul class="wins">
+		{honest.map((r: any) => (
+			<li>
+				<a href={`#${r.id}`}>{r.label}</a>: {r.better.map(nameOf).join(', ')}. {r.note}
+			</li>
+		))}
+	</ul>
+
+	<h2 id="sources">Sources</h2>
+	<p>All checked on {checked}.</p>
+	<ul class="src">
+		{data.tools.map((t: any) => (
+			<li>
+				<strong>{t.name}</strong> ({t.license}):{' '}
+				{t.sources.map((s: string, i: number) => (
+					<>{i > 0 && ', '}<a href={s} rel="noopener">{s.replace(/^https:\/\//, '')}</a></>
+				))}
+			</li>
+		))}
+	</ul>
+</StarlightPage>
+
+<style>
+	.lead { font-size: 1.1rem; max-width: 60ch; }
+	.checked { color: var(--site-muted); max-width: 70ch; }
+	.wrap { overflow-x: auto; margin-block: 1.5rem; border: 1px solid var(--site-border); }
+	.wrap:focus-visible { outline: 2px solid var(--site-accent); outline-offset: 2px; }
+	.cmp { border-collapse: collapse; min-width: 64rem; width: 100%; font-size: 0.82rem; margin: 0; display: table; }
+	.cmp caption { text-align: left; padding: 0.5rem 0.75rem; color: var(--site-muted); caption-side: top; }
+	.cmp th, .cmp td { padding: 0.55rem 0.7rem; border-top: 1px solid var(--site-border); vertical-align: top; text-align: left; }
+	.cmp thead th { font-family: var(--cond); font-size: 1.05rem; font-weight: 700; text-transform: none; border-top: 0; }
+	.cmp tbody th { font-weight: 700; min-width: 11rem; position: sticky; left: 0; background: var(--site-bg); z-index: 1; }
+	.cmp thead th:first-child { position: sticky; left: 0; background: var(--site-bg); z-index: 1; }
+	.cmp .us { background: var(--site-panel); }
+	.cmp thead th.us { box-shadow: inset 0 3px 0 var(--site-accent); }
+	.cmp .no { color: var(--site-muted); }
+	.cmp .adv { box-shadow: inset 3px 0 0 var(--ok); }
+	.tag { display: block; margin-top: 0.2rem; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--site-muted); }
+	.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+	.wins li, .src li { margin-block: 0.4rem; }
+	.src a { word-break: break-all; }
+	.hint { display: none; }
+	@media (max-width: 50rem) {
+		.hint { display: block; color: var(--site-muted); margin-bottom: -1rem; }
+		.cmp { min-width: 52rem; }
+		.cmp tbody th { min-width: 7.5rem; max-width: 7.5rem; }
+	}
+</style>
