@@ -104,7 +104,7 @@ public final class TlsRequests {
                 out.add(new Violation("TLS_DIR_INVALID", k, DIR + " mora biti apsolutna putanja u kontejneru: " + dir));
             } else if (!names.isEmpty() && !mounts(f, k, names.getFirst(), dir)) {
                 out.add(new Violation("TLS_MOUNT_MISSING", k, "Kontejner mora montirati ./_data/" + CERTS_DIR + "/"
-                        + dirName(names.getFirst()) + ":" + dir));
+                        + dirName(names.getFirst()) + ":" + dir + ":ro"));
             }
             if (l.get(RELOAD) != null && reload(l.get(RELOAD)) == null) {
                 out.add(new Violation("TLS_RELOAD_INVALID", k, RELOAD + " mora biti JSON lista riječi bez znakova"
@@ -139,7 +139,9 @@ public final class TlsRequests {
         for (String v : f.volumes(k)) {
             String[] p = v.split(":");
             if (p.length >= 2 && p[0].replaceAll("/+$", "").equals(src)
-                    && (p[1].length() > 1 ? p[1].replaceAll("/+$", "") : p[1]).equals(target)) {
+                    && (p[1].length() > 1 ? p[1].replaceAll("/+$", "") : p[1]).equals(target)
+                    // samo za čitanje: root na nodeu puni direktorij, kontejner u njega ne smije pisati
+                    && p.length == 3 && List.of(p[2].split(",")).contains("ro")) {
                 return true;
             }
         }

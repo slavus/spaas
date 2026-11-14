@@ -8,106 +8,49 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Stream;
 import net.slavus.spaas.node.ExecResult;
-import net.slavus.spaas.node.NodeExecutor;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+/** Isporuka na pravom lokalnom datotečnom sustavu (sh, ln, mv), bez roota: vlasnik je trenutni korisnik. */
 class CertDeliveryTest {
 
-    static final Path SVC = Path.of("/srv/spaas/mail");
-    static final String D = "/srv/spaas/mail/_data/certs/mail.example.com";
+    @TempDir
+    Path tmp;
+    Path svc;
+    Path dir;
+    Path outside;
+    Path victim;
+    String me;
+    final LocalShellExecutor node = new LocalShellExecutor();
+    final CertDelivery delivery = new CertDelivery();
 
-    /** Datotečni sustav noda u memoriji: zapis, chown i commit (premještanje {@code .spaas-new}) s prekidom. */
-    static class FakeNode implements NodeExecutor {
-        final Map<String, byte[]> files = new HashMap<>();
-        final Map<String, String> modes = new HashMap<>();
-        final Map<String, String> owners = new HashMap<>();
-        final List<String> commands = new ArrayList<>();
-        final List<byte[]> stdins = new ArrayList<>();
-        /** Prekid veze nakon toliko premještanja u commitu (-1: bez prekida). */
-        int failAfterMoves = -1;
-        /** Prekid veze pri zapisu datoteke čija putanja sadrži ovo. */
-        String failOnWrite;
-
-        @Override
-        public ExecResult exec(String command, Duration timeout) {
-            return exec(command, new byte[0], timeout);
-        }
-
-        @Override
-        public ExecResult exec(String command, byte[] stdin, Duration timeout) {
-            commands.add(command);
-            if (stdin != null && stdin.length > 0) stdins.add(stdin);
-            List<String> t = Arrays.stream(command.split(" ")).map(s -> s.replace("'", "")).toList();
-            if (command.startsWith("mkdir")) return new ExecResult(0, "", "");
-            if (command.startsWith("chown")) {
-                for (String p : t.subList(3, t.size())) owners.put(p, t.get(1));
-                return new ExecResult(0, "", "");
-            }
-            if (command.startsWith("cd ") && command.contains(CertDelivery.COMMIT_FILE)) {
-                String dir = t.get(1);
-                byte[] marker = files.get(dir + "/" + CertDelivery.COMMIT_FILE);
-                if (marker == null) return new ExecResult(0, "", "");
-                int moves = 0;
-                for (String f : new String(marker, StandardCharsets.UTF_8).lines().toList()) {
-                    String src = dir + "/" + f + CertDelivery.NEW_SUFFIX;
-                    if (!files.containsKey(src)) continue;
-                    if (moves == failAfterMoves) {
-                        failAfterMoves = -1;
-                        throw new IllegalStateException("veza s nodeom prekinuta");
-                    }
-                    String dst = dir + "/" + f;
-                    files.put(dst, files.remove(src));
-                    modes.put(dst, modes.remove(src));
-                    String o = owners.remove(src);
-                    if (o == null) owners.remove(dst);
-                    else owners.put(dst, o);
-                    moves++;
-                }
-                files.remove(dir + "/" + CertDelivery.COMMIT_FILE);
-                return new ExecResult(0, "", "");
-            }
-            return new ExecResult(127, "", "nepoznata naredba");
-        }
-
-        @Override
-        public void write(String path, byte[] content, String mode) {
-            stdins.add(content);
-            if (failOnWrite != null && path.contains(failOnWrite)) {
-                failOnWrite = null;
-                throw new IllegalStateException("veza s nodeom prekinuta");
-            }
-            files.put(path, content.clone());
-            modes.put(path, mode);
-            owners.remove(path);
-        }
-
-        @Override
-        public Optional<byte[]> read(String path) {
-            return Optional.ofNullable(files.get(path)).map(byte[]::clone);
-        }
-
-        @Override
-        public void close() {}
-
-        String text(String name) {
-            return new String(files.get(D + "/" + name), StandardCharsets.UTF_8);
-        }
+    @BeforeEach
+    void setUp() throws Exception {
+        svc = tmp.resolve("srv/mail");
+        dir = svc.resolve("_data/certs/mail.example.com");
+        outside = Files.createDirectories(tmp.resolve("etc"));
+        victim = Files.writeString(outside.resolve("shadow"), "tajno");
+        Files.setPosixFilePermissions(victim, PosixFilePermissions.fromString("rw-r-----"));
+        me = node.exec("echo $(id -u):$(id -g)", Duration.ofSeconds(5)).stdout().strip();
     }
 
-    private static TlsRequest req(TlsRequest.Format f, String owner) {
+    private TlsRequest req(TlsRequest.Format f, String owner) {
         return new TlsRequest("mail", List.of("mail.example.com"), f, "/certs", List.of(), owner);
     }
 
@@ -115,62 +58,88 @@ class CertDeliveryTest {
         return CertPair.of(g.chainPem(), g.keyPem(), g.cert().getNotAfter().toInstant(), "acme");
     }
 
+    private String perms(Path p) throws Exception {
+        return PosixFilePermissions.toString(Files.getPosixFilePermissions(p));
+    }
+
+    private Set<String> listing(Path d) throws Exception {
+        try (Stream<Path> s = Files.list(d)) {
+            return new TreeSet<>(s.map(p -> p.getFileName().toString()).toList());
+        }
+    }
+
+    private void assertVictimUntouched() throws Exception {
+        assertEquals("tajno", Files.readString(victim));
+        assertEquals("rw-r-----", perms(victim));
+        assertEquals(Set.of("shadow"), listing(outside));
+    }
+
     @Test
     void pemFilesAndModes() throws Exception {
-        var node = new FakeNode();
         var g = TestCerts.generate(30, true, "mail.example.com");
         CertPair p = pair(g);
-        var r = req(TlsRequest.Format.PEM, "999:999");
+        var r = req(TlsRequest.Format.PEM, me);
 
-        assertEquals(Optional.empty(), new CertDelivery().deliveredHash(node, SVC, r));
-        String hash = new CertDelivery().deliver(node, SVC, r, p, Optional.empty());
-
+        assertEquals(Optional.empty(), delivery.deliveredHash(node, svc, r));
+        String hash = delivery.deliver(node, svc, r, p, Optional.empty());
         assertEquals(p.sha256(), hash);
-        assertArrayEquals(g.chainPem(), node.files.get(D + "/fullchain.pem"));
-        assertArrayEquals(g.keyPem(), node.files.get(D + "/privkey.pem"));
-        assertEquals("644", node.modes.get(D + "/fullchain.pem"));
-        assertEquals("600", node.modes.get(D + "/privkey.pem"));
-        assertEquals("999:999", node.owners.get(D + "/fullchain.pem"));
-        assertEquals("999:999", node.owners.get(D + "/privkey.pem"));
-        assertTrue(node.files.keySet().stream().noneMatch(k -> k.endsWith(CertDelivery.NEW_SUFFIX)
-                || k.endsWith(CertDelivery.COMMIT_FILE)), node.files.keySet().toString());
-        assertEquals(Optional.of(hash), new CertDelivery().deliveredHash(node, SVC, r));
 
-        // datoteka na nodeu promijenjena izvana: isporuka se više ne priznaje
-        node.files.put(D + "/privkey.pem", "x".getBytes(StandardCharsets.UTF_8));
-        assertEquals(Optional.empty(), new CertDelivery().deliveredHash(node, SVC, r));
+        assertEquals(Path.of(".live/fullchain.pem"), Files.readSymbolicLink(dir.resolve("fullchain.pem")));
+        assertEquals(Path.of(".live/privkey.pem"), Files.readSymbolicLink(dir.resolve("privkey.pem")));
+        assertArrayEquals(g.chainPem(), Files.readAllBytes(dir.resolve("fullchain.pem")));
+        assertArrayEquals(g.keyPem(), Files.readAllBytes(dir.resolve("privkey.pem")));
+        assertEquals("rw-r--r--", perms(dir.resolve("fullchain.pem")));
+        assertEquals("rw-------", perms(dir.resolve("privkey.pem")));
+        assertEquals("rwxr-xr-x", perms(dir));
+        assertEquals(me.split(":")[0], String.valueOf(Files.getAttribute(dir.resolve("privkey.pem"), "unix:uid")));
+        assertTrue(node.commands.stream().anyMatch(c -> c.contains("chown -h " + me + " -- ")), node.commands.toString());
+        // u montiranom direktoriju nema priprema ni popisa: samo generacija, .live i stabilni linkovi
+        Set<String> names = listing(dir);
+        assertEquals(4, names.size(), names.toString());
+        assertTrue(names.containsAll(Set.of(".live", "fullchain.pem", "privkey.pem")), names.toString());
+        assertEquals(Optional.of(hash), delivery.deliveredHash(node, svc, r));
+        // ista isporuka ponovno: ništa se ne mijenja
+        assertEquals(hash, delivery.deliver(node, svc, r, p, Optional.empty()));
+        assertEquals(4, listing(dir).size(), listing(dir).toString());
+
+        // datoteka promijenjena izvana: isporuka se više ne priznaje
+        Path real = dir.resolve("privkey.pem").toRealPath();
+        Files.writeString(real, "x");
+        assertEquals(Optional.empty(), delivery.deliveredHash(node, svc, r));
 
         // vlasnik ide u ljusku: samo uid ili uid:gid
-        assertThrows(IllegalArgumentException.class, () -> new CertDelivery().deliver(new FakeNode(), SVC,
-                req(TlsRequest.Format.PEM, "0; rm -rf /"), p, Optional.empty()));
+        assertThrows(IllegalArgumentException.class,
+                () -> delivery.deliver(node, svc, req(TlsRequest.Format.PEM, "0; rm -rf /"), p, Optional.empty()));
     }
 
     @Test
     void combinedOrderKeyThenChain() throws Exception {
-        var node = new FakeNode();
         var g = TestCerts.generate(30, false, "mail.example.com");
+        delivery.deliver(node, svc, req(TlsRequest.Format.PEM, null), pair(g), Optional.empty());
         var r = req(TlsRequest.Format.COMBINED, null);
-        String hash = new CertDelivery().deliver(node, SVC, r, pair(g), Optional.empty());
+        String hash = delivery.deliver(node, svc, r, pair(g), Optional.empty());
 
         assertEquals(new String(g.keyPem(), StandardCharsets.UTF_8) + new String(g.chainPem(), StandardCharsets.UTF_8),
-                node.text("combined.pem"));
-        assertEquals("600", node.modes.get(D + "/combined.pem"));
-        assertFalse(node.files.containsKey(D + "/privkey.pem"));
-        assertTrue(node.commands.stream().noneMatch(c -> c.startsWith("chown")), node.commands.toString());
-        assertEquals(Optional.of(hash), new CertDelivery().deliveredHash(node, SVC, r));
+                Files.readString(dir.resolve("combined.pem")));
+        assertEquals("rw-------", perms(dir.resolve("combined.pem")));
+        // promjena formata: stari ključ i lanac nestaju, ostaje jedna generacija
+        Set<String> names = listing(dir);
+        assertFalse(names.contains("privkey.pem") || names.contains("fullchain.pem"), names.toString());
+        assertEquals(1, names.stream().filter(n -> n.startsWith(".gen-")).count(), names.toString());
+        assertTrue(node.commands.stream().noneMatch(c -> c.startsWith("chown -h")), node.commands.toString());
+        assertEquals(Optional.of(hash), delivery.deliveredHash(node, svc, r));
     }
 
     @Test
     void pkcs12OpensWithPassword() throws Exception {
-        var node = new FakeNode();
         var g = TestCerts.generate(30, true, "mail.example.com");
-        var r = req(TlsRequest.Format.PKCS12, "1000");
+        var r = req(TlsRequest.Format.PKCS12, me);
         char[] pw = "tajna-lozinka-123".toCharArray();
-        String hash = new CertDelivery().deliver(node, SVC, r, pair(g), Optional.of(pw));
+        String hash = delivery.deliver(node, svc, r, pair(g), Optional.of(pw.clone()));
 
-        assertEquals("600", node.modes.get(D + "/cert.p12"));
+        assertEquals("rw-------", perms(dir.resolve("cert.p12")));
         KeyStore ks = KeyStore.getInstance("PKCS12");
-        ks.load(new ByteArrayInputStream(node.files.get(D + "/cert.p12")), pw);
+        ks.load(new ByteArrayInputStream(Files.readAllBytes(dir.resolve("cert.p12"))), pw);
         String alias = ks.aliases().nextElement();
         X509Certificate c = (X509Certificate) ks.getCertificate(alias);
         assertEquals(g.cert(), c);
@@ -183,52 +152,96 @@ class CertDeliveryTest {
         s.update(new byte[] {1, 2, 3});
         assertTrue(s.verify(sig));
         assertThrows(Exception.class, () -> KeyStore.getInstance("PKCS12")
-                .load(new ByteArrayInputStream(node.files.get(D + "/cert.p12")), "kriva".toCharArray()));
+                .load(new ByteArrayInputStream(Files.readAllBytes(dir.resolve("cert.p12"))), "kriva".toCharArray()));
         // p12 je svaki put drugačiji (sol), sažetak isporuke ipak prati izvor
-        assertEquals(Optional.of(hash), new CertDelivery().deliveredHash(node, SVC, r));
+        assertEquals(Optional.of(hash), delivery.deliveredHash(node, svc, r));
 
-        assertThrows(IllegalArgumentException.class,
-                () -> new CertDelivery().deliver(new FakeNode(), SVC, r, pair(g), Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> delivery.deliver(node, svc, r, pair(g), Optional.empty()));
+    }
+
+    /** Pročitani par kroz stabilne putanje: lanac i ključ jednog od dvaju izvora, nikad pomiješano. */
+    private CertPair readPair(TestCerts.Generated... options) throws Exception {
+        byte[] chain = Files.readAllBytes(dir.resolve("fullchain.pem"));
+        byte[] key = Files.readAllBytes(dir.resolve("privkey.pem"));
+        for (var o : options) {
+            if (java.util.Arrays.equals(o.chainPem(), chain) && java.util.Arrays.equals(o.keyPem(), key)) return pair(o);
+        }
+        throw new AssertionError("pomiješan par u " + listing(dir));
     }
 
     @Test
     void atomicWriteNeverMixesPair() throws Exception {
-        var node = new FakeNode();
-        var r = req(TlsRequest.Format.PEM, "999:999");
+        var r = req(TlsRequest.Format.PEM, me);
         var old = TestCerts.generate(30, true, "mail.example.com");
         var neu = TestCerts.generate(60, true, "mail.example.com");
-        String oldHash = new CertDelivery().deliver(node, SVC, r, pair(old), Optional.empty());
+        delivery.deliver(node, svc, r, pair(old), Optional.empty());
 
-        // prekid usred pripreme (prije commita): ostaje stari par
-        node.failOnWrite = "privkey.pem" + CertDelivery.NEW_SUFFIX;
-        assertThrows(IllegalStateException.class,
-                () -> new CertDelivery().deliver(node, SVC, r, pair(neu), Optional.empty()));
-        assertArrayEquals(old.chainPem(), node.files.get(D + "/fullchain.pem"));
-        assertArrayEquals(old.keyPem(), node.files.get(D + "/privkey.pem"));
-        assertEquals(Optional.of(oldHash), new CertDelivery().deliveredHash(node, SVC, r));
+        // priprema (izvan montiranog direktorija) ne dira ono što aplikacija čita
+        CertDelivery.Prepared prep = delivery.prepare(node, svc, r, pair(neu), Optional.empty());
+        assertEquals(pair(old).sha256(), readPair(old).sha256());
+        assertTrue(prep.commit().size() > 3, prep.commit().toString());
+        // svaki korak commita zasebno (prekid nakon bilo kojeg): čitatelj uvijek vidi cijeli stari ili cijeli novi par,
+        // a deliveredHash odgovara onome što se čita
+        for (String step : prep.commit()) {
+            ExecResult res = node.exec(step, Duration.ofSeconds(10));
+            assertTrue(res.ok(), step + ": " + res.stderr());
+            CertPair seen = readPair(old, neu);
+            assertEquals(Optional.of(seen.sha256()), delivery.deliveredHash(node, svc, r), step);
+        }
+        assertEquals(pair(neu).sha256(), readPair(neu).sha256());
+        assertEquals(1, listing(dir).stream().filter(n -> n.startsWith(".gen-")).count(), listing(dir).toString());
 
-        // prekid nakon prvog mv: sljedeći dodir s nodeom dovršava commit, pa ostaje novi par
-        node.failAfterMoves = 1;
-        assertThrows(IllegalStateException.class,
-                () -> new CertDelivery().deliver(node, SVC, r, pair(neu), Optional.empty()));
-        Optional<String> after = new CertDelivery().deliveredHash(node, SVC, r);
-        assertEquals(Optional.of(pair(neu).sha256()), after);
-        assertArrayEquals(neu.chainPem(), node.files.get(D + "/fullchain.pem"));
-        assertArrayEquals(neu.keyPem(), node.files.get(D + "/privkey.pem"));
-        assertEquals("999:999", node.owners.get(D + "/privkey.pem"));
-        assertFalse(node.files.containsKey(D + "/" + CertDelivery.COMMIT_FILE));
+        // prekinuta priprema bez commita: sljedeća isporuka svejedno uspijeva
+        delivery.prepare(node, svc, r, pair(old), Optional.empty());
+        delivery.deliver(node, svc, r, pair(old), Optional.empty());
+        readPair(old);
+    }
+
+    @Test
+    void symlinksPlantedInCertDirDoNotEscape() throws Exception {
+        var g = TestCerts.generate(30, true, "mail.example.com");
+        var r = req(TlsRequest.Format.PEM, me);
+        Files.createDirectories(dir);
+        // ciljna datoteka, stara generacija, .live i ostaci starog načina zapisa kao linkovi van direktorija
+        Files.createSymbolicLink(dir.resolve("fullchain.pem"), victim);
+        Files.createSymbolicLink(dir.resolve("privkey.pem"), victim);
+        Files.createSymbolicLink(dir.resolve(".live"), outside);
+        Files.createSymbolicLink(dir.resolve(".gen-0000"), outside);
+        Files.createSymbolicLink(dir.resolve("privkey.pem.spaas-new.spaas-tmp"), victim);
+        Files.createSymbolicLink(dir.resolve(".live.tmp"), outside);
+
+        delivery.deliver(node, svc, r, pair(g), Optional.empty());
+
+        assertVictimUntouched();
+        assertArrayEquals(g.keyPem(), Files.readAllBytes(dir.resolve("privkey.pem")));
+        assertEquals(Path.of(".live/privkey.pem"), Files.readSymbolicLink(dir.resolve("privkey.pem")));
+        assertFalse(Files.exists(dir.resolve(".gen-0000"), LinkOption.NOFOLLOW_LINKS));
+        assertTrue(dir.resolve(".live").toRealPath().startsWith(dir.toRealPath()));
+        assertEquals(Optional.of(pair(g).sha256()), delivery.deliveredHash(node, svc, r));
+    }
+
+    @Test
+    void refusesWhenCertDirOrStagingIsSymlink() throws Exception {
+        var g = TestCerts.generate(30, true, "mail.example.com");
+        var r = req(TlsRequest.Format.PEM, me);
+        Files.createDirectories(dir.getParent());
+        Files.createSymbolicLink(dir, outside);
+        assertThrows(IllegalStateException.class, () -> delivery.deliver(node, svc, r, pair(g), Optional.empty()));
+        assertVictimUntouched();
+
+        Files.delete(dir);
+        Files.createSymbolicLink(dir.getParent().resolve(".staging"), outside);
+        assertThrows(IllegalStateException.class, () -> delivery.deliver(node, svc, r, pair(g), Optional.empty()));
+        assertVictimUntouched();
     }
 
     @Test
     void keyNeverInArgvOrLog() throws Exception {
-        var node = new FakeNode();
         var g = TestCerts.generate(30, true, "mail.example.com");
-        char[] pw = "p12-tajna-lozinka".toCharArray();
         CertPair p = pair(g);
-        var d = new CertDelivery();
         for (TlsRequest.Format f : TlsRequest.Format.values()) {
-            d.deliver(node, SVC, req(f, "999:999"), p, Optional.of(pw));
-            d.deliveredHash(node, SVC, req(f, "999:999"));
+            delivery.deliver(node, svc, req(f, me), p, Optional.of("p12-tajna-lozinka".toCharArray()));
+            delivery.deliveredHash(node, svc, req(f, me));
         }
         String keyBody = new String(g.keyPem(), StandardCharsets.US_ASCII).lines()
                 .filter(l -> !l.startsWith("-----")).findFirst().orElseThrow();
@@ -238,15 +251,15 @@ class CertDeliveryTest {
         assertFalse(p.toString().contains(keyBody) || p.toString().contains("PRIVATE"), p.toString());
 
         // greška isporuke ne nosi ključ u poruci
-        var failing = new FakeNode() {
+        var failing = new LocalShellExecutor() {
             @Override
             public ExecResult exec(String command, byte[] stdin, Duration timeout) {
-                if (command.startsWith("chown")) return new ExecResult(1, "", "chown: invalid user");
+                if (command.contains("chown -h")) return new ExecResult(1, "", "chown: invalid user");
                 return super.exec(command, stdin, timeout);
             }
         };
         var e = assertThrows(IllegalStateException.class,
-                () -> d.deliver(failing, SVC, req(TlsRequest.Format.PEM, "999:999"), p, Optional.empty()));
+                () -> delivery.deliver(failing, svc, req(TlsRequest.Format.PEM, me), p, Optional.empty()));
         assertFalse(e.getMessage().contains(keyBody), e.getMessage());
         assertTrue(e.getMessage().contains("chown"), e.getMessage());
     }
