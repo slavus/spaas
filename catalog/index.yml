@@ -136,7 +136,7 @@ entries:
     status: stable
     path: templates/woodpecker
     sha256:
-      template.yml: fa565b0d67d0bdd96ce7f8b357ea42edf904a613facf172e112e8ea77962672d
+      template.yml: 7542c5fdff1e421357cc12d99dd76dec13d08c24f4eb71104077c807d96515fc
       compose.yml: 703e01485eb404f320e9e22f6f081ba1e8d08f4ca0fdd8888cfe7919f47fb35c
     license: Apache-2.0
     source: https://github.com/woodpecker-ci/woodpecker
@@ -146,7 +146,7 @@ entries:
     status: stable
     path: templates/crow-ci
     sha256:
-      template.yml: 591d593083eb5f607e06806ab6f6d4efd054a2e51e81406c78c8b0abf517dd89
+      template.yml: 87ad546fe2dd40a733424144d1f70224e6e75dd5f90b950aad39d426820694ce
       compose.yml: 665aef70ba6f5a424298e735896d9c758ee74b1d2a8ce2e6aecb43afc7be9192
     license: Apache-2.0
     source: https://codefloe.com/crowci/crow

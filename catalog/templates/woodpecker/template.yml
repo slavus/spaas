@@ -21,7 +21,8 @@ notes: >-
   https://<domain>/authorize, then set WOODPECKER_FORGEJO_URL and add WOODPECKER_FORGEJO_CLIENT and WOODPECKER_FORGEJO_SECRET
   on the service's .env tab (for another forge use its WOODPECKER_GITHUB_*, WOODPECKER_GITEA_* or WOODPECKER_GITLAB_*
   variables instead), and WOODPECKER_ADMIN=<your forge login>. This template is the server only. Agents run the
-  pipelines and need the Docker socket, so they are not part of the template: run woodpeckerci/woodpecker-agent on a
-  machine of your choice with WOODPECKER_AGENT_SECRET and WOODPECKER_SERVER=<domain>:9000 plus
-  WOODPECKER_GRPC_SECURE=true, and add an L4 route in the service settings: port 9000, TLS terminate, SNI <domain>,
-  container woodpecker, port 9000.
+  pipelines and need the Docker socket, so they are not part of the template. Add an L4 route in the service
+  settings: port 9000, TLS terminate, SNI <domain>, container woodpecker, port 9000 (Caddy terminates TLS and offers
+  HTTP/2, which gRPC needs). Then run woodpeckerci/woodpecker-agent:v3.20.1 (the server's version) on a machine of
+  your choice with WOODPECKER_SERVER=<domain>:9000, WOODPECKER_GRPC_SECURE=true, WOODPECKER_AGENT_SECRET, the
+  Docker socket mounted and a volume on /etc/woodpecker, where the agent keeps its ID.
