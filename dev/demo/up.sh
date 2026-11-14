@@ -142,9 +142,15 @@ on edge sh -c 'cd /opt/spaas && docker compose stop controller' >/dev/null 2>&1
 WORK="$DATA/seed-work"
 rm -rf "$WORK" && mkdir -p "$WORK"
 on edge tar -C /opt/spaas/_data -cf - state | tar -C "$WORK" -xf -
-jrun net.slavus.spaas.demo.DemoHistorySeeder "$WORK/state" "$WORK/backups" "$SEED"
+# ključ TOTP tajni (ako ga kontroler već ima): ana dobiva uključen TOTP zapečaćen tim ključem (zaslon korisnika: MFA)
+mkdir -p -m 700 "$WORK/keys"
+on edge sh -c '[ ! -f /opt/spaas/_data/keys/totp.key ] || cat /opt/spaas/_data/keys/totp.key' >"$WORK/keys/totp.key"
+[ -s "$WORK/keys/totp.key" ] || rm -f "$WORK/keys/totp.key"
+jrun net.slavus.spaas.demo.DemoHistorySeeder "$WORK/state" "$WORK/backups" "$SEED" "$WORK/keys"
 tar -C "$WORK/state" -cf - $(cd "$WORK/state" && ls metrics.db* spaas.db*) \
   | on edge sh -c 'cd /opt/spaas/_data/state && rm -f metrics.db* spaas.db* && tar -xf - && chown 1001:0 metrics.db* spaas.db*'
+on edge sh -c 'umask 077 && cat > /opt/spaas/_data/keys/totp.key && chown 1001:0 /opt/spaas/_data/keys/totp.key' \
+  <"$WORK/keys/totp.key"
 tar -C "$WORK/backups" -cf - . | on node-1 sh -c 'mkdir -p /backups && tar -C /backups -xf -'
 rm -rf "$WORK"
 # demo: bez upozorenja o početnoj lozinci breakglassa na svakom zaslonu (račun se u demu ne koristi)
