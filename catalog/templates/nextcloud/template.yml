@@ -1,5 +1,5 @@
 name: Nextcloud
-description: Datoteke i suradnja
+description: Files, calendar and contacts with sync clients
 expose:
   container: app
   port: 80
@@ -22,4 +22,7 @@ env:
   OVERWRITEHOST: ${domain}
   OVERWRITEPROTOCOL: https
 credentials: [NEXTCLOUD_ADMIN_PASSWORD]
-minMemoryMb: 2048
+minMemoryMb: 640
+notes: >-
+  Sign in as admin with the password shown once (NEXTCLOUD_ADMIN_PASSWORD). Backups switch on maintenance mode
+  while they run; a restore switches it off again. Background jobs run through AJAX until you set up a cron job.
