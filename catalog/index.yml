@@ -227,13 +227,15 @@ entries:
     status: stable
     path: templates/paperless-ngx
     sha256:
-      template.yml: 4d088e0e4b7ceb56f2b378abf7d5ce41ab2f35822d99709b56cedf56c812ee08
+      template.yml: ca9d35b224291627099a163b91f2284fe5695ec1851f6c78c930e4abd1c5a438
       compose.yml: 77d80c00cd12bafabc760b4526e1503173e41aecf3b089e931a5943f070133dc
     license: GPL-3.0-only
     source: https://github.com/paperless-ngx/paperless-ngx
     homepage: https://docs.paperless-ngx.com
   # bookstack: BookStack nema službeni image; solidnerd/bookstack je jedan od dva koja upute projekta navode.
   # linuxserver/bookstack u demo nodeu (Docker 27) ne pokreće php-fpm (Permission denied na php-fpm.conf).
+  # solidnerd/bookstack je community image jednog održavatelja, zakucan po tagu (ne po digestu, kao ostatak
+  # kataloga). Kad nodeovi budu na novijem Dockeru, provjeriti povratak na linuxserver/bookstack.
   - id: bookstack
     version: 26.09.2
     status: stable

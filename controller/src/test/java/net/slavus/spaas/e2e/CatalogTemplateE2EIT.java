@@ -286,6 +286,10 @@ class CatalogTemplateE2EIT {
                 ldapLogin(id, probe.ldap(), vars);
             }
             passed = true;
+        } catch (Throwable t) {
+            // izvorna greška ide u log prije čišćenja: neuspjeh u finally bi je inače sakrio
+            say(id, "NEUSPJEH: " + t);
+            throw t;
         } finally {
             mem.stop();
             if (probe.ldap() != null) {
