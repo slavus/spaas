@@ -1,0 +1,24 @@
+# CatalogTemplateE2EIT: MicroBin (sqlite; upload samo s lozinkom uploadera).
+timeoutSec: 300
+check:
+  http: {path: /, status: 200, contains: MicroBin}
+# javni paste; id (životinje) je u Location preusmjeravanja
+write:
+  http:
+    method: POST
+    path: /upload
+    headers: {Content-Type: multipart/form-data; boundary=spaasit}
+    body: "--spaasit\r\nContent-Disposition: form-data; name=\"uploader_password\"\r\n\r\n${credential:MICROBIN_UPLOADER_PASSWORD}\r\n--spaasit\r\nContent-Disposition: form-data; name=\"expiration\"\r\n\r\n1week\r\n--spaasit\r\nContent-Disposition: form-data; name=\"privacy\"\r\n\r\npublic\r\n--spaasit\r\nContent-Disposition: form-data; name=\"content\"\r\n\r\n${marker}\r\n--spaasit--\r\n"
+    status: 302
+    capture: {ID: '(?i)location: \S*/upload/([a-z]+(?:-[a-z]+)*)\s'}
+read:
+  http: {path: '/raw/${var:ID}', status: 200, contains: '${marker}'}
+# brisanje s admin lozinkom; uspjeh preusmjerava na /list
+remove:
+  http:
+    method: POST
+    path: '/remove/${var:ID}'
+    headers: {Content-Type: multipart/form-data; boundary=spaasit}
+    body: "--spaasit\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n${credential:MICROBIN_ADMIN_PASSWORD}\r\n--spaasit--\r\n"
+    status: 302
+    capture: {GONE: '(?i)location: (\S*/list)\s'}
