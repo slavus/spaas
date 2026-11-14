@@ -48,3 +48,13 @@ entries:
     license: BSD-3-Clause
     source: https://github.com/szabodanika/microbin
     homepage: https://microbin.eu
+  - id: memos
+    version: 26.10.0
+    status: stable
+    path: templates/memos
+    sha256:
+      template.yml: 1103a25042a6f6d7329f53591973eaf91323e5d669edccd698b6bf4d1f1ac8dc
+      compose.yml: e954f13714fbc76419dea96ce12a67b568df94f25bd12a9a06b0848f380dca00
+    license: MIT
+    source: https://github.com/usememos/memos
+    homepage: https://usememos.com
