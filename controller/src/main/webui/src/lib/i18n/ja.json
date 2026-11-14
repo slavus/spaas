@@ -1198,7 +1198,11 @@
 			"PORT_IN_USE": "新しいバージョンが edge で公開するポートが使用中です。解放するか /opt/spaas/.env でポートを変更してください。",
 			"REPO_FORMAT_OLDER": "新しいバージョンは現在より古いリポジトリ形式に対応しており、リポジトリを読み取ることしかできません。",
 			"SELF_IMAGE_UNKNOWN": "コントローラーは install.sh でインストールされていないため、自身をアップグレードできません。",
-			"SELF_UPGRADE_RUNNING": "spaas のアップグレードはすでに進行中です。"
+			"SELF_UPGRADE_RUNNING": "spaas のアップグレードはすでに進行中です。",
+			"POST_INSTALL_NOT_PENDING": "このサービスには postInstall を待っているルートがありません。",
+			"POST_INSTALL_RUNNING": "このサービスの postInstall はすでに実行中です。ジョブの完了を待ってください。",
+			"ROUTE_AFTER_POST_INSTALL": "ルートは postInstall が成功した後にのみ有効になります。それまでサービスは公開されません。",
+			"POST_INSTALL_TEMPLATE_GONE": "サービスのテンプレートがカタログにないため、postInstall を再実行できません。"
 		}
 	},
 	"backup": {
@@ -3015,5 +3019,9 @@
 		"caddyPreskocen": "Caddy は起動されませんでした。このサーバーでは既に別の Web サーバーが動いています。後で画面から引き継いでください（ノード → edge）。",
 		"caddyNeuspio": "Caddy が起動しませんでした：{poruka}",
 		"podnozje": "セットアップモード · SSH トンネル経由のみ"
+	},
+	"postInstall": {
+		"naslov": "サービスは公開されていません",
+		"ponovi": "postInstall を再実行"
 	}
 }

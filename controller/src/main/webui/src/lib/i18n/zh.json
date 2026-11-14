@@ -1198,7 +1198,11 @@
 			"PORT_IN_USE": "新版本在 edge 上发布的端口已被占用；请释放它或在 /opt/spaas/.env 中更改端口。",
 			"REPO_FORMAT_OLDER": "新版本支持的仓库格式比当前格式旧，只能读取仓库。",
 			"SELF_IMAGE_UNKNOWN": "控制器不是通过 install.sh 安装的，因此无法自行升级。",
-			"SELF_UPGRADE_RUNNING": "spaas 升级已在进行中。"
+			"SELF_UPGRADE_RUNNING": "spaas 升级已在进行中。",
+			"POST_INSTALL_NOT_PENDING": "该服务没有等待 postInstall 的路由。",
+			"POST_INSTALL_RUNNING": "该服务的 postInstall 已在运行；请等待任务完成。",
+			"ROUTE_AFTER_POST_INSTALL": "只有在 postInstall 成功后才会启用路由；在此之前服务不会公开。",
+			"POST_INSTALL_TEMPLATE_GONE": "该服务的模板已不在目录中，因此无法重新运行 postInstall。"
 		}
 	},
 	"backup": {
@@ -3015,5 +3019,9 @@
 		"caddyPreskocen": "Caddy 未启动：此服务器上已有其他 Web 服务器在运行。稍后可在界面中接管它（节点 → edge）。",
 		"caddyNeuspio": "Caddy 未能启动：{poruka}",
 		"podnozje": "设置模式 · 仅通过 SSH 隧道"
+	},
+	"postInstall": {
+		"naslov": "服务未公开",
+		"ponovi": "重新运行 postInstall"
 	}
 }

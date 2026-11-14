@@ -1,0 +1,39 @@
+# CatalogTemplateE2EIT: Atuin sync server (sqlite). Podatak je zapis (record v0) s markerom kao (inače šifriranim)
+# sadržajem; remove briše cijelu pohranu korisnika (DELETE /api/v0/store).
+timeoutSec: 300
+check:
+  http: {path: /healthz, status: 200, contains: healthy}
+setup:
+  - http:
+      method: POST
+      path: /register
+      headers: {Content-Type: application/json}
+      body: '{"username":"spaasit","email":"spaasit@example.org","password":"${marker}-Pw1"}'
+      status: 200
+login:
+  http:
+    method: POST
+    path: /login
+    headers: {Content-Type: application/json}
+    body: '{"username":"spaasit","password":"${marker}-Pw1"}'
+    status: 200
+    capture: {TOKEN: '"session":"([^"]+)"'}
+write:
+  http:
+    method: POST
+    path: /api/v0/record
+    headers: {Content-Type: application/json, Authorization: 'Token ${var:TOKEN}'}
+    body: '[{"id":"0190a8f4-aaaa-7222-8333-444455556666","idx":0,"host":{"id":"0190a8f4-1111-7222-8333-444455556666"},"timestamp":${now}000000000,"version":"v0","tag":"history","data":{"data":"${marker}","content_encryption_key":"spaas-it"}}]'
+    status: 200
+read:
+  http:
+    path: '/api/v0/record/next?host=0190a8f4-1111-7222-8333-444455556666&tag=history&count=10'
+    headers: {Authorization: 'Token ${var:TOKEN}'}
+    status: 200
+    contains: '"data":"${marker}"'
+remove:
+  http:
+    method: DELETE
+    path: /api/v0/store
+    headers: {Authorization: 'Token ${var:TOKEN}'}
+    status: 200

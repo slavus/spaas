@@ -57,7 +57,7 @@ public final class CatalogPolicy {
     }
 
     /** Null kad je hook dopušten, inače razlog. */
-    static String hookProblem(String hook, List<String> containers) {
+    public static String hookProblem(String hook, List<String> containers) {
         if (hook == null || hook.isBlank()) return "prazan hook";
         if (!hook.equals(hook.strip()) || hook.contains("  ") || hook.contains("\t") || hook.contains("\n")
                 || hook.contains("\r")) {

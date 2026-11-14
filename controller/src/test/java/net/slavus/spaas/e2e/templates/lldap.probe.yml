@@ -1,0 +1,81 @@
+# CatalogTemplateE2EIT: LLDAP (sqlite). setup stvara grupu spaas_it i korisnika itldap s lozinkom (OPAQUE, pa kroz
+# lldap_set_password u kontejneru); spaas se zatim spaja na LLDAP kao vanjski LDAP (L4 636 → 3890) i prijavljuje
+# itldap prije backupa i nakon povratka. Podatak za backup je drugi korisnik (${marker}) kroz GraphQL.
+timeoutSec: 300
+check:
+  http: {path: /, status: 200, contains: 'LLDAP'}
+setup:
+  - http:
+      method: POST
+      path: /auth/simple/login
+      headers: {Content-Type: application/json}
+      body: '{"username":"admin","password":"${credential:LLDAP_LDAP_USER_PASS}"}'
+      status: 200
+      capture: {TOKEN: '"token":"([^"]+)"'}
+  - http:
+      method: POST
+      path: /api/graphql
+      headers: {Content-Type: application/json, Authorization: 'Bearer ${var:TOKEN}'}
+      body: '{"query":"mutation { createGroup(name: \"spaas_it\") { id } }"}'
+      status: 200
+      capture: {GROUP: '"id":\s*(\d+)'}
+  - http:
+      method: POST
+      path: /api/graphql
+      headers: {Content-Type: application/json, Authorization: 'Bearer ${var:TOKEN}'}
+      body: '{"query":"mutation { createUser(user: {id: \"itldap\", email: \"itldap@example.com\", displayName: \"IT LDAP\"}) { id } }"}'
+      status: 200
+      contains: '"id":"itldap"'
+  - http:
+      method: POST
+      path: /api/graphql
+      headers: {Content-Type: application/json, Authorization: 'Bearer ${var:TOKEN}'}
+      body: '{"query":"mutation { addUserToGroup(userId: \"itldap\", groupId: ${var:GROUP}) { ok } }"}'
+      status: 200
+      contains: '"ok":true'
+  - exec:
+      container: lldap
+      command: [/app/lldap_set_password, --base-url, 'http://localhost:17170', --token, '${var:TOKEN}',
+        --username, itldap, --password, '${marker}-pw']
+      contains: Successfully
+ldap:
+  container: lldap
+  port: 3890
+  bindDn: uid=admin,ou=people,dc=northwind,dc=example
+  bindPassword: '${credential:LLDAP_LDAP_USER_PASS}'
+  userBase: ou=people,dc=northwind,dc=example
+  group: cn=spaas_it,ou=groups,dc=northwind,dc=example
+  user: itldap
+  password: '${marker}-pw'
+login:
+  http:
+    method: POST
+    path: /auth/simple/login
+    headers: {Content-Type: application/json}
+    body: '{"username":"admin","password":"${credential:LLDAP_LDAP_USER_PASS}"}'
+    status: 200
+    capture: {TOKEN: '"token":"([^"]+)"'}
+write:
+  http:
+    method: POST
+    path: /api/graphql
+    headers: {Content-Type: application/json, Authorization: 'Bearer ${var:TOKEN}'}
+    body: '{"query":"mutation { createUser(user: {id: \"${marker}\", email: \"${marker}@example.com\"}) { id } }"}'
+    status: 200
+    contains: '"id":"${marker}"'
+read:
+  http:
+    method: POST
+    path: /api/graphql
+    headers: {Content-Type: application/json, Authorization: 'Bearer ${var:TOKEN}'}
+    body: '{"query":"{ user(userId: \"${marker}\") { id email } }"}'
+    status: 200
+    contains: '"id":"${marker}"'
+remove:
+  http:
+    method: POST
+    path: /api/graphql
+    headers: {Content-Type: application/json, Authorization: 'Bearer ${var:TOKEN}'}
+    body: '{"query":"mutation { deleteUser(userId: \"${marker}\") { ok } }"}'
+    status: 200
+    contains: '"ok":true'

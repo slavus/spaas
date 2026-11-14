@@ -1,0 +1,35 @@
+# CatalogTemplateE2EIT: Forgejo (sqlite + git repozitoriji). Prvi registrirani korisnik je administrator; API s
+# osnovnom prijavom. Podatak je repozitorij ${marker} s README.md (baza i git na disku).
+timeoutSec: 300
+check:
+  http: {path: /api/healthz, status: 200, contains: pass}
+setup:
+  - http:
+      method: POST
+      path: /user/sign_up
+      headers: {Content-Type: application/x-www-form-urlencoded}
+      body: 'user_name=spaasit&email=spaasit%40example.com&password=${marker}-Pw1&retype=${marker}-Pw1'
+      status: 303
+write:
+  http:
+    method: POST
+    path: /api/v1/user/repos
+    user: spaasit
+    password: '${marker}-Pw1'
+    headers: {Content-Type: application/json}
+    body: '{"name":"${marker}","auto_init":true,"readme":"Default","private":true}'
+    status: 201
+read:
+  http:
+    path: '/api/v1/repos/spaasit/${marker}/raw/README.md'
+    user: spaasit
+    password: '${marker}-Pw1'
+    status: 200
+    contains: '${marker}'
+remove:
+  http:
+    method: DELETE
+    path: '/api/v1/repos/spaasit/${marker}'
+    user: spaasit
+    password: '${marker}-Pw1'
+    status: 204

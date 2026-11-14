@@ -1,0 +1,25 @@
+# CatalogTemplateE2EIT: Crow CI server (sqlite). Admin API kroz CROW_ADMIN_TOKEN, koji predložak namjerno nema
+# (trajni admin token); dodaje ga probe. Globalna tajna (ime = marker) kao podatak za backup.
+timeoutSec: 300
+env: {CROW_ADMIN_TOKEN: '${random}'}
+check:
+  http: {path: /healthz, status: 200, contains: '"database":"healthy"'}
+write:
+  http:
+    method: POST
+    path: /api/v1/secrets
+    headers: {Content-Type: application/json, Authorization: 'Bearer ${credential:CROW_ADMIN_TOKEN}'}
+    body: '{"name":"${marker}","value":"spaas-it","events":["push"]}'
+    status: 200
+read:
+  http:
+    path: '/api/v1/secrets/${marker}'
+    headers: {Authorization: 'Bearer ${credential:CROW_ADMIN_TOKEN}'}
+    status: 200
+    contains: '"name":"${marker}"'
+remove:
+  http:
+    method: DELETE
+    path: '/api/v1/secrets/${marker}'
+    headers: {Authorization: 'Bearer ${credential:CROW_ADMIN_TOKEN}'}
+    status: 204

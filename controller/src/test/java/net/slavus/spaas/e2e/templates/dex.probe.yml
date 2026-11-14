@@ -1,0 +1,25 @@
+# CatalogTemplateE2EIT: Dex (sqlite). check: OIDC discovery s issuerom https://<domena> (Host bez porta demo
+# Caddyja; capture pada ako issuer ima port ili putanju). Podatak za backup je ključ za potpis tokena (kid iz /keys),
+# koji Dex pri pokretanju stvara u bazi: remove briše bazu i gasi Dex, koji se ponovno pokreće s novim ključem.
+timeoutSec: 300
+check:
+  http:
+    path: /.well-known/openid-configuration
+    headers: {Host: '${domain}'}
+    status: 200
+    contains: '"https://${domain}"'
+    capture: {ISSUER: '"issuer":\s*"(https://[a-z0-9.-]+)"'}
+write:
+  http:
+    path: /keys
+    status: 200
+    capture: {KID: '"kid":\s*"([^"]+)"'}
+read:
+  http:
+    path: /keys
+    status: 200
+    contains: '${var:KID}'
+remove:
+  exec:
+    container: dex
+    command: [sh, -c, 'rm -f /var/dex/dex.db* && kill 1']

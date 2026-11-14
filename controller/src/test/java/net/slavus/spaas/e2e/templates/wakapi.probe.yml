@@ -1,0 +1,53 @@
+# CatalogTemplateE2EIT: Wakapi (sqlite). Registracija i prijava kroz web obrasce (kolačić wakapi_auth), API ključ sa
+# stranice postavki (setup); podatak je heartbeat s projektom = marker, čitan kroz sažetak zadnjih 7 dana (ne ovisi o
+# ponoći u vremenskoj zoni servera). remove = "clear_data" u postavkama (briše heartbeatove i sažetke asinkrono, 202;
+# IT ponavlja read dok podatak ne nestane).
+timeoutSec: 300
+check:
+  http: {path: /api/health, status: 200, contains: 'db=1'}
+setup:
+  - http:
+      method: POST
+      path: /signup
+      headers: {Content-Type: application/x-www-form-urlencoded}
+      body: 'username=spaasit&email=spaasit@example.org&password=${marker}-Pw1&password_repeat=${marker}-Pw1'
+      status: 302
+  - http:
+      method: POST
+      path: /login
+      headers: {Content-Type: application/x-www-form-urlencoded}
+      body: 'username=spaasit&password=${marker}-Pw1'
+      status: 302
+      capture: {COOKIE: '(wakapi_auth=[^;\s]+)'}
+  - http:
+      path: /settings
+      headers: {Cookie: '${var:COOKIE}'}
+      status: 200
+      capture: {APIKEY: 'id="api-key-container"[^>]*value="([0-9a-f-]{36})"'}
+login:
+  http:
+    method: POST
+    path: /login
+    headers: {Content-Type: application/x-www-form-urlencoded}
+    body: 'username=spaasit&password=${marker}-Pw1'
+    status: 302
+    capture: {COOKIE: '(wakapi_auth=[^;\s]+)'}
+write:
+  http:
+    method: POST
+    path: '/api/heartbeat?api_key=${var:APIKEY}'
+    headers: {Content-Type: application/json}
+    body: '[{"entity":"main.go","type":"file","category":"coding","time":${now},"project":"${marker}","language":"Go","is_write":true}]'
+    status: 201
+read:
+  http:
+    path: '/api/summary?interval=last_7_days&api_key=${var:APIKEY}'
+    status: 200
+    contains: '"key":"${marker}"'
+remove:
+  http:
+    method: POST
+    path: /settings
+    headers: {Content-Type: application/x-www-form-urlencoded, Cookie: '${var:COOKIE}'}
+    body: 'action=clear_data'
+    status: 202

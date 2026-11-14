@@ -1,0 +1,44 @@
+# Dex reads its configuration from /etc/dex/config.yaml (a compose config with inline content: the controller writes
+# only compose.yml, app.yml and .env to the node). Add connectors (LDAP, GitHub, …) and clients here; client secrets
+# go to .env and are referenced with secretEnv, never written into this file.
+services:
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1
+    env_file: .env
+    restart: unless-stopped
+    command: [dex, serve, /etc/dex/config.yaml]
+    volumes: ["./_data/data:/var/dex"]
+    configs:
+      - source: dex_yaml
+        target: /etc/dex/config.yaml
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /var/dex/dex.db
+      spaas.owner: "1001:1001"
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 128M}
+configs:
+  dex_yaml:
+    content: |
+      issuer: https://${domain}
+      storage:
+        type: sqlite3
+        config:
+          file: /var/dex/dex.db
+      web:
+        http: 0.0.0.0:5556
+      logger:
+        level: info
+      oauth2:
+        skipApprovalScreen: false
+      # Dex does not start without a connector: the (empty) password database is the only one until you add
+      # yours; then set this to false
+      enablePasswordDB: true
+      connectors: []
+      staticClients: []
+networks:
+  internal: {}
+  edge:
+    external: true

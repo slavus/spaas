@@ -1,0 +1,20 @@
+# CatalogTemplateE2EIT: Woodpecker CI server (sqlite). Prijava ide samo kroz forge (OAuth), pa API s podacima nije
+# dostupan bez forgea. Podatak za backup je ključ za potpis (ed25519) koji server pri prvom pokretanju sprema u bazu i
+# javno objavljuje: remove briše bazu na nodeu (slika nema ljusku) i restarta servis, koji stvara novi ključ.
+timeoutSec: 300
+check:
+  http: {path: /healthz, status: 204}
+write:
+  http:
+    path: /api/signature/public-key
+    status: 200
+    capture: {KEY: '(MC[A-Za-z0-9+/=]{40,})'}
+read:
+  http:
+    path: /api/signature/public-key
+    status: 200
+    contains: '${var:KEY}'
+remove:
+  exec:
+    node: true
+    command: [sh, -c, 'rm -f _data/data/woodpecker.sqlite* && docker compose restart woodpecker']

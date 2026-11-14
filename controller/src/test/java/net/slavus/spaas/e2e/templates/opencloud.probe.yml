@@ -1,0 +1,32 @@
+# CatalogTemplateE2EIT: OpenCloud. WebDAV s app tokenom admina (auth-app; osnovna prijava lozinkom je isključena).
+timeoutSec: 600
+check:
+  http: {path: /status.php, status: 200, contains: '"productname": "OpenCloud"'}
+login:
+  exec:
+    container: opencloud
+    command: [opencloud, auth-app, create, --user-name=admin, --expiration=1h]
+    contains: 'token:'
+    capture: {TOKEN: 'token: ([^\r\n]+)'}
+write:
+  http:
+    method: PUT
+    path: /remote.php/webdav/spaas-it.txt
+    user: admin
+    password: '${var:TOKEN}'
+    body: '${marker}'
+    status: 201
+read:
+  http:
+    path: /remote.php/webdav/spaas-it.txt
+    user: admin
+    password: '${var:TOKEN}'
+    status: 200
+    contains: '${marker}'
+remove:
+  http:
+    method: DELETE
+    path: /remote.php/webdav/spaas-it.txt
+    user: admin
+    password: '${var:TOKEN}'
+    status: 204

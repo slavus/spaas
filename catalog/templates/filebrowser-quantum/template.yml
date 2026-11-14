@@ -1,0 +1,21 @@
+name: FileBrowser Quantum
+description: Web file manager with search, sharing and previews
+expose:
+  container: filebrowser
+  port: 80
+backup:
+  mode: online
+secrets: [ADMIN_PASSWORD]
+env:
+  FILEBROWSER_CONFIG: /home/filebrowser/config.yaml
+  # the admin user's password; FileBrowser sets it again on every start
+  FILEBROWSER_ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
+credentials: [FILEBROWSER_ADMIN_PASSWORD]
+minMemoryMb: 128
+notes: >-
+  Sign in to https://<domain> as admin with FILEBROWSER_ADMIN_PASSWORD and create the other users in the settings
+  (sign-up is off). FileBrowser writes FILEBROWSER_ADMIN_PASSWORD into the admin account on every start, so change
+  the admin password on the service's .env tab, not in the web UI. Files are in _data/files on the node; more
+  sources, OIDC or LDAP sign-in and other options go in the filebrowser_yaml config of compose.yml (see
+  filebrowserquantum.com). This is the slim image without ffmpeg: for video thumbnails use the image tag without
+  -slim and raise the memory limit.

@@ -261,6 +261,14 @@ public class ChangeService {
         byte[] compose = placed.compose();
         NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
         ChangeChecks.requireSwarmMember(spec, state, node);
+        // nova domena ne smije biti ona koju drži servis čija ruta čeka postInstall (još nije u gitu)
+        if (spec.domain() != null && (existing == null || !spec.domain().equalsIgnoreCase(String.valueOf(
+                existing.domain())))) {
+            Violation w = ChangeChecks.waitingDomain(svc, spec.domain(), state, applyState.waitingDomains());
+            if (w != null) {
+                throw new ValidationException(List.of(w));
+            }
+        }
 
         // 3. env
         EnvFile oldEnv = state.envCipher(svc) == null
@@ -592,5 +600,10 @@ public class ChangeService {
         applyState.setCaddyAppliedSha(reloaded.applied());
         if (!reloaded.error().isEmpty()) notice[0] = reloaded.error();
         return null;
+    }
+
+    /** Dešifrirani {@code .env} servisa iz trenutnog stanja repoa (npr. za redakciju izlaza naredbi). */
+    public net.slavus.spaas.secrets.EnvFile currentEnv(String svc) {
+        return ClusterState.load(git).env(svc, crypto, identity.get());
     }
 }

@@ -491,6 +491,48 @@ class ServiceMoveTest {
         assertTrue(runs.attention("app").isEmpty());
     }
 
+    /** Spec s backup hookovima kao predložak s načinom održavanja (npr. Nextcloud). */
+    static ServiceSpec specWithHooks() {
+        ServiceSpec s = spec();
+        return new ServiceSpec(s.name(), s.node(), null, s.domain(), s.expose(), s.hostPort(),
+                new ServiceSpec.Backup("app-stop", null, null, null,
+                        List.of("docker compose exec -T web maintenance-on"),
+                        List.of("docker compose exec -T web maintenance-off")), null);
+    }
+
+    @Test
+    void postHooksRunOnTargetAfterStartBeforeHttps() throws Exception {
+        // snimka za premještanje nastaje nakon pre hookova (održavanje uključeno); cilj ga isključuje post hookom
+        remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(specWithHooks())));
+        store.fetchAndFastForward();
+
+        Job job = move();
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        int deploy = at(c -> c.equals("alfa: " + TGT_CMD + " up -d --remove-orphans"));
+        int hook = at(c -> c.startsWith("alfa: ") && c.contains("maintenance-off"));
+        int https = lastAt(c -> c.startsWith("edge: curl "));
+        assertTrue(deploy >= 0 && hook > deploy && https > hook, timeline.toString());
+        String cmd = timeline.get(hook);
+        assertTrue(cmd.startsWith("alfa: docker exec spaas-node bash -c "), cmd);
+        assertTrue(cmd.contains("cd /opt/app && docker compose exec -T web maintenance-off"), cmd);
+        assertTrue(at(c -> c.startsWith("alfa: ") && c.contains("maintenance-on")) < 0, "pre hook na cilju ne");
+    }
+
+    @Test
+    void failedPostHookOnTargetIsWarningNotRevert() throws Exception {
+        remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(specWithHooks())));
+        store.fetchAndFastForward();
+        a.when(c -> c.contains("maintenance-off"), () -> new ExecResult(1, "", "occ: greška"));
+
+        Job job = move();
+
+        // podaci su na cilju i commit postoji; HTTPS odlučuje o povratku, hook samo upozorava
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        assertTrue(job.snapshot().log().contains("Post hook"), job.snapshot().log());
+        assertEquals("alfa", remoteSpec().node());
+    }
+
     @Test
     void appNeverStartedOnEmptyData() {
         Job job = move();

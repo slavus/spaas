@@ -3,6 +3,7 @@ package net.slavus.spaas.templates;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -58,7 +59,7 @@ class CatalogDraftsTest {
     }
 
     @Test
-    void indexListsDraftEntriesThatAreNotBuiltin() {
+    void indexListsDraftEntriesThatAreNotBuiltin() throws IOException {
         JsonNode idx = index();
         assertEquals("spaas-catalog", idx.get("name").asText());
         assertNotNull(idx.get("version"));
@@ -71,14 +72,15 @@ class CatalogDraftsTest {
             assertTrue(Files.isRegularFile(CATALOG.resolve(e.get("path").asText()).resolve("compose.yml")), e.toString());
             assertFalse(TemplateStore.BUILTIN.contains(e.get("id").asText()), "u katalogu, ne ugrađen");
         }
-        assertEquals(List.of("nextcloud", "gitea", "opencloud"), ids);
+        // svaki direktorij predloška ima unos u indexu, i obrnuto
+        assertEquals(templateDirs(), ids.stream().sorted().toList());
     }
 
     /** Sjeme kataloga prolazi istu provjeru indexa kao dohvaćeni katalog, uključujući sha256 svake datoteke. */
     @Test
     void seedIndexParsesStrictlyWithMatchingChecksums() throws IOException {
         CatalogIndex idx = CatalogIndex.parse(Files.readAllBytes(CATALOG.resolve("index.yml")), 200);
-        assertEquals(3, idx.entries().size());
+        assertEquals(templateDirs().size(), idx.entries().size());
         for (CatalogIndex.Entry e : idx.entries()) {
             assertEquals(List.of(), e.problems(), e.id());
             for (String f : CatalogIndex.FILES) {
@@ -87,6 +89,54 @@ class CatalogDraftsTest {
                         e.id() + "/" + f);
             }
         }
+    }
+
+    private static final String SHA = "a".repeat(64);
+
+    private static String entry(String extra) {
+        return """
+                name: t
+                version: 1
+                entries:
+                  - id: app
+                    version: 1.0.0
+                    status: draft
+                    path: templates/app
+                %s    sha256: {template.yml: %s, compose.yml: %s}
+                """.formatted(extra, SHA, SHA);
+    }
+
+    /** Licenca, izvor (repo) i početna stranica aplikacije: opcionalni ključevi unosa. */
+    @Test
+    void indexAcceptsLicenseSourceHomepage() {
+        CatalogIndex idx = CatalogIndex.parse(entry("""
+                    license: AGPL-3.0-or-later
+                    source: https://github.com/nextcloud/server
+                    homepage: https://nextcloud.com
+                """).getBytes(StandardCharsets.UTF_8), 10);
+        CatalogIndex.Entry e = idx.entries().get(0);
+        assertEquals(List.of(), e.problems());
+        assertEquals("AGPL-3.0-or-later", e.license());
+        assertEquals("https://github.com/nextcloud/server", e.source());
+        assertEquals("https://nextcloud.com", e.homepage());
+
+        CatalogIndex.Entry bare = CatalogIndex.parse(entry("").getBytes(StandardCharsets.UTF_8), 10).entries().get(0);
+        assertEquals(List.of(), bare.problems());
+        assertNull(bare.license());
+
+        CatalogIndex.Entry bad = CatalogIndex.parse(entry("""
+                    source: http://example.com/repo
+                    homepage: javascript:alert(1)
+                """).getBytes(StandardCharsets.UTF_8), 10).entries().get(0);
+        assertEquals(2, bad.problems().size(), bad.problems().toString());
+    }
+
+    @Test
+    void unknownKeyStillRejected() {
+        CatalogIndex.Entry e = CatalogIndex.parse(entry("""
+                    licence: MIT
+                """).getBytes(StandardCharsets.UTF_8), 10).entries().get(0);
+        assertEquals(List.of("nepoznat ključ licence"), e.problems());
     }
 
     @Test
@@ -184,6 +234,12 @@ class CatalogDraftsTest {
                     assertEquals("999:999", c.labels(name).get("spaas.owner"), t.id());
                 }
             }
+        }
+    }
+
+    private static List<String> templateDirs() throws IOException {
+        try (var dirs = Files.list(CATALOG.resolve("templates"))) {
+            return dirs.filter(Files::isDirectory).map(d -> d.getFileName().toString()).sorted().toList();
         }
     }
 }

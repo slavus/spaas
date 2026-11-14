@@ -1,0 +1,17 @@
+services:
+  microbin:
+    image: danielszabo99/microbin:2.1.4
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/data:/app/microbin_data"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /app/microbin_data/database.sqlite
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 128M}
+networks:
+  internal: {}
+  edge:
+    external: true

@@ -1,0 +1,26 @@
+name: Miniflux
+description: Minimalist feed reader with a REST API
+expose:
+  container: miniflux
+  port: 8080
+backup:
+  mode: online
+secrets: [DB_PASSWORD, ADMIN_PASSWORD]
+env:
+  POSTGRES_USER: miniflux
+  POSTGRES_DB: miniflux
+  POSTGRES_PASSWORD: ${secret:DB_PASSWORD}
+  # libpq connection string without the password; the driver reads it from PGPASSWORD
+  DATABASE_URL: host=db dbname=miniflux user=miniflux sslmode=disable
+  PGPASSWORD: ${secret:DB_PASSWORD}
+  RUN_MIGRATIONS: "1"
+  CREATE_ADMIN: "1"
+  ADMIN_USERNAME: admin
+  ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
+  BASE_URL: https://${domain}
+credentials: [ADMIN_PASSWORD]
+minMemoryMb: 128
+firstRunWarning: false
+notes: >-
+  Sign in as admin with the password shown once (ADMIN_PASSWORD). Add other users in Settings → Users; feed reader
+  apps use an API key from Settings → API Keys.

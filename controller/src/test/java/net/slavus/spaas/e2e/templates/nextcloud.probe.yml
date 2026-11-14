@@ -1,0 +1,27 @@
+# CatalogTemplateE2EIT: Nextcloud (prvo pokretanje instalira bazu, pa treba vremena).
+timeoutSec: 900
+check:
+  http: {path: /status.php, status: 200, contains: '"installed":true,"maintenance":false'}
+# datoteka kroz WebDAV kao admin (početna lozinka iz odgovora na stvaranje)
+write:
+  http:
+    method: PUT
+    path: /remote.php/dav/files/admin/spaas-it.txt
+    user: admin
+    password: ${credential:NEXTCLOUD_ADMIN_PASSWORD}
+    body: ${marker}
+    status: 201
+read:
+  http:
+    path: /remote.php/dav/files/admin/spaas-it.txt
+    user: admin
+    password: ${credential:NEXTCLOUD_ADMIN_PASSWORD}
+    status: 200
+    contains: ${marker}
+remove:
+  http:
+    method: DELETE
+    path: /remote.php/dav/files/admin/spaas-it.txt
+    user: admin
+    password: ${credential:NEXTCLOUD_ADMIN_PASSWORD}
+    status: 204

@@ -675,6 +675,7 @@ public class RestoreService {
         boolean safetyAttempted = false;
         String safetyTs = null;
         boolean layoutTouched = false;
+        boolean layoutFinished = false;
         boolean[] committed = {false};
         try (NodeExecutor ex = executors.forNode(p.node())) {
             try {
@@ -717,6 +718,7 @@ public class RestoreService {
                 List<String> problems = new ArrayList<>(steps.problems(targetCompose));
                 if (config != null) {
                     problems.addAll(configProblems(config, state));
+                    problems.addAll(snapshotHookProblems(config.spec(), current, targetContainers));
                 }
                 if (!problems.isEmpty()) {
                     String msg = "Vraćanje odbijeno (ništa nije promijenjeno): " + String.join("; ", problems);
@@ -825,13 +827,16 @@ public class RestoreService {
                 if (layout != null) {
                     layout.done(job);
                 }
+                // zamjena je završena: pad post hooka je ne završava ponovno niti je poništava (podaci su vraćeni)
+                layoutFinished = true;
+                runPostHooks(ex, job, config != null ? config.spec() : current, targetDir);
                 job.log("Vraćanje gotovo: " + p.targetService() + " iz snimke " + iso(p.ts()));
             } catch (RuntimeException e) {
-                if (layout != null && committed[0]) {
+                if (layout != null && committed[0] && !layoutFinished) {
                     // commit postoji (primjena nije uspjela): podaci su stanje snimke, direktorij na strani do roka
                     layout.done(job);
                 }
-                if (layoutTouched && !committed[0]) {
+                if (layoutTouched && !committed[0] && !layoutFinished) {
                     // trenutni direktorij podataka i compose natrag (nikad pokretanje na praznom direktoriju)
                     layout.undo(ex, job);
                     logSafety(job, p, safetyTs);
@@ -934,6 +939,40 @@ public class RestoreService {
                 current.hostPort(), s.backup(), admins, current.adoption(), current.l4());
         return new Config(svc, snap.composeBytes(), spec, snap.env(),
                 rollback != null ? rollback.message() : svc + ": vraćen backup od " + iso(p.ts()), false);
+    }
+
+    /**
+     * Backup hookovi iz app.yml snimke koje servis danas nema u gitu: izvode se kao root na nodeu (post odmah nakon
+     * vraćanja, pre i post kod idućih backupa nakon vraćanja {@code all}), a snimka je mogla nastati prije današnjih
+     * pravila ili biti izmijenjena u spremištu. Moraju proći pravila hookova kataloga
+     * ({@link net.slavus.spaas.templates.CatalogPolicy#hookProblem}); hook jednak onom u trenutnoj specifikaciji je
+     * admin već spremio.
+     */
+    static List<String> snapshotHookProblems(ServiceSpec snap, ServiceSpec current, List<String> containers) {
+        List<String> out = new ArrayList<>();
+        if (snap == null || snap.backup() == null) return out;
+        List<String> trusted = new ArrayList<>();
+        if (current != null && current.backup() != null) {
+            if (current.backup().pre() != null) trusted.addAll(current.backup().pre());
+            if (current.backup().post() != null) trusted.addAll(current.backup().post());
+        }
+        java.util.Map<String, List<String>> hooks = new java.util.LinkedHashMap<>();
+        hooks.put("pre", snap.backup().pre());
+        hooks.put("post", snap.backup().post());
+        hooks.forEach((which, list) -> {
+            if (list == null) return;
+            for (String h : list) {
+                if (trusted.contains(h)) continue;
+                String why = net.slavus.spaas.templates.CatalogPolicy.hookProblem(h, containers);
+                if (why != null) {
+                    out.add("backup." + which + " hook „" + h + "“ iz snimke nije u trenutnom app.yml i nije dopušten ("
+                            + net.slavus.spaas.templates.CatalogPolicy.HOOK_NOTE + "): " + why
+                            + ". Ako je hook ispravan, najprije ga dodaj u backup." + which + " u app.yml servisa"
+                            + " (Postavke ili git), pa ponovi vraćanje; inače vrati noviju snimku");
+                }
+            }
+        });
+        return out;
     }
 
     /** Ista pravila kao spremanje ({@link ChangeService}), prije ikakve promjene. */
@@ -1153,10 +1192,27 @@ public class RestoreService {
         }
     }
 
+    /**
+     * Post hookovi servisa ({@code backup.post} specifikacije koja vrijedi nakon vraćanja) nakon pokretanja: snimka
+     * nastaje nakon pre hookova (npr. uključen način održavanja), pa vraćeni podaci nose to stanje dok ga post hook
+     * ne poništi. Pre hookovi se ne izvode. Neuspjeh ruši posao, ali ne vraća sigurnosnu snimku: podaci su vraćeni
+     * i servis radi.
+     */
+    private static void runPostHooks(NodeExecutor ex, Job job, ServiceSpec spec, String targetDir) {
+        List<String> post = spec == null || spec.backup() == null || spec.backup().post() == null ? List.of()
+                : spec.backup().post();
+        for (String h : post) {
+            JobStep s = job.step("Post hook: " + h.trim());
+            mustInNode(ex, job, s, BackupPlanner.hookShell(targetDir, h), TIMEOUT,
+                    "Post hook nije uspio (podaci su vraćeni i servis radi; izvedi ga ručno)");
+            s.ok("");
+        }
+    }
+
     // ---- pomoćno ----
 
     /** Skripta u kontejneru spaas-node (alati i /backups), bash. */
-    static ExecResult inNode(NodeExecutor ex, String script, Duration timeout) {
+    public static ExecResult inNode(NodeExecutor ex, String script, Duration timeout) {
         return ex.exec("docker exec " + BackupInstaller.NODE_PROJECT + " bash -c " + quote(script), timeout);
     }
 

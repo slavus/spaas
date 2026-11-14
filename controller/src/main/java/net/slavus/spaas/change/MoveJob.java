@@ -142,6 +142,7 @@ final class MoveJob {
                 // zapis faze nije uvjet: odluke nakon pada idu po gitu
                 job.log("Upozorenje: faza premještanja nije zapisana: " + message(e));
             }
+            postHooks();
             if (t.spec().domain() != null) https();
         } catch (RuntimeException e) {
             if (commitUnknown) {
@@ -331,6 +332,38 @@ final class MoveJob {
             case HttpsProbe.Unreachable u -> {
                 job.log("Upozorenje: " + u.message());
                 s.ok("upozorenje: " + u.message());
+            }
+        }
+    }
+
+    /**
+     * Post hookovi premještenog servisa na cilju nakon primjene, prije HTTPS-a: snimka za premještanje nastaje nakon
+     * pre hookova (npr. način održavanja), pa podaci na cilju nose to stanje. Ne baca: podaci i commit su na cilju,
+     * a o povratku odlučuje HTTPS; neuspjeh ostaje upozorenje u poslu (izvedi hook ručno).
+     */
+    private void postHooks() {
+        List<String> post = t.spec().backup() == null || t.spec().backup().post() == null ? List.of()
+                : t.spec().backup().post();
+        if (post.isEmpty()) return;
+        String dir = t.targetBase() + "/" + svc;
+        try (NodeExecutor tgt = m.executors.forNode(t.target())) {
+            for (String h : post) {
+                JobStep s = job.step("Post hook na nodeu " + t.target() + ": " + h.trim());
+                String why;
+                try {
+                    ExecResult r = net.slavus.spaas.backup.RestoreService.inNode(tgt,
+                            net.slavus.spaas.backup.BackupPlanner.hookShell(dir, h), ServiceMove.TIMEOUT);
+                    why = r.ok() ? null : tail(r);
+                } catch (RuntimeException e) {
+                    why = message(e);
+                }
+                if (why == null) {
+                    s.ok("");
+                } else {
+                    job.log("Upozorenje: post hook nije uspio na " + t.target() + " (servis je premješten; izvedi ga"
+                            + " ručno): " + why);
+                    s.ok("upozorenje: post hook nije uspio: " + why);
+                }
             }
         }
     }

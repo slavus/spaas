@@ -1,0 +1,41 @@
+# CatalogTemplateE2EIT: Readeck (sqlite). Prvi administrator kroz obrazac /onboarding (firstRunWarning), prijava
+# kroz /login daje kolačić sesije sxid koji vrijedi i za API. Podatak je kolekcija s imenom = marker (sprema se bez
+# dohvaćanja vanjske stranice).
+timeoutSec: 300
+check:
+  http: {path: /api/info, status: 200, contains: '"version"'}
+setup:
+  - http:
+      method: POST
+      path: /onboarding
+      headers: {Content-Type: application/x-www-form-urlencoded}
+      body: 'username=spaasit&email=spaasit%40example.org&password=${marker}-Pw1'
+      status: 303
+login:
+  http:
+    method: POST
+    path: /login
+    headers: {Content-Type: application/x-www-form-urlencoded}
+    body: 'username=spaasit&password=${marker}-Pw1'
+    status: 303
+    capture: {COOKIE: '(sxid=[^;\s]+)'}
+write:
+  http:
+    method: POST
+    path: /api/bookmarks/collections
+    headers: {Content-Type: application/json, Cookie: '${var:COOKIE}'}
+    body: '{"name":"${marker}"}'
+    status: 201
+    capture: {COLL: 'collections/([a-zA-Z0-9]{18,22})'}
+read:
+  http:
+    path: '/api/bookmarks/collections/${var:COLL}'
+    headers: {Cookie: '${var:COOKIE}'}
+    status: 200
+    contains: '"name":"${marker}"'
+remove:
+  http:
+    method: DELETE
+    path: '/api/bookmarks/collections/${var:COLL}'
+    headers: {Cookie: '${var:COOKIE}'}
+    status: 204

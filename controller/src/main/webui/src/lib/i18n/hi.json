@@ -1199,7 +1199,11 @@
 			"PORT_IN_USE": "नया संस्करण edge पर जो पोर्ट प्रकाशित करता है वह उपयोग में है; उसे खाली करें या /opt/spaas/.env में पोर्ट बदलें।",
 			"REPO_FORMAT_OLDER": "नया संस्करण वर्तमान से पुराने रिपॉज़िटरी फ़ॉर्मेट का समर्थन करता है और रिपॉज़िटरी को केवल पढ़ेगा।",
 			"SELF_IMAGE_UNKNOWN": "कंट्रोलर install.sh से इंस्टॉल नहीं किया गया, इसलिए यह स्वयं को अपग्रेड नहीं कर सकता।",
-			"SELF_UPGRADE_RUNNING": "spaas अपग्रेड पहले से चल रहा है।"
+			"SELF_UPGRADE_RUNNING": "spaas अपग्रेड पहले से चल रहा है।",
+			"POST_INSTALL_NOT_PENDING": "सेवा का कोई रूट postInstall की प्रतीक्षा में नहीं है।",
+			"POST_INSTALL_RUNNING": "इस सेवा के लिए postInstall पहले से चल रहा है; कार्य पूरा होने तक प्रतीक्षा करें।",
+			"ROUTE_AFTER_POST_INSTALL": "रूट केवल postInstall सफल होने के बाद सक्षम होता है; तब तक सेवा उजागर नहीं है।",
+			"POST_INSTALL_TEMPLATE_GONE": "सेवा का टेम्पलेट अब कैटलॉग में नहीं है, इसलिए postInstall फिर से नहीं चलाया जा सकता।"
 		}
 	},
 	"backup": {
@@ -3019,5 +3023,9 @@
 		"caddyPreskocen": "Caddy शुरू नहीं किया गया: इस सर्वर पर पहले से दूसरा वेब सर्वर चल रहा है। बाद में इंटरफ़ेस में इसे अपनाएँ (नोड → edge)।",
 		"caddyNeuspio": "Caddy शुरू नहीं हुआ: {poruka}",
 		"podnozje": "सेटअप मोड · केवल SSH टनल के ज़रिए"
+	},
+	"postInstall": {
+		"naslov": "सेवा उजागर नहीं है",
+		"ponovi": "postInstall फिर से चलाएँ"
 	}
 }

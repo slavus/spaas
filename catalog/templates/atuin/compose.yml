@@ -1,0 +1,19 @@
+services:
+  atuin:
+    image: ghcr.io/atuinsh/atuin:18.24.4
+    command: [start]
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/config:/config"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /config/atuin.db
+      spaas.owner: "1000:1000"
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+networks:
+  internal: {}
+  edge:
+    external: true

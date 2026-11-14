@@ -1,0 +1,15 @@
+name: Dex
+description: OpenID Connect provider that signs users in through other identity sources
+expose:
+  container: dex
+  port: 5556
+backup:
+  mode: online
+minMemoryMb: 64
+notes: >-
+  The OpenID Connect issuer is https://<domain> (discovery at /.well-known/openid-configuration). Dex has no users of
+  its own out of the box: add connectors (for example LDAP, GitHub or another OIDC provider) in the dex_yaml config of
+  compose.yml, then set enablePasswordDB to false (it is on only because Dex does not start without at least one
+  connector; the password database is empty, so nobody can sign in through it). No client is set up: add your
+  applications under staticClients, with secrets as environment references (secretEnv: MY_CLIENT_SECRET, the value
+  on the service's .env tab), never written into compose.yml.

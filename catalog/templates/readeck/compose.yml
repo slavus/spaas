@@ -1,0 +1,17 @@
+services:
+  readeck:
+    image: codeberg.org/readeck/readeck:0.23.5
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/readeck:/readeck"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /readeck/data/db.sqlite3
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+networks:
+  internal: {}
+  edge:
+    external: true

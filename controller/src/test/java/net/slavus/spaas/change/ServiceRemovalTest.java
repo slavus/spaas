@@ -283,6 +283,19 @@ class ServiceRemovalTest {
         assertEquals(head, remote().head());
     }
 
+    /** Red rute koja čeka postInstall ne preživljava brisanje (novi servis istog imena ga ne nasljeđuje). */
+    @Test
+    void deleteClearsPostInstallPendingRow() {
+        createN8n();
+        PostInstallPending pending = new PostInstallPending(ds);
+        pending.put("n8n", "demo", "stari.test.local", new ServiceSpec.Expose("app", 80));
+
+        Job job = runDelete();
+
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        assertTrue(pending.get("n8n").isEmpty());
+    }
+
     @Test
     void deleteRemovesRouteAndGitButKeepsData() {
         createN8n();

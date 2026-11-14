@@ -1,0 +1,43 @@
+# CatalogTemplateE2EIT: Lemmy (nginx + lemmy + lemmy-ui + pict-rs + postgres). Admin iz konfiguracije koju gradi
+# entrypoint (LEMMY_ADMIN_PASSWORD); setup stvara zajednicu, podatak je objava s naslovom = marker; brisanje je
+# admin purge (obična oznaka deleted ostavlja objavu u popisu). JWT samo iz setupa: dvije prijave u istoj sekundi
+# daju isti token i Lemmy javlja duplicate key login_token_pkey.
+timeoutSec: 600
+check:
+  http: {path: /api/v3/site, status: 200, contains: '"site_view"'}
+setup:
+  - http:
+      method: POST
+      path: /api/v3/user/login
+      headers: {Content-Type: application/json}
+      body: '{"username_or_email":"admin","password":"${credential:LEMMY_ADMIN_PASSWORD}"}'
+      status: 200
+      capture: {JWT: '"jwt":"([^"]+)"'}
+  - http:
+      method: POST
+      path: /api/v3/community
+      headers: {Content-Type: application/json, Authorization: 'Bearer ${var:JWT}'}
+      body: '{"name":"spaas_it","title":"spaas IT"}'
+      status: 200
+      capture: {COMM: '"community":\{"id":(\d+)'}
+write:
+  http:
+    method: POST
+    path: /api/v3/post
+    headers: {Content-Type: application/json, Authorization: 'Bearer ${var:JWT}'}
+    body: '{"name":"${marker}","community_id":${var:COMM}}'
+    status: 200
+    capture: {POST: '"post":\{"id":(\d+)'}
+read:
+  http:
+    path: '/api/v3/post/list?community_id=${var:COMM}&sort=New'
+    headers: {Authorization: 'Bearer ${var:JWT}'}
+    status: 200
+    contains: '"name":"${marker}"'
+remove:
+  http:
+    method: POST
+    path: /api/v3/admin/purge/post
+    headers: {Content-Type: application/json, Authorization: 'Bearer ${var:JWT}'}
+    body: '{"post_id":${var:POST}}'
+    status: 200

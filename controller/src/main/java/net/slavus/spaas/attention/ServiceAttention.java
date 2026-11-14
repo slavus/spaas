@@ -14,7 +14,7 @@ import net.slavus.spaas.upgrade.UpgradeRuns;
 /**
  * Pažnja servisa ({@code ServiceSummary.attention} i izvor {@code service} u {@link AttentionFeed}): upozorenja
  * backupa (samo upravljani servis), prekinute ili neuspjele nadogradnje (pad kontrolera usred posla), stari
- * direktoriji koji se ne brišu i prekinuta premještanja.
+ * direktoriji koji se ne brišu, prekinuta premještanja i ruta koja čeka uspješan postInstall.
  */
 @ApplicationScoped
 public class ServiceAttention {
@@ -31,6 +31,9 @@ public class ServiceAttention {
     @Inject
     MoveRuns moveRuns;
 
+    @Inject
+    net.slavus.spaas.change.PostInstallPending postInstall;
+
     public List<Attention> issues(String name, ServiceSpec spec) {
         List<Attention> out = new ArrayList<>();
         if (spec.isManaged()) {
@@ -40,6 +43,10 @@ public class ServiceAttention {
         out.addAll(upgradeRuns.issues(name));
         out.addAll(keptDirs.issues(name));
         out.addAll(moveRuns.issues(name));
+        // ruta čeka postInstall; ako je domena ipak postavljena ručno (Postavke), čekanje više ne vrijedi
+        if (spec.domain() == null) {
+            out.addAll(postInstall.issues(name));
+        }
         return out;
     }
 }
