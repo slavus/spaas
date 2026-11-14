@@ -161,3 +161,13 @@ entries:
     license: MIT
     source: https://github.com/muety/wakapi
     homepage: https://wakapi.dev
+  - id: atuin
+    version: 18.24.4
+    status: stable
+    path: templates/atuin
+    sha256:
+      template.yml: a5908fa41b5340ef2dd0d7a4eeef31b7f40ec04b2ee6527806768d326b58864e
+      compose.yml: d578442df6e7a867676f9f2fc5943151fa6f3eb93bd98972476077e3e9698ed0
+    license: MIT
+    source: https://github.com/atuinsh/atuin
+    homepage: https://atuin.sh
