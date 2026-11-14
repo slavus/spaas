@@ -148,16 +148,19 @@ public class ServiceCreation {
     private final InitialCredentials initialCredentials;
     private final int httpsAttempts;
     private final Duration httpsDelay;
+    private final ServiceSettings settings;
+    private final PostInstallPending pending;
 
     @Inject
     public ServiceCreation(GitStore git, ChangeService changes, TemplateStore templates, NodeExecutors executors,
             ApplyState applyState, Audit audit, NodeService nodes, DeletedServices deletedServices,
-            BackupStatusService backups, JobService jobs, InitialCredentials initialCredentials) {
+            BackupStatusService backups, JobService jobs, InitialCredentials initialCredentials,
+            ServiceSettings settings, PostInstallPending pending) {
         this(git, changes, templates, executors, applyState, new ServiceDeployer(), audit, n -> {
             NodeService.Memory m = nodes.cachedMemory(n);
             return new NodeMemory(m.totalMb(), m.availableMb());
         }, svc -> deletedServices.get(svc).isPresent(), jobs, backups::runInJob, initialCredentials, 5,
-                Duration.ofSeconds(3));
+                Duration.ofSeconds(3), settings, pending);
     }
 
     /**
@@ -167,7 +170,8 @@ public class ServiceCreation {
     public ServiceCreation(GitStore git, ChangeService changes, TemplateStore templates, NodeExecutors executors,
             ApplyState applyState, ServiceDeployer deployer, Audit audit, Function<String, NodeMemory> memory,
             Predicate<String> deleted, JobService jobs, FirstBackup firstBackup,
-            InitialCredentials initialCredentials, int httpsAttempts, Duration httpsDelay) {
+            InitialCredentials initialCredentials, int httpsAttempts, Duration httpsDelay, ServiceSettings settings,
+            PostInstallPending pending) {
         this.git = git;
         this.changes = changes;
         this.templates = templates;
@@ -182,6 +186,8 @@ public class ServiceCreation {
         this.initialCredentials = initialCredentials;
         this.httpsAttempts = httpsAttempts;
         this.httpsDelay = httpsDelay;
+        this.settings = settings;
+        this.pending = pending;
     }
 
     /**
@@ -218,6 +224,8 @@ public class ServiceCreation {
         net.slavus.spaas.compose.Violation inManual = ChangeChecks.manualDomain(spec, null,
                 git.read(RepoPaths.caddyfile()).orElse(null));
         if (inManual != null) warnings.add(new Warning(inManual.code(), inManual.message(), true));
+        String waiting = waitingDomainOwner(svc, p.domain(), state);
+        if (waiting != null) warnings.add(new Warning("DOMAIN_DUPLICATE", waitingMessage(p.domain(), waiting), true));
         ComposeValidator.warnings(spec, state.cluster())
                 .forEach(v -> warnings.add(new Warning(v.code(), v.message(), false)));
         if (p.template() != null && templates.isDraft(p.template().id())) {
@@ -290,48 +298,158 @@ public class ServiceCreation {
         if (data != null) {
             throw new ValidationException(List.of(new Violation(DATA_NOT_EMPTY, null, dataMessage(svc, data))));
         }
+        String waiting = waitingDomainOwner(svc, p.domain(), state);
+        if (waiting != null) {
+            throw new ValidationException(List.of(new Violation("DOMAIN_DUPLICATE", null,
+                    waitingMessage(p.domain(), waiting))));
+        }
         // prije commita: greška u predlošku ne smije doći nakon što su tajne već commitane
         List<ServiceDeployer.ExecStep> post = p.template() == null ? List.of()
                 : TemplateRenderer.postInstallSteps(p.template(), svc, p.domain(), state.cluster().baseDomain());
         String message = r.message() == null || r.message().isBlank() ? svc + ": novi servis" : r.message();
-        ChangeResult cr = changes.save(new ChangeRequest(svc, p.compose(), p.spec(), p.env().entries(), message,
+        // s postInstallom ruta ulazi u git tek nakon njegova uspjeha: zadana prijava aplikacije nikad nije javna
+        boolean hold = p.domain() != null && p.spec().expose() != null && !post.isEmpty();
+        ServiceSpec s0 = p.spec();
+        ServiceSpec spec = hold ? new ServiceSpec(s0.name(), s0.node(), s0.labels(), null, null, s0.hostPort(),
+                s0.backup(), s0.admins()) : s0;
+        byte[] compose = hold ? noEdge(p.compose()) : p.compose();
+        ChangeResult cr = changes.save(new ChangeRequest(svc, compose, spec, p.env().entries(), message,
                 r.apply(), r.expectedHead(), author, true));
 
         Template t = p.template();
         List<EnvEntry> credentials = credentials(t, p.env());
         // prije bilo kakvog daljnjeg rada: izgubljen odgovor ne smije značiti izgubljenu lozinku
         initialCredentials.put(svc, author, credentials);
+        if (hold) {
+            try {
+                pending.put(svc, t.id(), p.domain(), s0.expose());
+            } catch (RuntimeException e) {
+                LOG.errorf("Ruta %s čeka postInstall, ali zapis nije uspio: %s", svc, e.getMessage());
+            }
+        }
 
         List<Step> steps = new ArrayList<>();
         String jobId = null;
         if (!cr.applied()) {
             String why = r.apply() ? "primjena nije uspjela" : "servis nije primijenjen (samo commit)";
-            if (p.domain() != null) steps.add(new Step("HTTPS", false, "nije provjeren: " + why));
+            if (p.domain() != null) steps.add(new Step("HTTPS", false, hold
+                    ? "ruta nije uključena: čeka uspješan postInstall (" + why + ")" : "nije provjeren: " + why));
             if (!post.isEmpty()) steps.add(new Step("postInstall", false, "nije izveden: " + why));
             steps.add(new Step("prvi backup", false, "nije pokrenut: " + why));
         } else {
-            jobId = jobs.start("Dovršetak instalacije " + svc, author, svc, job -> afterInstall(job, state, p, post, author));
+            jobId = jobs.start("Dovršetak instalacije " + svc, author, svc,
+                    job -> afterInstall(job, state, p, post, hold, author));
         }
         return new Created(cr.commit(), cr.applied(), cr.applyError(), cr.warnings(), credentials,
                 t == null ? null : t.notes(), t != null && t.firstRunWarning(), p.domain(), steps, jobId);
     }
 
-    /** Posao nakon instalacije: HTTPS, postInstall, prvi backup; neuspio korak ne preskače sljedeće. */
+    /**
+     * Posao nakon instalacije. Bez zadržane rute: HTTPS, postInstall, prvi backup (neuspio korak ne preskače
+     * sljedeće). Sa zadržanom rutom ({@code hold}): postInstall, pa tek nakon uspjeha ruta (domena u {@code app.yml}
+     * kroz {@link ServiceSettings}) i HTTPS; neuspio postInstall ostavlja rutu isključenu i posao neuspjelim. Prvi
+     * backup ide uvijek (podaci su već na nodeu).
+     */
     private void afterInstall(Job job, ClusterState state, Prepared p, List<ServiceDeployer.ExecStep> post,
-            String author) {
+            boolean hold, String author) {
         String svc = p.spec().name();
-        if (p.domain() != null) {
-            JobStep s = job.step("HTTPS");
-            Step r = https(state, p.domain());
-            if (r.ok()) s.ok(r.detail()); else s.fail(r.detail());
-        }
-        if (!post.isEmpty()) {
-            JobStep s = job.step("postInstall");
-            Step r = postInstall(state, p, post, author);
-            if (r.ok()) s.ok(r.detail()); else s.fail(r.detail());
+        if (hold) {
+            postInstallThenRoute(job, state, svc, p.spec().node(), p.env(), post, p.domain(), p.spec().expose(),
+                    author);
+        } else {
+            if (p.domain() != null) {
+                JobStep s = job.step("HTTPS");
+                Step r = https(state, p.domain());
+                if (r.ok()) s.ok(r.detail()); else s.fail(r.detail());
+            }
+            if (!post.isEmpty()) {
+                JobStep s = job.step("postInstall");
+                Step r = postInstall(state, svc, p.spec().node(), p.env(), post, author);
+                if (r.ok()) s.ok(r.detail()); else s.fail(r.detail());
+            }
         }
         // greška backupa završava posao kao neuspio (JobService), s porukom u logu posla
         firstBackup.run(job, svc);
+    }
+
+    /** postInstall; uspjeh uključuje rutu i provjerava HTTPS, neuspjeh je ostavlja isključenom (pažnja ostaje). */
+    private void postInstallThenRoute(Job job, ClusterState state, String svc, String node, EnvFile env,
+            List<ServiceDeployer.ExecStep> post, String domain, ServiceSpec.Expose expose, String author) {
+        JobStep s = job.step("postInstall");
+        Step r = postInstall(state, svc, node, env, post, author);
+        if (!r.ok()) {
+            s.fail(r.detail() + "; ruta nije uključena: servis nije izložen na " + domain
+                    + " dok postInstall ne uspije (ponovno pokretanje u pažnji servisa)");
+            recordFailure(svc, r.detail());
+            return;
+        }
+        s.ok(r.detail());
+        JobStep route = job.step("Ruta");
+        try {
+            ChangeResult cr = settings.save(svc, new ServiceSettings.Request(domain, expose, null, git.head()),
+                    author);
+            if (!cr.applied()) {
+                throw new IllegalStateException("primjena nije uspjela: " + cr.applyError());
+            }
+            route.ok(domain);
+        } catch (RuntimeException e) {
+            route.fail("ruta nije uključena: " + e.getMessage());
+            recordFailure(svc, "uključivanje rute: " + e.getMessage());
+            return;
+        }
+        try {
+            pending.remove(svc);
+        } catch (RuntimeException e) {
+            LOG.errorf("Ruta %s je uključena, ali zapis čekanja nije obrisan: %s", svc, e.getMessage());
+        }
+        JobStep h = job.step("HTTPS");
+        Step hr = https(ClusterState.load(git), domain);
+        if (hr.ok()) h.ok(hr.detail()); else h.fail(hr.detail());
+    }
+
+    /**
+     * Drugi postojeći servis čija ruta na {@code domain} čeka postInstall (domena još nije u gitu), ili null. Red
+     * obrisanog servisa se zanemaruje (i zamjenjuje kad se servis istog imena ponovno stvori).
+     */
+    private String waitingDomainOwner(String svc, String domain, ClusterState state) {
+        if (domain == null) {
+            return null;
+        }
+        return pending.ownerOf(domain).filter(o -> !o.equals(svc) && state.services().containsKey(o)).orElse(null);
+    }
+
+    private static String waitingMessage(String domain, String owner) {
+        return "Domenu " + domain + " drži servis " + owner + " (ruta čeka uspješan postInstall)";
+    }
+
+    private void recordFailure(String svc, String detail) {
+        try {
+            pending.failed(svc, detail);
+        } catch (RuntimeException e) {
+            LOG.errorf("Greška postInstalla za %s nije zapisana: %s", svc, e.getMessage());
+        }
+    }
+
+    /**
+     * Ponovni postInstall servisa čija ruta čeka ({@link PostInstallPending}); uspjeh uključuje rutu. Vraća id posla.
+     *
+     * @throws ValidationException POST_INSTALL_NOT_PENDING kad nijedna ruta servisa ne čeka postInstall
+     */
+    public String rerunPostInstall(String svc, String author) {
+        ServiceName.validate(svc);
+        PostInstallPending.Entry e = pending.get(svc).orElseThrow(() -> new ValidationException(List.of(
+                new Violation("POST_INSTALL_NOT_PENDING", null, "Servis " + svc + " nema rutu koja čeka postInstall"))));
+        ClusterState state = ClusterState.load(git);
+        ServiceSpec spec = state.services().get(svc);
+        if (spec == null) {
+            throw new ServiceNotFoundException(svc);
+        }
+        Template t = templates.get(e.template());
+        List<ServiceDeployer.ExecStep> post = TemplateRenderer.postInstallSteps(t, svc, e.domain(),
+                state.cluster().baseDomain());
+        EnvFile env = changes.currentEnv(svc);
+        return jobs.start("Ponovni postInstall " + svc, author, svc,
+                job -> postInstallThenRoute(job, state, svc, spec.node(), env, post, e.domain(), e.expose(), author));
     }
 
     /** Iscrtava predložak (svježe tajne) ili uzima pregledani compose; domena samo za izloženi servis. */
@@ -521,18 +639,19 @@ public class ServiceCreation {
     }
 
     /** Tajne su u skripti samo kao {@code "$KLJUČ"}; izlaz naredbe prolazi kroz redakciju svih tajni servisa. */
-    private Step postInstall(ClusterState state, Prepared p, List<ServiceDeployer.ExecStep> steps, String author) {
-        NodeConfig node = state.nodes().get(p.spec().node());
+    private Step postInstall(ClusterState state, String svc, String nodeName, EnvFile env,
+            List<ServiceDeployer.ExecStep> steps, String author) {
+        NodeConfig node = state.nodes().get(nodeName);
         String base = node.basePath() != null && !node.basePath().isBlank() ? node.basePath()
                 : state.cluster().basePath();
-        List<String> secrets = p.env().entries().stream().filter(EnvEntry::secret).map(EnvEntry::value).toList();
+        List<String> secrets = env.entries().stream().filter(EnvEntry::secret).map(EnvEntry::value).toList();
         DeployResult r;
         try (NodeExecutor ex = executors.forNode(node.name())) {
-            r = deployer.postInstall(ex, base, p.spec().name(), steps, secrets);
+            r = deployer.postInstall(ex, base, svc, steps, secrets);
         } catch (RuntimeException e) {
             r = new DeployResult(false, "", e.getMessage());
         }
-        audit.record(author, AUDIT_POST_INSTALL, p.spec().name() + (r.ok() ? "" : " (neuspjelo)"));
+        audit.record(author, AUDIT_POST_INSTALL, svc + (r.ok() ? "" : " (neuspjelo)"));
         return new Step("postInstall", r.ok(), r.ok() ? steps.size() + " naredbi" : r.error());
     }
 

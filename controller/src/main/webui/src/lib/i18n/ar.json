@@ -1203,7 +1203,8 @@
 			"PORT_IN_USE": "المنفذ الذي ينشره الإصدار الجديد على الـ edge مستخدم؛ حرّره أو غيّر المنفذ في /opt/spaas/.env.",
 			"REPO_FORMAT_OLDER": "يدعم الإصدار الجديد تنسيق مستودع أقدم من الحالي وسيقرأ المستودع فقط.",
 			"SELF_IMAGE_UNKNOWN": "لم يُثبَّت المتحكم باستخدام install.sh، لذا لا يمكنه ترقية نفسه.",
-			"SELF_UPGRADE_RUNNING": "هناك ترقية لـ spaas قيد التنفيذ بالفعل."
+			"SELF_UPGRADE_RUNNING": "هناك ترقية لـ spaas قيد التنفيذ بالفعل.",
+			"POST_INSTALL_NOT_PENDING": "لا يوجد لدى الخدمة مسار ينتظر postInstall."
 		}
 	},
 	"backup": {
@@ -3035,5 +3036,9 @@
 		"caddyPreskocen": "لم يُشغَّل Caddy: يعمل على هذا الخادم خادم ويب آخر بالفعل. تولَّه لاحقًا من الواجهة (العقد ← edge).",
 		"caddyNeuspio": "لم يبدأ Caddy: {poruka}",
 		"podnozje": "وضع الإعداد · عبر نفق SSH فقط"
+	},
+	"postInstall": {
+		"naslov": "الخدمة غير مكشوفة",
+		"ponovi": "أعد تشغيل postInstall"
 	}
 }

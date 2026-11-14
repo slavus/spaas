@@ -2226,6 +2226,9 @@ export const api = {
 	caddyTakeover: (node: string) => request<{ jobId: string }>('POST', '/api/adopt/caddy/takeover', { node }),
 	convertPlan: (req: ConvertRequest) => request<ConversionPlan>('POST', '/api/adopt/convert/plan', req),
 	convert: (req: ConvertRequest) => request<{ jobId: string }>('POST', '/api/adopt/convert', req),
+	/** ponovni postInstall servisa čija ruta čeka njegov uspjeh (pažnja post-install-pending) */
+	rerunPostInstall: (service: string) =>
+		request<{ jobId: string }>('POST', `/api/services/${enc(service)}/post-install`),
 	convertAbort: (service: string) =>
 		request<{ jobId: string }>('POST', '/api/adopt/convert/abort', { service }),
 	job: (id: string) => request<JobSnapshot>('GET', `/api/jobs/${enc(id)}`),
