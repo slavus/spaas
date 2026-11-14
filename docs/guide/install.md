@@ -39,7 +39,7 @@ The script prints a summary and asks for confirmation. Then it:
 5. prepares spaas Caddy in `<base path>/caddy`, but only when that directory does not exist and ports 80/tcp,
    443/tcp and 443/udp are free. Otherwise nothing under the base path is touched (see
    [Existing server](#existing-server));
-6. starts the controller in **setup mode** and waits until it is ready.
+6. starts the controller in *setup mode* and waits until it is ready.
 
 Running the script again on an installed server (`/opt/spaas/compose.yml` exists) changes nothing. It only prints the
 state and, while setup is not finished, the tunnel command and the setup link again.
@@ -113,7 +113,7 @@ Pass the git key line (`ssh-ed25519 AAAA…`) to `--repo-host-key`, for example
 
 ## Setup mode and the SSH tunnel
 
-Without the init options the controller starts in setup mode. The wizard is published **only** on
+Without the init options the controller starts in setup mode. The wizard is published *only* on
 `127.0.0.1:<GUI port>` of the edge and needs the one-time token printed by `install.sh`:
 
 ```sh
@@ -129,6 +129,8 @@ a proxy, or from an address other than localhost or the container's Docker gatew
 published on `127.0.0.1`), get 404. Five wrong tokens per minute from one address block further attempts from it for a
 while.
 
+![The first step of the setup wizard, asking for the base domain and the email for Let's Encrypt.](screen:setup-wizard)
+
 The wizard asks for:
 
 1. base domain and TLS (DNS provider or internal CA);
@@ -138,7 +140,7 @@ The wizard asks for:
 4. the password of the local `admin` account (twice) and the default language;
 5. a summary.
 
-**Finish** runs the same initialisation as `spaas init`. Nothing is written to the repository before every check
+**Set up** runs the same initialisation as `spaas init`. Nothing is written to the repository before every check
 passes. Then the controller starts spaas Caddy (only when `<base path>/caddy` holds a spaas Caddy that is not
 running), removes the setup token from `/opt/spaas/.env` and restarts in normal mode. The wizard waits for the restart
 and opens the login page. Local accounts set up TOTP at the first login.
@@ -149,7 +151,7 @@ The GUI is then at `https://spaas.<base domain>`. The tunnel keeps working as a 
 
 | Path | Content |
 |---|---|
-| `/opt/spaas/compose.yml` | Controller compose. **Maintained by spaas**: install and self-upgrade overwrite it |
+| `/opt/spaas/compose.yml` | Controller compose. *Maintained by spaas*: install and self-upgrade overwrite it |
 | `/opt/spaas/compose.override.yml` | Your own changes to the controller compose (used by install and self-upgrade) |
 | `/opt/spaas/.env` | Settings (0600): `SPAAS_CONTROLLER_IMAGE`, `SPAAS_IMAGES_PREFIX`, `SPAAS_GUI_PORT`, `SPAAS_AGENT_PORT`, `SPAAS_AGENT_BIND`; during setup `SPAAS_SETUP_*`; without the wizard `SPAAS_REPO_URL`, `SPAAS_ADMIN_PASSWORD` |
 | `/opt/spaas/_data/state/` | `spaas.db`, `metrics.db`, `repo-url`, the git working copy, self-upgrade backups (`upgrade/<id>/`) |
@@ -183,7 +185,7 @@ serving until you take it over in the GUI.
    is refused: replace it with `{env.NAME}` and put the value into the old Caddy's environment or
    `/apps/spaas-caddy/.env`. The old Caddy is stopped with restart disabled; on failure it is started again.
 5. After the takeover the GUI is at `https://spaas.<base domain>`.
-6. Services: discovery → **Take over** (the default service name is the project name), then **Convert**. A project in
+6. Services: discovery → **Adopt** (the default service name is the project name), then **Convert**. A project in
    `/apps/<name>` converted as `<name>` stays in place: data in `/apps/<name>/_data` and container names stay, so an
    old manual route keeps working. Reverting restores the directory from a safety copy.
 
@@ -301,6 +303,8 @@ cd /opt/spaas && docker compose up -d
 The GUI is at `https://spaas.<base domain>`.
 
 ## Cluster settings
+
+![Cluster settings with the base domain, ACME email and default language, and the git remote, container runtime and network.](screen:cluster-settings)
 
 Settings → Cluster (permission `cluster.settings`) changes what `init` or the wizard set:
 

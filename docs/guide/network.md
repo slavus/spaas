@@ -14,7 +14,7 @@ The mode is `network` in `cluster.yml` (`wireguard` or `swarm`) and is switched 
 - L4 (TCP/UDP) routes always go over wg0.
 - The private WireGuard key is generated on the node (`/etc/wireguard/wg0.key`) and never leaves it. Git holds the
   public key (`wireguard/peers/<node>.pub`) and the wg IP (`nodes/<node>.yml`).
-- Other nodes connect to the edge at its **public address** (`publicAddress` in `nodes/edge.yml`, port 51820/udp), not
+- Other nodes connect to the edge at its *public address* (`publicAddress` in `nodes/edge.yml`, port 51820/udp), not
   at `address` (which on an edge installed with `install.sh` is `host.docker.internal`, valid only inside the controller
   container). `install.sh` detects it (`--public-address` overrides it) and the setup wizard lets you change it; to
   change it later, edit `publicAddress` in `nodes/edge.yml` and set up WireGuard on the nodes again.
@@ -30,7 +30,7 @@ In Swarm mode:
 
 - the exposed container of a service with a domain on a non-edge node joins `spaas-overlay`, and Caddy (also on the
   overlay) reaches it as `<service>-<container>-1:<port>`;
-- the publish on `<wg IP>:<hostPort>` **stays**, so switching back to WireGuard works at any time;
+- the publish on `<wg IP>:<hostPort>` *stays*, so switching back to WireGuard works at any time;
 - only that container may be on the overlay (`OVERLAY_NOT_ALLOWED`); a service with a domain on a node that is not a
   swarm member is refused (`NODE_NOT_IN_SWARM`);
 - services being converted (adoption) keep the WireGuard form;
@@ -44,7 +44,7 @@ In Swarm mode:
 | 51820/udp | WireGuard | all interfaces (allowed by the firewall) |
 | 2377/tcp | Swarm management | wg IP only (`--listen-addr`) |
 | 7946/tcp+udp | Swarm gossip | wg IP only |
-| 4789/udp | VXLAN data | **all interfaces** (Docker's choice) |
+| 4789/udp | VXLAN data | *all interfaces* (Docker's choice) |
 
 Traffic between nodes goes through wg0, so it is encrypted by WireGuard (`--opt encrypted` is not used). No swarm port
 is opened in the firewall; with policy `deny` everything arriving on wg0 is accepted and 4789/udp from public
@@ -55,10 +55,10 @@ The swarm's addresses are wg IPs, so wg0 must be up before Docker restores the s
 
 ### Things to know
 
-- **spaas uses the swarm only as a network.** Reverting to WireGuard runs `swarm leave` on workers and
-  `swarm leave --force` on the edge, which also **removes any swarm services or stacks an admin created** in spaas's
+- *spaas uses the swarm only as a network.* Reverting to WireGuard runs `swarm leave` on workers and
+  `swarm leave --force` on the edge, which also *removes any swarm services or stacks an admin created* in spaas's
   swarm.
-- **The overlay is one DNS namespace for the whole cluster.** The compose key of an exposed container is a DNS alias on
+- *The overlay is one DNS namespace for the whole cluster.* The compose key of an exposed container is a DNS alias on
   the overlay, so an exposed container `api` of service B can answer `api` lookups of service A, across all nodes and
   teams. Only reserved names are protected.
 - During the join the token is briefly visible in the argument list of the `docker` process on the node
@@ -73,7 +73,9 @@ The swarm's addresses are wg IPs, so wg0 must be up before Docker restores the s
 
 ## Switching
 
-Settings → Cluster → Network → choose the other mode. spaas first runs a **preflight** (read only). Blockers:
+![The network settings with Swarm overlay selected as the network between nodes.](screen:network-swarm)
+
+Settings → Cluster → Network → choose the other mode. spaas first runs a *preflight* (read only). Blockers:
 
 | Code | Meaning |
 |---|---|

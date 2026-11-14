@@ -24,10 +24,27 @@ export default defineConfig({
 				'./src/styles/site.css',
 			],
 			sidebar: [
-				{ label: 'Getting started', items: ['docs', 'docs/guide/install', 'docs/guide/repo-format'] },
+				{
+					label: 'Getting started',
+					items: ['docs', 'docs/guide/getting-started', 'docs/guide/install', 'docs/guide/gui-tour', 'docs/guide/repo-format'],
+				},
 				{
 					label: 'Guides',
-					items: ['docs/guide/profiles', 'docs/guide/templates', 'docs/guide/network', 'docs/guide/agent', 'docs/guide/translations'],
+					items: [
+						'docs/guide/services',
+						'docs/guide/domains-routes',
+						'docs/guide/backup-restore',
+						'docs/guide/service-upgrades',
+						'docs/guide/users-access',
+						'docs/guide/monitoring',
+						'docs/guide/nodes',
+						'docs/guide/adopt-server',
+						'docs/guide/profiles',
+						'docs/guide/templates',
+						'docs/guide/network',
+						'docs/guide/agent',
+						'docs/guide/translations',
+					],
 				},
 				{ label: 'Operations', items: ['docs/guide/upgrade', 'docs/guide/manual-operation', 'docs/guide/release'] },
 				// Task 6b dodaje stranice reference i primjera; do tada poveznice vode na buduće stranice.
