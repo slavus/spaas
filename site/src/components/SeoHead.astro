@@ -1,0 +1,31 @@
+---
+// Canonical, Open Graph, Twitter i JSON-LD. Svi URL-ovi apsolutni i pod `base`.
+import { DEFAULT_OG_IMAGE, NAME, absUrl } from '../data/site';
+
+interface Props {
+	title: string;
+	description: string;
+	/** Putanja pod `base` (npr. `og/home.png`) ili apsolutni URL. */
+	image?: string;
+	jsonLd?: object[];
+}
+const { title, description, image = DEFAULT_OG_IMAGE, jsonLd = [] } = Astro.props;
+const canonical = absUrl(Astro.url.pathname.replace(/^\/spaas\/?/, ''));
+const imageUrl = /^https?:\/\//.test(image) ? image : absUrl(image);
+---
+
+<title>{title}</title>
+<meta name="description" content={description} />
+<link rel="canonical" href={canonical} />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content={NAME} />
+<meta property="og:locale" content="en" />
+<meta property="og:title" content={title} />
+<meta property="og:description" content={description} />
+<meta property="og:url" content={canonical} />
+<meta property="og:image" content={imageUrl} />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content={title} />
+<meta name="twitter:description" content={description} />
+<meta name="twitter:image" content={imageUrl} />
+{jsonLd.map((data) => <script type="application/ld+json" set:html={JSON.stringify(data)} />)}

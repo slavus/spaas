@@ -1,0 +1,30 @@
+---
+// Starlightov <head> bez njegovih title/description/canonical/OG/Twitter oznaka; njih daje SeoHead.
+// Vlastite stranice prosljeđuju sliku i JSON-LD kroz `Astro.locals.seo` (postavljaju ga prije StarlightPage).
+import SeoHead from './SeoHead.astro';
+import { DESCRIPTION, NAME, withBase } from '../data/site';
+
+const { head, entry } = Astro.locals.starlightRoute;
+const seo = Astro.locals.seo ?? {};
+
+const isSeoTag = ({ tag, attrs = {} }: { tag: string; attrs?: Record<string, unknown> }) =>
+	tag === 'title' ||
+	(tag === 'link' && (attrs.rel === 'canonical' || attrs.rel === 'shortcut icon')) ||
+	(tag === 'meta' &&
+		(String(attrs.property ?? '').startsWith('og:') ||
+			String(attrs.name ?? '').startsWith('twitter:') ||
+			attrs.name === 'description'));
+const rest = head.filter((h) => !isSeoTag(h));
+
+const pageTitle = entry.data.title;
+const title = seo.title ?? (pageTitle === NAME ? NAME : `${pageTitle} | ${NAME}`);
+const description = entry.data.description ?? DESCRIPTION;
+---
+
+{rest.map(({ tag: Tag, attrs, content }) => <Tag {...attrs} set:html={content} />)}
+<SeoHead title={title} description={description} image={seo.image} jsonLd={seo.jsonLd} />
+<link rel="icon" href={withBase('favicon.ico')} sizes="32x32" />
+<link rel="icon" href={withBase('favicon.svg')} type="image/svg+xml" />
+<link rel="apple-touch-icon" href={withBase('apple-touch-icon.png')} />
+<link rel="manifest" href={withBase('site.webmanifest')} />
+<meta name="theme-color" content="#16202b" />

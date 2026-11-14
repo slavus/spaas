@@ -1,0 +1,41 @@
+---
+// Zamjena Starlightova ThemeProvidera: kratka blokirajuća skripta postavlja temu prije iscrtavanja
+// (bez bljeska), druga definira `StarlightThemeProvider.updatePickers` koji koristi ThemeSelect.
+import { Icon } from '@astrojs/starlight/components';
+---
+
+<script is:inline data-theme-init>
+	(() => {
+		try {
+			var t = localStorage.getItem('starlight-theme');
+		} catch (e) {}
+		document.documentElement.dataset.theme =
+			t === 'light' || t === 'dark' ? t : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+	})();
+</script>
+<script is:inline>
+	window.StarlightThemeProvider = {
+		updatePickers(theme) {
+			if (!theme) {
+				try {
+					theme = localStorage.getItem('starlight-theme');
+				} catch (e) {}
+				theme = theme || 'auto';
+			}
+			const tmpl = document.querySelector('#theme-icons');
+			const icon = tmpl && tmpl.content.querySelector('.' + theme);
+			document.querySelectorAll('starlight-theme-select').forEach((picker) => {
+				const select = picker.querySelector('select');
+				if (select) select.value = theme;
+				const old = picker.querySelector('svg.label-icon');
+				if (icon && old) old.replaceChildren(...icon.cloneNode(true).childNodes);
+			});
+		},
+	};
+</script>
+
+<template id="theme-icons">
+	<Icon name="sun" class="light" />
+	<Icon name="moon" class="dark" />
+	<Icon name="laptop" class="auto" />
+</template>

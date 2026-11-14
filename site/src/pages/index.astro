@@ -1,0 +1,15 @@
+---
+// Privremena naslovnica (Task 5 je zamjenjuje rasporedom C); nosi SEO i JSON-LD naslovnice.
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { DESCRIPTION, INSTALL_CMD, NAME, SUBTITLE, TAGLINE, withBase } from '../data/site';
+import { softwareApplication } from '../data/jsonld';
+
+Astro.locals.seo = { title: `${NAME}: ${TAGLINE}`, jsonLd: [softwareApplication] };
+---
+
+<StarlightPage frontmatter={{ title: NAME, description: DESCRIPTION, template: 'splash', pagefind: false }} hasSidebar={false}>
+	<p class="tagline">{TAGLINE}</p>
+	<p>{SUBTITLE}</p>
+	<pre><code>{INSTALL_CMD}</code></pre>
+	<p><a href={withBase('docs/')}>Read the docs</a></p>
+</StarlightPage>
