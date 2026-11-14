@@ -611,7 +611,10 @@
 		"odgovorIzgubljen": "Si el servicio se creó de todos modos, las contraseñas se pueden obtener una vez más (en 15 minutos).",
 		"preuzmiLozinke": "Obtener las contraseñas (si se creó el servicio)",
 		"tim": "Equipo",
-		"timOpis": "opcional; las asignaciones con el ámbito team=… cubren el servicio"
+		"timOpis": "opcional; las asignaciones con el ámbito team=… cubren el servicio",
+		"opisiPredlozaka": {
+			"garage": "S3 para uso interno, con pocos recursos"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "en curso: {op}",
@@ -2002,7 +2005,14 @@
 		"greske": "El perfil no es válido:",
 		"neispravnoIme": "Solo minúsculas, dígitos y '-'.",
 		"potvrdaOdbacivanja": "El perfil {ime} tiene cambios sin guardar. ¿Descartarlos y abrir {novi}?",
-		"potvrdaOdbacivanjaDa": "Sí, descartar"
+		"potvrdaOdbacivanjaDa": "Sí, descartar",
+		"opisi": {
+			"base": "Base obligatoria de cada nodo (Docker, sshd reforzado, fail2ban, cortafuegos, ajustes del sistema)",
+			"db": "Bases de datos (transparent hugepages never, dirty ratio, noatime para el directorio del servicio)",
+			"edge": "Nodo edge con Caddy (80/tcp, 443/tcp, 443/udp y búferes para HTTP/3)",
+			"small": "Nodo pequeño, 16 GB de RAM o menos (zram 50 %, journald 200M, menos descargas en paralelo)",
+			"tools": "Herramientas de administración (fish, htop, btop, ncdu, tmux, ripgrep...), MOTD y abreviaturas de fish"
+		}
 	},
 	"kljucevi": {
 		"opis": "Las claves de cluster/ssh-keys/ se escriben en el bloque spaas del authorized_keys de root en cada nodo. Las líneas ajenas no se tocan; una clave eliminada desaparece de todos los nodos.",

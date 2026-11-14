@@ -609,7 +609,10 @@
 		"odgovorIzgubljen": "それでもサービスが作成されていた場合、パスワードをもう一度取得できます（15 分以内）。",
 		"preuzmiLozinke": "パスワードを取得（サービスが作成された場合）",
 		"tim": "チーム",
-		"timOpis": "任意。スコープ team=… の割り当てがこのサービスに適用されます"
+		"timOpis": "任意。スコープ team=… の割り当てがこのサービスに適用されます",
+		"opisiPredlozaka": {
+			"garage": "社内向け S3、リソース少なめ"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "実行中：{op}",
@@ -2000,7 +2003,14 @@
 		"greske": "プロファイルが無効です：",
 		"neispravnoIme": "小文字、数字、「-」のみ使用できます。",
 		"potvrdaOdbacivanja": "プロファイル {ime} に未保存の変更があります。破棄して {novi} を開きますか？",
-		"potvrdaOdbacivanjaDa": "はい、破棄します"
+		"potvrdaOdbacivanjaDa": "はい、破棄します",
+		"opisi": {
+			"base": "すべてのノードに必須の基本構成（Docker、強化された sshd、fail2ban、ファイアウォール、システム設定）",
+			"db": "データベース（transparent hugepages never、dirty ratio、サービスディレクトリの noatime）",
+			"edge": "Caddy を使うエッジノード（80/tcp、443/tcp、443/udp と HTTP/3 用バッファ）",
+			"small": "小規模ノード、RAM 16 GB 以下（zram 50%、journald 200M、並列ダウンロードを削減）",
+			"tools": "管理者ツール（fish、htop、btop、ncdu、tmux、ripgrep...）、MOTD と fish の省略形"
+		}
 	},
 	"kljucevi": {
 		"opis": "cluster/ssh-keys/ の鍵は、各ノードの root の authorized_keys 内の spaas ブロックに書き込まれます。他の行には触れません。削除した鍵はすべてのノードから消えます。",

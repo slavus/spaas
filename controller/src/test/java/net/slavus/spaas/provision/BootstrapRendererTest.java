@@ -132,6 +132,25 @@ class BootstrapRendererTest {
         }
     }
 
+    /** Hrvatske riječi koje se ne pojavljuju u engleskim komentarima. */
+    private static final Pattern CROATIAN = Pattern.compile("[čćšžđČĆŠŽĐ]|\\b(je|se|ili|samo|nije|iz|za|kad|ako|noda|skripta|korak)\\b");
+
+    @Test
+    void scriptCommentsInEnglish() {
+        for (Family f : Family.values()) {
+            for (boolean partial : List.of(false, true)) {
+                String s = partial
+                        ? BootstrapRenderer.render(all(), f, node("n1", 22, "/services"), cluster(List.of()), KEYS,
+                                Map.of(), List.of(BootstrapStep.FAIL2BAN), true)
+                        : render(all(), f);
+                List<String> bad = s.lines().filter(l -> l.stripLeading().startsWith("#") && !l.startsWith("#!"))
+                        .filter(l -> CROATIAN.matcher(l).find()).toList();
+                assertEquals(List.of(), bad, f + " partial=" + partial);
+            }
+            assertTrue(render(all(), f).contains("\n# spaas: bootstrap script for node "), f.toString());
+        }
+    }
+
     @Test
     void renderIsDeterministic() {
         for (Family f : Family.values()) assertEquals(render(all(), f), render(all(), f));
@@ -577,7 +596,7 @@ class BootstrapRendererTest {
         String early = BootstrapRenderer.forAdoptedSteps(state, old, Family.DEBIAN, KEYS,
                 Set.of(BootstrapStep.FAIL2BAN));
         assertTrue(early.contains("\nSTEPS=('fail2ban')\n") || early.contains("\nSTEPS=(fail2ban)\n"), early);
-        assertTrue(early.contains("# Samo koraci: fail2ban"), early);
+        assertTrue(early.contains("# Only steps: fail2ban"), early);
         assertThrows(IllegalArgumentException.class, () -> BootstrapRenderer.forAdoptedSteps(state, old,
                 Family.DEBIAN, KEYS, Set.of(BootstrapStep.FAIL2BAN, BootstrapStep.FIREWALL)));
         assertThrows(IllegalArgumentException.class, () -> BootstrapRenderer.forAdoptedSteps(state, old,

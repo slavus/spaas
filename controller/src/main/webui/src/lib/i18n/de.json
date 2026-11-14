@@ -610,7 +610,10 @@
 		"odgovorIzgubljen": "Falls der Service trotzdem erstellt wurde, lassen sich die Passwörter noch einmal abrufen (innerhalb von 15 Minuten).",
 		"preuzmiLozinke": "Passwörter abrufen (falls der Service erstellt wurde)",
 		"tim": "Team",
-		"timOpis": "optional; Zuweisungen mit dem Bereich team=… umfassen den Service"
+		"timOpis": "optional; Zuweisungen mit dem Bereich team=… umfassen den Service",
+		"opisiPredlozaka": {
+			"garage": "S3 für den internen Bedarf, ressourcenschonend"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "läuft: {op}",
@@ -2001,7 +2004,14 @@
 		"greske": "Das Profil ist ungültig:",
 		"neispravnoIme": "Nur Kleinbuchstaben, Ziffern und '-'.",
 		"potvrdaOdbacivanja": "Profil {ime} hat ungespeicherte Änderungen. Verwerfen und {novi} öffnen?",
-		"potvrdaOdbacivanjaDa": "Ja, verwerfen"
+		"potvrdaOdbacivanjaDa": "Ja, verwerfen",
+		"opisi": {
+			"base": "Pflichtbasis jedes Nodes (Docker, gehärteter sshd, fail2ban, Firewall, Systemeinstellungen)",
+			"db": "Datenbanken (transparent hugepages never, dirty ratio, noatime für das Dienstverzeichnis)",
+			"edge": "Edge-Node mit Caddy (80/tcp, 443/tcp, 443/udp und Puffer für HTTP/3)",
+			"small": "Kleiner Node, 16 GB RAM oder weniger (zram 50 %, journald 200M, weniger parallele Downloads)",
+			"tools": "Admin-Werkzeuge (fish, htop, btop, ncdu, tmux, ripgrep...), MOTD und fish-Abkürzungen"
+		}
 	},
 	"kljucevi": {
 		"opis": "Schlüssel aus cluster/ssh-keys/ werden auf jedem Node in den spaas-Block der authorized_keys von root geschrieben. Fremde Zeilen bleiben unberührt; ein entfernter Schlüssel verschwindet von allen Nodes.",

@@ -609,7 +609,10 @@
 		"odgovorIzgubljen": "如果服务仍被创建，可以再获取一次密码（15 分钟内）。",
 		"preuzmiLozinke": "获取密码（如果服务已创建）",
 		"tim": "团队",
-		"timOpis": "可选；作用范围为 team=… 的分配涵盖该服务"
+		"timOpis": "可选；作用范围为 team=… 的分配涵盖该服务",
+		"opisiPredlozaka": {
+			"garage": "内部使用的 S3，资源占用少"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "运行中：{op}",
@@ -2000,7 +2003,14 @@
 		"greske": "配置档无效：",
 		"neispravnoIme": "仅限小写字母、数字和“-”。",
 		"potvrdaOdbacivanja": "配置档 {ime} 有未保存的更改。放弃并打开 {novi}？",
-		"potvrdaOdbacivanjaDa": "是，放弃"
+		"potvrdaOdbacivanjaDa": "是，放弃",
+		"opisi": {
+			"base": "每个节点必需的基础（Docker、加固的 sshd、fail2ban、防火墙、系统设置）",
+			"db": "数据库（transparent hugepages never、dirty ratio、服务目录 noatime）",
+			"edge": "带 Caddy 的边缘节点（80/tcp、443/tcp、443/udp 及 HTTP/3 缓冲区）",
+			"small": "小型节点，16 GB 内存或更少（zram 50%、journald 200M、减少并行下载）",
+			"tools": "管理员工具（fish、htop、btop、ncdu、tmux、ripgrep...）、MOTD 和 fish 缩写"
+		}
 	},
 	"kljucevi": {
 		"opis": "cluster/ssh-keys/ 中的密钥会写入每个节点 root 的 authorized_keys 中的 spaas 块。其他行不受影响；删除的密钥会从所有节点上消失。",

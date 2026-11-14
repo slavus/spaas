@@ -611,7 +611,10 @@
 		"odgovorIzgubljen": "Si le service a malgré tout été créé, les mots de passe peuvent être récupérés une fois de plus (dans les 15 minutes).",
 		"preuzmiLozinke": "Récupérer les mots de passe (si le service a été créé)",
 		"tim": "Équipe",
-		"timOpis": "facultatif ; les attributions de portée team=… couvrent le service"
+		"timOpis": "facultatif ; les attributions de portée team=… couvrent le service",
+		"opisiPredlozaka": {
+			"garage": "S3 pour un usage interne, peu gourmand"
+		}
 	},
 	"nodeovi": {
 		"zauzet": "en cours : {op}",
@@ -2002,7 +2005,14 @@
 		"greske": "Le profil n'est pas valide :",
 		"neispravnoIme": "Uniquement des lettres minuscules, des chiffres et '-'.",
 		"potvrdaOdbacivanja": "Le profil {ime} a des modifications non enregistrées. Les abandonner et ouvrir {novi} ?",
-		"potvrdaOdbacivanjaDa": "Oui, abandonner"
+		"potvrdaOdbacivanjaDa": "Oui, abandonner",
+		"opisi": {
+			"base": "Base obligatoire de chaque nœud (Docker, sshd renforcé, fail2ban, pare-feu, paramètres système)",
+			"db": "Bases de données (transparent hugepages never, dirty ratio, noatime pour le répertoire du service)",
+			"edge": "Nœud edge avec Caddy (80/tcp, 443/tcp, 443/udp et tampons pour HTTP/3)",
+			"small": "Petit nœud, 16 Go de RAM ou moins (zram 50 %, journald 200M, moins de téléchargements parallèles)",
+			"tools": "Outils d’administration (fish, htop, btop, ncdu, tmux, ripgrep...), MOTD et abréviations fish"
+		}
 	},
 	"kljucevi": {
 		"opis": "Les clés de cluster/ssh-keys/ sont écrites dans le bloc spaas de authorized_keys de root sur chaque nœud. Les lignes étrangères ne sont pas touchées ; une clé retirée disparaît de tous les nœuds.",
