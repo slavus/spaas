@@ -147,6 +147,8 @@ tar -C "$WORK/state" -cf - $(cd "$WORK/state" && ls metrics.db* spaas.db*) \
   | on edge sh -c 'cd /opt/spaas/_data/state && rm -f metrics.db* spaas.db* && tar -xf - && chown 1001:0 metrics.db* spaas.db*'
 tar -C "$WORK/backups" -cf - . | on node-1 sh -c 'mkdir -p /backups && tar -C /backups -xf -'
 rm -rf "$WORK"
+# demo: bez upozorenja o početnoj lozinci breakglassa na svakom zaslonu (račun se u demu ne koristi)
+on edge rm -f /opt/spaas/_data/keys/breakglass-initial.txt
 on edge sh -c 'cd /opt/spaas && docker compose start controller' >/dev/null 2>&1
 for i in $(seq 1 90); do
   curl -sf -o /dev/null "http://127.0.0.1:$GUI_PORT/api/public" && break
