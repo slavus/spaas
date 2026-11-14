@@ -1367,6 +1367,20 @@ class RestoreServiceTest {
     }
 
     @Test
+    void failedPostHookMarksLayoutDoneOnce() {
+        // M1: post hook ne uspije nakon primjene; zamjena direktorija se završava točno jednom
+        edge.seed(WORK + "/config/app.yml", RepoYaml.write(specWithHooks()));
+        edge.when(c -> c.contains("maintenance-off"), () -> new ExecResult(1, "", "occ: greška"));
+        FakeLayout layout = new FakeLayout();
+
+        Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", layout));
+
+        assertEquals(Job.FAILED, job.status(), job.log());
+        assertTrue(job.log().contains("Post hook"), job.log());
+        assertEquals(List.of("prepare", "await", "done", "handOver"), layout.calls);
+    }
+
+    @Test
     void rollbackRefusedWhenComposeChangedMeanwhile() {
         Job.Snapshot job = rollback(new RestoreRollback("t", "m", "edge", bytes("services: {}\n"), Map.of(), null));
 

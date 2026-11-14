@@ -675,6 +675,7 @@ public class RestoreService {
         boolean safetyAttempted = false;
         String safetyTs = null;
         boolean layoutTouched = false;
+        boolean layoutFinished = false;
         boolean[] committed = {false};
         try (NodeExecutor ex = executors.forNode(p.node())) {
             try {
@@ -825,14 +826,16 @@ public class RestoreService {
                 if (layout != null) {
                     layout.done(job);
                 }
+                // zamjena je završena: pad post hooka je ne završava ponovno niti je poništava (podaci su vraćeni)
+                layoutFinished = true;
                 runPostHooks(ex, job, config != null ? config.spec() : current, targetDir);
                 job.log("Vraćanje gotovo: " + p.targetService() + " iz snimke " + iso(p.ts()));
             } catch (RuntimeException e) {
-                if (layout != null && committed[0]) {
+                if (layout != null && committed[0] && !layoutFinished) {
                     // commit postoji (primjena nije uspjela): podaci su stanje snimke, direktorij na strani do roka
                     layout.done(job);
                 }
-                if (layoutTouched && !committed[0]) {
+                if (layoutTouched && !committed[0] && !layoutFinished) {
                     // trenutni direktorij podataka i compose natrag (nikad pokretanje na praznom direktoriju)
                     layout.undo(ex, job);
                     logSafety(job, p, safetyTs);
