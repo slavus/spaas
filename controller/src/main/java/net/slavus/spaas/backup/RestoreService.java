@@ -966,7 +966,9 @@ public class RestoreService {
                 String why = net.slavus.spaas.templates.CatalogPolicy.hookProblem(h, containers);
                 if (why != null) {
                     out.add("backup." + which + " hook „" + h + "“ iz snimke nije u trenutnom app.yml i nije dopušten ("
-                            + net.slavus.spaas.templates.CatalogPolicy.HOOK_NOTE + "): " + why);
+                            + net.slavus.spaas.templates.CatalogPolicy.HOOK_NOTE + "): " + why
+                            + ". Ako je hook ispravan, najprije ga dodaj u backup." + which + " u app.yml servisa"
+                            + " (Postavke ili git), pa ponovi vraćanje; inače vrati noviju snimku");
                 }
             }
         });

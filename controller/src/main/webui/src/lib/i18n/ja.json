@@ -1201,7 +1201,8 @@
 			"SELF_UPGRADE_RUNNING": "spaas のアップグレードはすでに進行中です。",
 			"POST_INSTALL_NOT_PENDING": "このサービスには postInstall を待っているルートがありません。",
 			"POST_INSTALL_RUNNING": "このサービスの postInstall はすでに実行中です。ジョブの完了を待ってください。",
-			"ROUTE_AFTER_POST_INSTALL": "ルートは postInstall が成功した後にのみ有効になります。それまでサービスは公開されません。"
+			"ROUTE_AFTER_POST_INSTALL": "ルートは postInstall が成功した後にのみ有効になります。それまでサービスは公開されません。",
+			"POST_INSTALL_TEMPLATE_GONE": "サービスのテンプレートがカタログにないため、postInstall を再実行できません。"
 		}
 	},
 	"backup": {

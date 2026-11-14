@@ -262,7 +262,7 @@ entries:
     path: templates/blocky
     sha256:
       template.yml: 8632ba7328fdb8275ca634bfeec1acd1b18166dd9a69dd8ea2f3da1c7b3be082
-      compose.yml: 9a7a1ac69eab1e75879fdbe491c5c83bf4a23397625bebe947a1b00660f63014
+      compose.yml: 4d8edd09004ac91f71b11459af1ea248025279b1f07bb2c2ff43a47cdcf46664
     license: Apache-2.0
     source: https://github.com/0xERR0R/blocky
     homepage: https://0xerr0r.github.io/blocky
@@ -291,7 +291,7 @@ entries:
     status: stable
     path: templates/lemmy
     sha256:
-      template.yml: 3e25c1d94d506a0737e3c9bc4a1f07f4b1a72fbfa2320078f3a636a7846dbbdd
+      template.yml: 6121ceb6b46bba562544bf01bea0021232585e9841ec20551a000194e4e3df48
       compose.yml: 6e3ca6274f085ab2021290bb06ea239a23c13b9ef67a917104c31b5bcac3440b
     license: AGPL-3.0-only
     source: https://github.com/LemmyNet/lemmy

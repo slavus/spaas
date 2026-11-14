@@ -1206,7 +1206,8 @@
 			"SELF_UPGRADE_RUNNING": "هناك ترقية لـ spaas قيد التنفيذ بالفعل.",
 			"POST_INSTALL_NOT_PENDING": "لا يوجد لدى الخدمة مسار ينتظر postInstall.",
 			"POST_INSTALL_RUNNING": "يعمل postInstall لهذه الخدمة بالفعل؛ انتظر انتهاء المهمة.",
-			"ROUTE_AFTER_POST_INSTALL": "لا يُفعَّل المسار إلا بعد نجاح postInstall؛ وحتى ذلك الحين لا تكون الخدمة مكشوفة."
+			"ROUTE_AFTER_POST_INSTALL": "لا يُفعَّل المسار إلا بعد نجاح postInstall؛ وحتى ذلك الحين لا تكون الخدمة مكشوفة.",
+			"POST_INSTALL_TEMPLATE_GONE": "لم يعد قالب الخدمة موجودًا في الكتالوج، لذا لا يمكن إعادة تشغيل postInstall."
 		}
 	},
 	"backup": {

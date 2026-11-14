@@ -1202,7 +1202,8 @@
 			"SELF_UPGRADE_RUNNING": "A spaas upgrade is already in progress.",
 			"POST_INSTALL_NOT_PENDING": "The service has no route waiting for postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall is already running for this service; wait for the job to finish.",
-			"ROUTE_AFTER_POST_INSTALL": "The route is enabled only after postInstall succeeds; until then the service is not exposed."
+			"ROUTE_AFTER_POST_INSTALL": "The route is enabled only after postInstall succeeds; until then the service is not exposed.",
+			"POST_INSTALL_TEMPLATE_GONE": "The service's template is no longer in the catalogue, so postInstall cannot be re-run."
 		}
 	},
 	"backup": {

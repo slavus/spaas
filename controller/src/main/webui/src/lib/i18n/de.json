@@ -1202,7 +1202,8 @@
 			"SELF_UPGRADE_RUNNING": "Eine spaas-Aktualisierung läuft bereits.",
 			"POST_INSTALL_NOT_PENDING": "Der Dienst hat keine Route, die auf postInstall wartet.",
 			"POST_INSTALL_RUNNING": "postInstall läuft für diesen Dienst bereits; warte, bis der Auftrag fertig ist.",
-			"ROUTE_AFTER_POST_INSTALL": "Die Route wird erst nach erfolgreichem postInstall aktiviert; bis dahin ist der Dienst nicht erreichbar."
+			"ROUTE_AFTER_POST_INSTALL": "Die Route wird erst nach erfolgreichem postInstall aktiviert; bis dahin ist der Dienst nicht erreichbar.",
+			"POST_INSTALL_TEMPLATE_GONE": "Die Vorlage des Dienstes ist nicht mehr im Katalog, daher kann postInstall nicht erneut ausgeführt werden."
 		}
 	},
 	"backup": {

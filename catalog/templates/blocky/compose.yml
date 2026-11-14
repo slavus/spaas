@@ -11,6 +11,11 @@ services:
     labels:
       spaas.backup: files
       spaas.owner: "100:100"
+    healthcheck:
+      test: [CMD, /app/blocky, healthcheck]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     deploy:
       resources:
         limits: {cpus: "0.5", memory: 256M}

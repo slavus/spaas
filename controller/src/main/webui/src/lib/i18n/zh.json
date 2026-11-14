@@ -1201,7 +1201,8 @@
 			"SELF_UPGRADE_RUNNING": "spaas 升级已在进行中。",
 			"POST_INSTALL_NOT_PENDING": "该服务没有等待 postInstall 的路由。",
 			"POST_INSTALL_RUNNING": "该服务的 postInstall 已在运行；请等待任务完成。",
-			"ROUTE_AFTER_POST_INSTALL": "只有在 postInstall 成功后才会启用路由；在此之前服务不会公开。"
+			"ROUTE_AFTER_POST_INSTALL": "只有在 postInstall 成功后才会启用路由；在此之前服务不会公开。",
+			"POST_INSTALL_TEMPLATE_GONE": "该服务的模板已不在目录中，因此无法重新运行 postInstall。"
 		}
 	},
 	"backup": {

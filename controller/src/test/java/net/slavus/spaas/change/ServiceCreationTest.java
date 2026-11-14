@@ -695,6 +695,52 @@ class ServiceCreationTest {
         assertNull(ClusterState.load(remote()).services().get("demo"));
     }
 
+    /** Dva predloška s istom domenom bez pregleda: drugi se odbija prije commita (domena čeka postInstall). */
+    @Test
+    void heldCreateRefusesDomainWaitingForOtherService() {
+        n2.when(c -> c.contains(" exec -T "), () -> new ExecResult(1, "", "boom"));
+        ServiceCreation c = creation();
+        finished(c.create(withHead(template("demo", "n2", "demo.test.local", true), store.head(), true, false),
+                "ana").jobId());
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class, () -> c.create(
+                withHead(template("demo2", "n2", "demo.test.local", true), head, true, false), "ana"));
+        assertEquals("DOMAIN_DUPLICATE", e.violations().get(0).code());
+        assertTrue(e.violations().get(0).message().contains("demo"), e.violations().get(0).message());
+        assertNull(ClusterState.load(remote()).services().get("demo2"));
+        assertTrue(pending.get("demo2").isEmpty());
+    }
+
+    /** Predložak sa zadržanom rutom na domeni koju u gitu već ima drugi servis: odbija se prije commita. */
+    @Test
+    void heldCreateRefusesDomainOwnedInGit() {
+        ServiceCreation c = creation();
+        c.create(new ServiceCreation.Request(null, TEMPLATE_COMPOSE, List.of(new EnvEntry("POSTGRES_PASSWORD", "x",
+                true)), "own", "n2", "demo.test.local", new ServiceSpec.Expose("app", 3000), false, "m", true,
+                store.head()), "ana");
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class, () -> c.create(
+                withHead(template("demo", "n2", "demo.test.local", true), head, true, false), "ana"));
+        assertEquals("DOMAIN_DUPLICATE", e.violations().get(0).code());
+        assertNull(ClusterState.load(remote()).services().get("demo"));
+        assertTrue(pending.get("demo").isEmpty());
+    }
+
+    /** Predložak uklonjen iz kataloga nakon stvaranja: ponovni postInstall daje jasan 422. */
+    @Test
+    void rerunRefusedWhenTemplateGone() throws Exception {
+        n2.when(c -> c.contains(" exec -T "), () -> new ExecResult(1, "", "boom"));
+        ServiceCreation c = creation();
+        finished(c.create(withHead(template("demo", "n2", "demo.test.local", true), store.head(), true, false),
+                "ana").jobId());
+        pending.put("demo", "nestao", "demo.test.local", new ServiceSpec.Expose("app", 3000));
+
+        ValidationException e = assertThrows(ValidationException.class, () -> c.rerunPostInstall("demo", "ana"));
+        assertEquals("POST_INSTALL_TEMPLATE_GONE", e.violations().get(0).code());
+    }
+
     /** Vlastiti compose bez izlaganja, s primjenom. */
     private ServiceCreation.Request own(String name) {
         return new ServiceCreation.Request(null, TEMPLATE_COMPOSE, List.of(new EnvEntry("POSTGRES_PASSWORD", "x",

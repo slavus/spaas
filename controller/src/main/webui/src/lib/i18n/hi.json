@@ -1202,7 +1202,8 @@
 			"SELF_UPGRADE_RUNNING": "spaas अपग्रेड पहले से चल रहा है।",
 			"POST_INSTALL_NOT_PENDING": "सेवा का कोई रूट postInstall की प्रतीक्षा में नहीं है।",
 			"POST_INSTALL_RUNNING": "इस सेवा के लिए postInstall पहले से चल रहा है; कार्य पूरा होने तक प्रतीक्षा करें।",
-			"ROUTE_AFTER_POST_INSTALL": "रूट केवल postInstall सफल होने के बाद सक्षम होता है; तब तक सेवा उजागर नहीं है।"
+			"ROUTE_AFTER_POST_INSTALL": "रूट केवल postInstall सफल होने के बाद सक्षम होता है; तब तक सेवा उजागर नहीं है।",
+			"POST_INSTALL_TEMPLATE_GONE": "सेवा का टेम्पलेट अब कैटलॉग में नहीं है, इसलिए postInstall फिर से नहीं चलाया जा सकता।"
 		}
 	},
 	"backup": {
