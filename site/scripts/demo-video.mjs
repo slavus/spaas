@@ -53,7 +53,7 @@ const page = await ctx.newPage();
 const t0 = Date.now();
 await page.goto(origin + '/');
 await page.addStyleTag({ content: '[data-testid="gitst"] span { visibility: hidden !important; }' });
-await page.locator('text=caddy on edge').waitFor();
+await page.locator('text=caddy on gateway').waitFor();
 const startAt = (Date.now() - t0) / 1000;
 await page.waitForTimeout(1200);
 await page.locator('text=api.northwind.example').first().click();

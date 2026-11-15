@@ -70,7 +70,7 @@ class InstallUpgradeE2EIT {
     static final String GUI_HOST = "spaas." + BASE;
     static final String ADMIN_PASSWORD = "Admin-Lozinka-e2e-instalacija-2026";
     static final String SVC = "web";
-    static final String DIR = "/opt/spaas";
+    static final String DIR = "/apps/spaas";
     static final String STATE = DIR + "/_data/state";
     static final Duration T = Duration.ofMinutes(10);
 
@@ -197,7 +197,7 @@ class InstallUpgradeE2EIT {
         assertTrue(pub.getBoolean("setupRequired"), pub.prettify());
         // ključ kontrolera je u authorized_keys roota (kontroler ulazi SSH-om na vlastiti host)
         assertTrue(on(server, "cat /root/.ssh/authorized_keys").contains("spaas-controller"));
-        assertTrue(on(server, "test -f /services/caddy/compose.yml && echo da").contains("da"));
+        assertTrue(on(server, "test -f /apps/caddy/compose.yml && echo da").contains("da"));
     }
 
     /**
@@ -254,7 +254,7 @@ class InstallUpgradeE2EIT {
         assertEquals(ADMIN, api.get("/api/auth/me").ok().getString("username"));
 
         // host ključ edgea: kontroler je prihvatio upravo ključ hosta (/etc/ssh), nikad ponuđeni bez provjere
-        String edgeYml = on(repo, "git --git-dir=/srv/spaas.git show main:nodes/edge.yml");
+        String edgeYml = on(repo, "git --git-dir=/srv/spaas.git show main:nodes/gateway.yml");
         String accepted = edgeYml.lines().filter(l -> l.startsWith("hostKey: ")).findFirst().orElseThrow()
                 .substring("hostKey: ".length()).strip();
         String hostKeys = on(server, "for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done");
@@ -399,7 +399,7 @@ class InstallUpgradeE2EIT {
         assertTrue(on(server, "cat " + STATE + "/self-upgrade.json").contains("\"pending\""));
         String imageId = on(server, "docker image inspect -f '{{.Id}}' " + controller(PREFIX, V_BAD)).strip();
         // ručni nastavak (docs/guide/upgrade.md): isti argumenti, uz kraći rok čekanja spremnosti
-        on(server, "docker run -d --rm --name spaas-self-upgrade --network edge -e SPAAS_UPGRADE_TIMEOUT=60"
+        on(server, "docker run -d --rm --name spaas-self-upgrade --network spaas-network -e SPAAS_UPGRADE_TIMEOUT=60"
                 + " -v /var/run/docker.sock:/var/run/docker.sock -v " + DIR + ":" + DIR + " "
                 + ControllerContainerSupport.node(PREFIX) + " spaas-self-upgrade " + DIR + " " + id + " "
                 + controller(PREFIX, V_BAD) + " " + imageId);
@@ -564,7 +564,7 @@ class InstallUpgradeE2EIT {
                 """.formatted(WHOAMI));
         m.put("env", List.of());
         m.put("name", SVC);
-        m.put("node", "edge");
+        m.put("node", "gateway");
         m.put("domain", null);
         m.put("expose", null);
         m.put("allowDraft", false);

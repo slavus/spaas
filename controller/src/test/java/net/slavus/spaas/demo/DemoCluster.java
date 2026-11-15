@@ -80,14 +80,14 @@ public final class DemoCluster {
             add.put("port", 22);
             add.put("user", "root");
             add.put("hostKey", SshNodeExecutor.fingerprint(SshNodeExecutor.probeHostPublicKey(e.getValue(), 22)));
-            add.put("basePath", "/services");
+            add.put("basePath", "/apps");
             awaitJob(post("/api/nodes", add).path("jobId").asText());
         }
 
         say("WireGuard");
         WireguardService wg = wireguard(git, keys);
         git.fetchAndFastForward();
-        for (String n : List.of("edge", "node-1", "node-2")) {
+        for (String n : List.of("gateway", "node-1", "node-2")) {
             System.out.println("  " + n + " → " + wg.setupNode(n, null, "ana"));
         }
         for (String n : NODES.keySet()) {
@@ -96,7 +96,7 @@ public final class DemoCluster {
         awaitHead(git);
 
         // edge nema servisa, pa spaas-node (kolektor metrika) na njemu instalira gumb „ponovna instalacija“
-        awaitJob(post("/api/nodes/edge/install", null).path("jobId").asText());
+        awaitJob(post("/api/nodes/gateway/install", null).path("jobId").asText());
 
         say("servisi");
         for (Svc s : services()) {
@@ -118,16 +118,16 @@ public final class DemoCluster {
             if (s.name.equals("garage")) {
                 // konfiguracija Garagea (bind mount pod _data; prije stvaranja servisa _data mora biti prazan, a Docker
                 // za nepostojeću datoteku napravi direktorij); tajna RPC-a je u .env (GARAGE_RPC_SECRET)
-                docker("exec", container("node-2"), "sh", "-c", "f=/services/garage/_data/garage.toml; rm -rf $f"
+                docker("exec", container("node-2"), "sh", "-c", "f=/apps/garage/_data/garage.toml; rm -rf $f"
                         + " && cat > $f <<'EOF'\n" + GARAGE_TOML + "EOF\n"
-                        + "cd /services/garage && docker compose up -d --force-recreate >/dev/null 2>&1");
+                        + "cd /apps/garage && docker compose up -d --force-recreate >/dev/null 2>&1");
             }
         }
 
         say("pragovi diska (dind nodeovi vide disk hosta) i zadani jezik engleski");
         JsonNode mon = get("/api/monitoring");
         Map<String, Map<String, Integer>> overrides = new LinkedHashMap<>();
-        for (String n : List.of("edge", "node-1", "node-2")) overrides.put(n, Map.of("disk", 98, "diskCritical", 99));
+        for (String n : List.of("gateway", "node-1", "node-2")) overrides.put(n, Map.of("disk", 98, "diskCritical", 99));
         Map<String, Object> monReq = new LinkedHashMap<>();
         monReq.put("config", mon.get("config"));
         monReq.put("smtpPassword", null);
@@ -196,7 +196,7 @@ public final class DemoCluster {
         String net = """
                 networks:
                   internal: {}
-                  edge:
+                  spaas-network:
                     external: true
                 """;
         List<Svc> out = new ArrayList<>();
@@ -206,7 +206,7 @@ public final class DemoCluster {
                     image: nginx:1.27.3-alpine
                     restart: unless-stopped
                     env_file: [.env]
-                    networks: [internal, edge]
+                    networks: [internal, spaas-network]
                     labels:
                       spaas.backup: none
                     deploy:
@@ -219,7 +219,7 @@ public final class DemoCluster {
                     image: traefik/whoami:v1.11.0
                     restart: unless-stopped
                     env_file: [.env]
-                    networks: [internal, edge]
+                    networks: [internal, spaas-network]
                     labels:
                       spaas.backup: none
                     deploy:
@@ -251,7 +251,7 @@ public final class DemoCluster {
                     image: nginx:1.27.3-alpine
                     restart: unless-stopped
                     env_file: [.env]
-                    networks: [internal, edge]
+                    networks: [internal, spaas-network]
                     labels:
                       spaas.backup: none
                     deploy:
@@ -265,7 +265,7 @@ public final class DemoCluster {
                     restart: unless-stopped
                     env_file: [.env]
                     command: ["/garage", "-c", "/etc/garage.toml", "server"]
-                    networks: [internal, edge]
+                    networks: [internal, spaas-network]
                     volumes:
                       - ./_data/meta:/var/lib/garage/meta
                       - ./_data/data:/var/lib/garage/data
@@ -282,7 +282,7 @@ public final class DemoCluster {
                     image: axllent/mailpit:v1.33.1
                     restart: unless-stopped
                     env_file: [.env]
-                    networks: [internal, edge]
+                    networks: [internal, spaas-network]
                     labels:
                       spaas.backup: none
                     deploy:
@@ -330,10 +330,10 @@ public final class DemoCluster {
         NodeExecutors executors = new NodeExecutors() {
             @Override
             public NodeExecutor forNode(String name) {
-                if (!"edge".equals(name)) return ssh.forNode(name);
+                if (!"gateway".equals(name)) return ssh.forNode(name);
                 // u gitu je host.docker.internal (adresa edgea iz kontrolera); odavde je to IP edgea na mreži demoa
-                NodeConfig e = ClusterState.load(git).nodes().get("edge");
-                return ssh.forConfig(new NodeConfig("edge", EDGE_IP, e.sshPort(), e.sshUser(), e.hostKey(), e.wgIp(),
+                NodeConfig e = ClusterState.load(git).nodes().get("gateway");
+                return ssh.forConfig(new NodeConfig("gateway", EDGE_IP, e.sshPort(), e.sshUser(), e.hostKey(), e.wgIp(),
                         null, null, e.mode(), e.basePath()));
             }
 

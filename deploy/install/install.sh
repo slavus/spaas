@@ -1,5 +1,5 @@
 #!/bin/sh
-# spaas: instalacija jednom naredbom na edge node (prilog GitHub releasea, POSIX sh).
+# spaas: instalacija jednom naredbom na gateway (prilog GitHub releasea, POSIX sh).
 #
 #   curl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh
 #
@@ -8,12 +8,13 @@
 # `spaas init` odmah.
 #
 # Pravila (plan 9, Task 11):
-#   - ponovno pokretanje na instaliranom serveru (postoji /opt/spaas/compose.yml) ništa ne mijenja, samo ispiše stanje
+#   - ponovno pokretanje na instaliranom serveru (postoji /apps/spaas/compose.yml, ili /opt/spaas/compose.yml
+#     instalacije prije plana 13) ništa ne mijenja, samo ispiše stanje
 #   - postojeći Docker se ne nadograđuje; postojeći Caddy, servisi i <bazna putanja>/* se ne diraju (put
 #     „Existing server“): spaas Caddy se priprema samo kad <bazna putanja>/caddy ne postoji i portovi 80/443 su slobodni
 #   - sve provjere (root, OS, portovi GUI-ja i agenta, sshd, curl/wget, arhiva) idu prije bilo kakve izmjene
 #   - bez TOFU-a: otisci host ključeva iz /etc/ssh idu kontroleru (edge), ključ git poslužitelja se zadaje
-#   - /opt/spaas/compose.yml održava spaas (instalacija i nadogradnja ga prepisuju); vlastite izmjene idu u
+#   - /apps/spaas/compose.yml održava spaas (instalacija i nadogradnja ga prepisuju); vlastite izmjene idu u
 #     compose.override.yml, postavke u .env
 #   - tajne (token postavljanja, lozinka admina, DNS token) idu samo u datoteke 0600, nikad u argumente naredbi
 #   - cijeli tok je u main(), pozvan u zadnjem retku: kod `curl | sh` ljuska čita skriptu sa stdina, pa prekinut
@@ -31,7 +32,15 @@ DOCS_EXISTING="https://github.com/slavus/spaas/blob/main/docs/guide/install.md#e
 
 R="${SPAAS_ROOT:-}"
 DRY_RUN="${SPAAS_INSTALL_DRY_RUN:-0}"
-SPAAS_DIR="$R/opt/spaas"
+SPAAS_DIR="$R/apps/spaas"
+# instalacija prije plana 13 (kontroler u /opt/spaas, servisi u /services, mreža edge): ponovno pokretanje samo ispiše
+# stanje, ništa se ne seli
+LEGACY_SPAAS_DIR="$R/opt/spaas"
+if [ ! -f "$SPAAS_DIR/compose.yml" ] && [ -f "$LEGACY_SPAAS_DIR/compose.yml" ]; then SPAAS_DIR=$LEGACY_SPAAS_DIR; fi
+# putanja kako je vidi korisnik (bez SPAAS_ROOT testova)
+SHOWN_DIR=${SPAAS_DIR#"$R"}
+# Docker mreža gatewaya nove instalacije (Caddy, kontroler i izloženi kontejneri)
+NETWORK=spaas-network
 CID=""
 
 say() { printf '%s\n' "$*"; }
@@ -44,7 +53,7 @@ die() {
 
 usage() {
 	cat <<'EOF'
-Usage: install.sh [--yes] [--base-path /services] [--controller-image <ref>]
+Usage: install.sh [--yes] [--base-path /apps] [--controller-image <ref>]
                   [--images-archive <tar> [--images-archive-sha256 <hex>]] [--agent-port <port>] [--gui-port <port>]
                   [--public-address <IPv4 or host name>]
                   [--base-domain <domain> --acme-email <e-mail> (--dns-provider <id> | --tls internal)
@@ -90,7 +99,7 @@ valid_port() {
 
 parse_args() {
 	YES=0
-	BASE_PATH=/services
+	BASE_PATH=/apps
 	IMAGE=""
 	ARCHIVE=""
 	ARCHIVE_SHA=""
@@ -145,11 +154,11 @@ validate_args() {
 	while [ "${#BASE_PATH}" -gt 1 ] && [ "${BASE_PATH%/}" != "$BASE_PATH" ]; do BASE_PATH=${BASE_PATH%/}; done
 	case "$BASE_PATH" in
 	/*) ;;
-	*) die 2 "--base-path must be an absolute path (e.g. /services)" ;;
+	*) die 2 "--base-path must be an absolute path (e.g. /apps)" ;;
 	esac
 	if [ "$BASE_PATH" = / ] || ! printf '%s' "$BASE_PATH" | grep -Eq '^(/[A-Za-z0-9._-]+)+$' ||
 		printf '%s/' "$BASE_PATH" | grep -Eq '/\.\.?/'; then
-		die 2 "--base-path must be an absolute path without '..' (e.g. /services)"
+		die 2 "--base-path must be an absolute path without '..' (e.g. /apps)"
 	fi
 	[ -z "$IMAGE" ] && IMAGE=$DEFAULT_IMAGE
 	printf '%s' "$IMAGE" | grep -Eq '^[a-z0-9][a-z0-9._/:@-]*$' || die 2 "--controller-image is not a valid image reference"
@@ -257,7 +266,7 @@ check_ports() {
 	fi
 	AP=${AGENT_PORT:-7080}
 	if port_busy t "$AP"; then
-		die 5 "port $AP is in use: nodes in agent mode send metrics to the edge on this port. Choose a free one" \
+		die 5 "port $AP is in use: nodes in agent mode send metrics to the gateway on this port. Choose a free one" \
 			"with --agent-port <port>; nothing was changed."
 	fi
 	CADDY=1
@@ -366,7 +375,7 @@ print_tunnel() {
 	say "The wizard is reachable only through the tunnel; the token is valid until the setup is finished."
 }
 
-# docker compose kontrolera s istim skupom datoteka kao nadogradnja spaasa (spaas-self-upgrade, bez -f u /opt/spaas):
+# docker compose kontrolera s istim skupom datoteka kao nadogradnja spaasa (spaas-self-upgrade, bez -f u $SPAAS_DIR):
 # $1 (compose.yml ili compose.yml.install) i compose.override.yml kad postoji
 spaas_compose() {
 	compose_main=$1
@@ -379,13 +388,13 @@ spaas_compose() {
 }
 
 status() {
-	say "spaas is already installed in /opt/spaas; nothing was changed."
+	say "spaas is already installed in $SHOWN_DIR; nothing was changed."
 	if spaas_compose "$SPAAS_DIR/compose.yml" ps --status running --services 2>/dev/null |
 		grep -qx controller; then
 		say "Controller: running ($(get_env "$SPAAS_DIR/.env" SPAAS_CONTROLLER_IMAGE))."
 	else
-		say "Controller: not running. Start it with: cd /opt/spaas && docker compose up -d"
-		say "Logs: cd /opt/spaas && docker compose logs controller"
+		say "Controller: not running. Start it with: cd $SHOWN_DIR && docker compose up -d"
+		say "Logs: cd $SHOWN_DIR && docker compose logs controller"
 	fi
 	token=$(get_env "$SPAAS_DIR/.env" SPAAS_SETUP_TOKEN)
 	if [ -n "$token" ] && [ ! -f "$SPAAS_DIR/_data/state/setup.done" ]; then
@@ -491,7 +500,7 @@ cleanup() {
 
 # compose datoteke iz imagea kontrolera (uvijek odgovaraju njegovoj verziji); u mjesto idu tek nakon uspjeha
 deploy_files() {
-	docker network inspect edge >/dev/null 2>&1 </dev/null || docker network create edge >/dev/null </dev/null
+	docker network inspect "$NETWORK" >/dev/null 2>&1 </dev/null || docker network create "$NETWORK" >/dev/null </dev/null
 	mkdir -p "$SPAAS_DIR/_data/state" "$SPAAS_DIR/_data/keys"
 	chmod 700 "$SPAAS_DIR" "$SPAAS_DIR/_data/keys"
 	# kontroler radi kao korisnik 1001; ključevi su samo njegovi
@@ -545,6 +554,10 @@ write_env() {
 	ENV="$SPAAS_DIR/.env"
 	set_env "$ENV" SPAAS_CONTROLLER_IMAGE "$PINNED"
 	set_env "$ENV" SPAAS_IMAGES_PREFIX "$PREFIX"
+	# nova instalacija: mreža gatewaya i direktorij kontrolera za nadogradnju spaasa (bez njih vrijede stari edge i
+	# /opt/spaas, za instalacije prije plana 13)
+	set_env "$ENV" SPAAS_NETWORK "$NETWORK"
+	set_env "$ENV" SPAAS_SELF_COMPOSE_DIR "$SHOWN_DIR"
 	if [ -n "$AGENT_PORT" ]; then set_env "$ENV" SPAAS_AGENT_PORT "$AGENT_PORT"; fi
 	if [ -n "$GUI_PORT" ]; then set_env "$ENV" SPAAS_GUI_PORT "$GUI_PORT"; fi
 	if [ "$INIT" = 1 ]; then
@@ -606,7 +619,7 @@ wait_ready() {
 		i=$((i + 1))
 		sleep 2
 	done
-	die 1 "the controller did not become ready in 3 minutes; see: cd /opt/spaas && docker compose logs controller"
+	die 1 "the controller did not become ready in 3 minutes; see: cd $SHOWN_DIR && docker compose logs controller"
 }
 
 place_controller() {
@@ -648,7 +661,7 @@ agent_firewall() {
 		rules="$R/etc/spaas/agent-firewall.nft"
 		cat >"$rules" <<EOF
 #!/usr/sbin/nft -f
-# spaas: port agenta ${AP}/tcp samo s wg0 dok spaas ne primijeni vatrozid edgea (install.sh; docs/guide/install.md)
+# spaas: port agenta ${AP}/tcp samo s wg0 dok spaas ne primijeni vatrozid gatewaya (install.sh; docs/guide/install.md)
 table inet spaas_agent
 delete table inet spaas_agent
 table inet spaas_agent {
@@ -720,7 +733,7 @@ agent_port_note() {
 		;;
 	*)
 		say "Note: the agent port ${AP}/tcp is published on all interfaces until spaas applies its firewall to this node"
-		say "(Nodes → edge → firewall). Until then restrict it with your firewall or SPAAS_AGENT_BIND in /opt/spaas/.env."
+		say "(Nodes → gateway → firewall). Until then restrict it with your firewall or SPAAS_AGENT_BIND in $SHOWN_DIR/.env."
 		;;
 	esac
 }
@@ -779,7 +792,7 @@ then run: cd $BASE_PATH/caddy && docker compose up -d"
 	say ""
 	say "spaas is installed. The web interface: https://spaas.$BASE_DOMAIN"
 	say "First login: admin / $ADMIN_PASSWORD"
-	say "Change the password after the first login and remove SPAAS_ADMIN_PASSWORD from /opt/spaas/.env."
+	say "Change the password after the first login and remove SPAAS_ADMIN_PASSWORD from $SHOWN_DIR/.env."
 	if [ -n "${CADDY_NOTE:-}" ]; then
 		say ""
 		say "$CADDY_NOTE"
@@ -816,7 +829,7 @@ main() {
 	check_dns_env
 
 	say "spaas will be installed on this server:"
-	say "  controller:  /opt/spaas ($IMAGE), web interface and setup on 127.0.0.1:$GUI, agent port $AP"
+	say "  controller:  $SHOWN_DIR ($IMAGE), web interface and setup on 127.0.0.1:$GUI, agent port $AP"
 	say "  services:    $BASE_PATH"
 	say "  public:      ${PUBLIC:-(set in the setup wizard)} (other nodes reach this server here over WireGuard)"
 	if [ "$CADDY" = 1 ]; then
