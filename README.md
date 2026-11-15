@@ -97,7 +97,7 @@ dev/stack/down.sh --reset  # delete everything and start over
 |---|---|
 | GUI | <http://localhost:5173>, user `admin`, password `admin-lozinka-dev` |
 | Services | `https://<name>.localhost` (Caddy internal CA, the browser warns) |
-| Gateway SSH | `ssh -p 2222 -i dev/stack/.data/keys/id_ed25519 root@127.0.0.1` |
+| Gateway SSH | `ssh -p 2222 -i dev/stack/.data/keys/id_ed25519 root@localhost` |
 | Backup target | Settings → Backup → rest-server, `rest:http://10.250.77.10:8000/` |
 | LDAP (optional) | `ldap://127.0.0.1:3890`, base `dc=spaas,dc=dev`, admin `uid=admin,dc=spaas,dc=dev` / `ldap-admin-dev` |
 
@@ -105,6 +105,23 @@ Ports 80, 443, 2222 (127.0.0.1) and 5173 can be changed with `SPAAS_DEV_HTTP_POR
 `SPAAS_DEV_SSH_PORT`. Without the controller: `SPAAS_DEV_NO_CONTROLLER=1 dev/stack/up.sh`, then
 `cd controller && ./mvnw quarkus:dev -Dquarkus.profile=stack`. A test LDAP user and group, and the LDAP settings to
 enter, are in [dev/stack/README.md](dev/stack/README.md#ldap). These are development credentials only.
+
+### Development accounts
+
+Fixed or generated accounts used only on these local stacks; never use them anywhere else.
+
+| Stack | Account | Password | Role / notes |
+|---|---|---|---|
+| dev stack GUI | `admin` | `admin-lozinka-dev` | cluster admin (local account) |
+| dev stack LDAP | `uid=admin,dc=spaas,dc=dev` | `ldap-admin-dev` | LDAP directory admin, use as bind DN |
+| dev stack LDAP | `ana` | `ana-lozinka-dev` | LDAP user in group `admins` (created with the LDIF in [dev/stack/README.md](dev/stack/README.md#ldap)) |
+| demo GUI | `demo` | generated, printed by `up.sh` | cluster admin |
+| demo GUI | `marko` | generated | developer on `web` and `api` |
+| demo GUI | `ops-bot` | generated | viewer |
+| demo GUI | `ana` | generated | admin with TOTP on (cannot sign in without the TOTP secret) |
+
+Generated demo passwords are in `dev/demo/seed/credentials.txt` (not committed). Every cluster also has the local
+`breakglass` account (see [users and access](docs/guide/users-access.md)).
 
 ### Demo cluster with sample data
 
