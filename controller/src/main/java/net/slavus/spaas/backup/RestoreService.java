@@ -816,8 +816,19 @@ public class RestoreService {
                 } else {
                     s = job.step("Pokretanje i provjera zdravlja");
                     refreshMarker(ex, job, marker);
-                    must(job, s, ex.exec(cmd + " up -d", TIMEOUT), "docker compose up -d nije uspio");
-                    DeployResult ready = deployer.waitReady(ex, cmd, targetContainers);
+                    // certifikati (spaas.tls.*) nisu u backupu: isporuka prije starta; kontejner bez certifikata
+                    // pokreće posao čekanja certifikata
+                    StringBuilder certLog = new StringBuilder();
+                    java.util.Set<String> deferred = ServiceDeployer.beforeStart(ex, base,
+                            config != null ? config.spec() : state.services().get(svc),
+                            config != null ? config.compose() : state.compose(svc),
+                            config != null ? config.env() : state.env(svc, crypto, identity.get()), certLog);
+                    if (!certLog.isEmpty()) job.log(certLog.toString().strip());
+                    List<String> startNow = targetContainers.stream().filter(c -> !deferred.contains(c)).toList();
+                    must(job, s, ex.exec(cmd + " up -d" + (deferred.isEmpty() ? "" : " " + String.join(" ",
+                            startNow.stream().map(ComposeCmd::quote).toList())), TIMEOUT),
+                            "docker compose up -d nije uspio");
+                    DeployResult ready = deployer.waitReady(ex, cmd, startNow);
                     if (!ready.ok()) {
                         fail(s, ready.error());
                     }

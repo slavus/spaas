@@ -1021,6 +1021,15 @@
 			"L4_PORT_IN_USE": "El puerto ya está en uso en el gateway.",
 			"L4_PORT_RESERVED": "El puerto está reservado.",
 			"L4_PORT_TAKEN": "El puerto L4 ya lo usa otra ruta.",
+			"TLS_DIR_INVALID": "El directorio de certificados (spaas.tls.dir) debe ser una ruta absoluta en el contenedor.",
+			"TLS_FORMAT_INVALID": "spaas.tls.format debe ser pem, combined o pkcs12.",
+			"TLS_MOUNT_MISSING": "El contenedor debe montar ./_data/certs/<nombre> en solo lectura (:ro) en spaas.tls.dir.",
+			"TLS_CERTS_EXPOSED": "Con spaas.tls, ningún contenedor puede montar ./_data, ./_data/certs ni nada debajo, salvo su propio montaje TLS de solo lectura.",
+			"TLS_NAME_FOREIGN": "Un servicio solo puede pedir certificados para su dominio, sus subdominios y los nombres de sus rutas L4.",
+			"TLS_NAME_INVALID": "El nombre del certificado no es un nombre de host válido.",
+			"TLS_NAME_MISSING": "Las etiquetas spaas.tls.* requieren spaas.tls.name.",
+			"TLS_RELOAD_INVALID": "spaas.tls.reload debe ser una lista JSON de palabras sin caracteres de shell.",
+			"TLS_WILDCARD_NEEDS_DNS": "Un certificado comodín requiere un proveedor DNS (DNS-01) en la configuración del clúster.",
 			"L4_PROTOCOL_INVALID": "El protocolo debe ser tcp o udp.",
 			"L4_SNI_INVALID": "El SNI no es un nombre de host válido.",
 			"L4_SNI_NO_CERT": "Caddy no tiene certificado para ese SNI.",
@@ -3031,5 +3040,20 @@
 	"postInstall": {
 		"naslov": "El servicio no está expuesto",
 		"ponovi": "Volver a ejecutar postInstall"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "Cargando…",
+		"prazno": "Este servicio no solicita certificados. Añade a un contenedor las etiquetas spaas.tls.name, spaas.tls.dir (y opcionalmente spaas.tls.format, spaas.tls.reload) con un montaje de solo lectura de ./_data/certs/<nombre>.",
+		"imena": "Nombres",
+		"kontejner": "Contenedor",
+		"format": "Formato",
+		"izdavatelj": "Emisor",
+		"istek": "Caduca",
+		"node": "Nodo",
+		"isporuka": "Última entrega",
+		"nijeIsporuceno": "aún no entregado",
+		"isporuciSada": "Entregar ahora",
+		"napomena": "Caddy obtiene y renueva el certificado; spaas lo copia al nodo del servicio y recarga o reinicia el contenedor cuando cambia. Se comprueba cada 10 minutos."
 	}
 }

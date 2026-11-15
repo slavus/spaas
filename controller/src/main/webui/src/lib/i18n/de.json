@@ -1020,6 +1020,15 @@
 			"L4_PORT_IN_USE": "Der Port wird auf dem Gateway bereits verwendet.",
 			"L4_PORT_RESERVED": "Der Port ist reserviert.",
 			"L4_PORT_TAKEN": "Der L4-Port wird bereits von einer anderen Route verwendet.",
+			"TLS_DIR_INVALID": "Das Zertifikatsverzeichnis (spaas.tls.dir) muss ein absoluter Pfad im Container sein.",
+			"TLS_FORMAT_INVALID": "spaas.tls.format muss pem, combined oder pkcs12 sein.",
+			"TLS_MOUNT_MISSING": "Der Container muss ./_data/certs/<Name> schreibgeschützt (:ro) unter spaas.tls.dir einbinden.",
+			"TLS_CERTS_EXPOSED": "Bei spaas.tls darf kein Container ./_data, ./_data/certs oder etwas darunter einbinden, außer seinem eigenen schreibgeschützten TLS-Mount.",
+			"TLS_NAME_FOREIGN": "Ein Dienst darf Zertifikate nur für seine Domain, deren Subdomains und seine L4-Routennamen anfordern.",
+			"TLS_NAME_INVALID": "Der Zertifikatsname ist kein gültiger Hostname.",
+			"TLS_NAME_MISSING": "spaas.tls.*-Labels erfordern spaas.tls.name.",
+			"TLS_RELOAD_INVALID": "spaas.tls.reload muss eine JSON-Liste von Wörtern ohne Shell-Zeichen sein.",
+			"TLS_WILDCARD_NEEDS_DNS": "Ein Wildcard-Zertifikat erfordert einen DNS-Anbieter (DNS-01) in den Clustereinstellungen.",
 			"L4_PROTOCOL_INVALID": "Das Protokoll muss tcp oder udp sein.",
 			"L4_SNI_INVALID": "Die SNI ist kein gültiger Hostname.",
 			"L4_SNI_NO_CERT": "Caddy hat kein Zertifikat für diese SNI.",
@@ -3027,5 +3036,20 @@
 	"postInstall": {
 		"naslov": "Dienst ist nicht erreichbar",
 		"ponovi": "postInstall erneut ausführen"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "Wird geladen…",
+		"prazno": "Dieser Dienst fordert keine Zertifikate an. Füge einem Container die Labels spaas.tls.name, spaas.tls.dir (optional spaas.tls.format, spaas.tls.reload) und einen schreibgeschützten Mount von ./_data/certs/<name> hinzu.",
+		"imena": "Namen",
+		"kontejner": "Container",
+		"format": "Format",
+		"izdavatelj": "Aussteller",
+		"istek": "Läuft ab",
+		"node": "Node",
+		"isporuka": "Letzte Zustellung",
+		"nijeIsporuceno": "noch nicht zugestellt",
+		"isporuciSada": "Jetzt zustellen",
+		"napomena": "Caddy bezieht und erneuert das Zertifikat; spaas kopiert es auf den Node des Dienstes und lädt den Container bei Änderungen neu oder startet ihn neu. Prüfung alle 10 Minuten."
 	}
 }

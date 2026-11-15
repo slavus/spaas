@@ -90,7 +90,8 @@ public final class EdgeCaddyChange {
                 new ChangeChecks.DomainOwnership(owners, Set.of()), excluded, existing);
         List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existing, owners, excludedRoutes);
         excluded.putAll(excludedRoutes);
-        return new Rendered(CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing),
+        return new Rendered(CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing,
+                state::compose),
                 routable, routes, L4ListenerGuard.of(state, routable, routes, existing, excluded));
     }
 

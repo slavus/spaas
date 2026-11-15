@@ -1019,6 +1019,15 @@
 			"L4_PORT_IN_USE": "该端口在网关上已被占用。",
 			"L4_PORT_RESERVED": "该端口为保留端口。",
 			"L4_PORT_TAKEN": "该 L4 端口已被其他路由使用。",
+			"TLS_DIR_INVALID": "证书目录 (spaas.tls.dir) 必须是容器内的绝对路径。",
+			"TLS_FORMAT_INVALID": "spaas.tls.format 必须是 pem、combined 或 pkcs12。",
+			"TLS_MOUNT_MISSING": "容器必须以只读方式 (:ro) 将 ./_data/certs/<名称> 挂载到 spaas.tls.dir。",
+			"TLS_CERTS_EXPOSED": "使用 spaas.tls 时，任何容器都不能挂载 ./_data、./_data/certs 或其下内容，自身的只读 TLS 挂载除外。",
+			"TLS_NAME_FOREIGN": "服务只能为自己的域名、其子域名及其 L4 路由名称申请证书。",
+			"TLS_NAME_INVALID": "证书名称不是有效的主机名。",
+			"TLS_NAME_MISSING": "spaas.tls.* 标签需要 spaas.tls.name。",
+			"TLS_RELOAD_INVALID": "spaas.tls.reload 必须是不含 shell 字符的 JSON 单词列表。",
+			"TLS_WILDCARD_NEEDS_DNS": "通配符证书需要在集群设置中配置 DNS 提供商 (DNS-01)。",
 			"L4_PROTOCOL_INVALID": "协议必须是 tcp 或 udp。",
 			"L4_SNI_INVALID": "SNI 不是有效的主机名。",
 			"L4_SNI_NO_CERT": "Caddy 没有该 SNI 的证书。",
@@ -3023,5 +3032,20 @@
 	"postInstall": {
 		"naslov": "服务未公开",
 		"ponovi": "重新运行 postInstall"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "加载中…",
+		"prazno": "此服务未请求证书。请为容器添加标签 spaas.tls.name、spaas.tls.dir（可选 spaas.tls.format、spaas.tls.reload），并以只读方式挂载 ./_data/certs/<名称>。",
+		"imena": "名称",
+		"kontejner": "容器",
+		"format": "格式",
+		"izdavatelj": "签发者",
+		"istek": "到期",
+		"node": "节点",
+		"isporuka": "最近交付",
+		"nijeIsporuceno": "尚未交付",
+		"isporuciSada": "立即交付",
+		"napomena": "Caddy 获取并续期证书；spaas 将其复制到服务所在节点，证书变化时重新加载或重启容器。每 10 分钟检查一次。"
 	}
 }
