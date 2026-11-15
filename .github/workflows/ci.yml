@@ -1,4 +1,4 @@
-# Pull request checks: controller unit tests, GUI (vitest, svelte-check) and site (build, tests, copy lint).
+# Pull request checks: controller unit tests and GUI (vitest, svelte-check). The site is checked by site.yml.
 # Actions are pinned by commit (version in the comment); Dependabot proposes updates.
 # Locally the same commands are in CONTRIBUTING.md.
 name: ci
