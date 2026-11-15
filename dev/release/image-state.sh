@@ -1,7 +1,7 @@
 #!/bin/sh
-# Stanje taga spaas-node / spaas-caddy u registryju prije objave (release.yml, dev/release-images.sh):
+# Stanje taga spaas-node / spaas-caddy u registryju prije objave (release.yml, dev/release/release-images.sh):
 #
-#   dev/image-state.sh [--first-release] <image:tag> <sha256 konteksta>
+#   dev/release/image-state.sh [--first-release] <image:tag> <sha256 konteksta>
 #
 # Ispiše:
 #   absent     tag ne postoji (samo jasno "<ref>: not found" / "manifest unknown"; uz --first-release i 401/403/denied,
@@ -22,7 +22,7 @@ ref="${1:-}"
 sha="${2:-}"
 if ! printf '%s\n' "$ref" | grep -Eq '^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$' \
         || ! printf '%s\n' "$sha" | grep -Eq '^[0-9a-f]{64}$'; then
-    echo "Upotreba: dev/image-state.sh [--first-release] <image:tag> <sha256 konteksta>" >&2
+    echo "Upotreba: dev/release/image-state.sh [--first-release] <image:tag> <sha256 konteksta>" >&2
     exit 2
 fi
 
