@@ -9,9 +9,9 @@
 | `ghcr.io/slavus/spaas-caddy` | `SpaasImages.CADDY_TAG` (`0.6.0`) | Caddy with DNS plugins (Hetzner, Cloudflare, Route 53) and the L4 module |
 
 All are built for amd64 and arm64. The registry prefix is `spaas.images.prefix` (environment `SPAAS_IMAGES_PREFIX` in
-`/opt/spaas/.env`; default `ghcr.io/slavus`), so a fork or a mirror can use its own registry.
+`/apps/spaas/.env`; default `ghcr.io/slavus`), so a fork or a mirror can use its own registry.
 
-Nodes and the edge get `spaas-node` and `spaas-caddy` like this:
+Nodes and the gateway get `spaas-node` and `spaas-caddy` like this:
 
 1. the image is already there: used as is;
 2. otherwise `docker pull` (up to 5 minutes). The pulled image must carry the label

@@ -23,8 +23,8 @@ The compose file must follow the rules every spaas service follows (checked when
 the service is saved):
 
 - every volume is a bind mount under `./_data/<dir>`;
-- no published ports (spaas adds the wg publish itself on non-edge nodes);
-- every container is on the network `internal`; only the exposed container is also on `edge` (`external: true`);
+- no published ports (spaas adds the wg publish itself on workers);
+- every container is on the network `internal`; only the exposed container is also on `spaas-network` (`external: true`);
 - `env_file: .env` and `restart: unless-stopped` on every container;
 - `deploy.resources.limits` (cpus, memory) on every container;
 - the label `spaas.backup` on every container: `postgres`, `mariadb`, `redis`, `sqlite`, `files` or `none`; for

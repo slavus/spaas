@@ -1,24 +1,24 @@
 ---
 title: Ports and firewall
-description: Every port spaas uses on the edge and on the nodes, where it listens, and what the spaas firewall lets in.
+description: Every port spaas uses on the gateway and on the nodes, where it listens, and what the spaas firewall lets in.
 ---
 
 ## Ports
 
 | Port | Where | Purpose |
 |---|---|---|
-| 80/tcp, 443/tcp, 443/udp | edge | Caddy: HTTP, HTTPS and HTTP/3 for every service and the GUI (`spaas.<base domain>`) |
+| 80/tcp, 443/tcp, 443/udp | gateway | Caddy: HTTP, HTTPS and HTTP/3 for every service and the GUI (`spaas.<base domain>`) |
 | SSH port of each node (22 by default) | every node | The controller's SSH access. Nodes never use SSH to each other |
-| 51820/udp | every node | WireGuard (`wg0`). Every node has one peer, the edge |
-| 8080/tcp | edge, `127.0.0.1` only | GUI and setup wizard for the SSH tunnel. Changed with `--gui-port` |
-| 7080/tcp | edge | Listener for nodes in [agent mode](/spaas/docs/guide/agent/). Accepted only from `wg0`. Changed with `--agent-port` |
+| 51820/udp | every node | WireGuard (`wg0`). Every node has one peer, the gateway |
+| 8080/tcp | gateway, `127.0.0.1` only | GUI and setup wizard for the SSH tunnel. Changed with `--gui-port` |
+| 7080/tcp | gateway | Listener for nodes in [agent mode](/spaas/docs/guide/agent/). Accepted only from `wg0`. Changed with `--agent-port` |
 | 2019/tcp | inside the Caddy container | Caddy admin API, on `localhost` only, never published |
-| 2377/tcp | edge, wg IP only | Swarm management, only with the [Swarm overlay](/spaas/docs/guide/network/#swarm-overlay) |
+| 2377/tcp | gateway, wg IP only | Swarm management, only with the [Swarm overlay](/spaas/docs/guide/network/#swarm-overlay) |
 | 7946/tcp+udp | every node, wg IP only | Swarm gossip, only with the Swarm overlay |
 | 4789/udp | every node | Swarm VXLAN data, only with the Swarm overlay. Docker binds it on all interfaces; the firewall drops it from public interfaces |
-| L4 route ports | edge | TCP and UDP ports you add as [L4 routes](/spaas/docs/guide/domains-routes/#l4-routes-tcpudp) |
+| L4 route ports | gateway | TCP and UDP ports you add as [L4 routes](/spaas/docs/guide/domains-routes/#l4-routes-tcpudp) |
 
-Reserved ports that an L4 route cannot take: 22, the edge's SSH port, 80, 443, 2019 and 51820.
+Reserved ports that an L4 route cannot take: 22, the gateway's SSH port, 80, 443, 2019 and 51820.
 
 ## Firewall
 
@@ -33,9 +33,9 @@ The firewall of each node comes from its profiles and its `firewallPolicy` in `n
 Allowed ports with `deny`:
 
 - the `base` profile: 22/tcp and 51820/udp (and the node's own SSH port);
-- the `edge` profile, on the edge only: 80/tcp, 443/tcp and 443/udp;
+- the `edge` profile, on the gateway only: 80/tcp, 443/tcp and 443/udp;
 - ports from other profiles and the node's `firewallAllow`;
-- on the edge, the ports of L4 routes, added in the same commit as the Caddyfile.
+- on the gateway, the ports of L4 routes, added in the same commit as the Caddyfile.
 
 On Debian and Ubuntu the firewall is the nftables table `inet spaas`; on the RHEL family it is a firewalld zone.
 Published container ports are reachable only from `wg0`, loopback and Docker bridges unless you allow them.
@@ -43,5 +43,5 @@ Published container ports are reachable only from `wg0`, loopback and Docker bri
 `install.sh` also limits the agent port before the controller starts: with `nft` the table `inet spaas_agent`,
 otherwise one rule in Docker's `DOCKER-USER` chain. See [Installing spaas](/spaas/docs/guide/install/#one-command-install).
 
-Until the edge's firewall is `deny`, the agent port and, with Swarm, 4789/udp may be reachable from the internet. spaas
+Until the gateway's firewall is `deny`, the agent port and, with Swarm, 4789/udp may be reachable from the internet. spaas
 warns about it with [`AGENT_PORT_PUBLIC`, `FIREWALL_DEFERRED` and `FIREWALL_OPEN`](/spaas/reference/error-codes/).

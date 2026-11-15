@@ -2,17 +2,17 @@
 
 By default the controller reads metrics from each node over SSH every 60 seconds (`ssh` mode). In **agent** mode the
 collector on the node (`spaas-metrics`, part of `spaas-node`) pushes a sample every 5 seconds and Docker container
-events (`start`, `die`, `oom`, `health_status`) immediately, over WireGuard to the edge. Commands always go over SSH,
+events (`start`, `die`, `oom`, `health_status`) immediately, over WireGuard to the gateway. Commands always go over SSH,
 in both modes.
 
 ## Requirements
 
-- The node and the edge have a wg IP (`NO_WG_IP` otherwise). The edge itself cannot be in agent mode
+- The node and the gateway have a wg IP (`NO_WG_IP` otherwise). The gateway itself cannot be in agent mode
   (`AGENT_NOT_ON_EDGE`): the controller runs there.
-- The edge publishes the agent listener: `${SPAAS_AGENT_BIND:-0.0.0.0}:${SPAAS_AGENT_PORT:-7080}` in
-  `/opt/spaas/compose.yml`. Change the host port with `SPAAS_AGENT_PORT` in `/opt/spaas/.env` (`install.sh
+- The gateway publishes the agent listener: `${SPAAS_AGENT_BIND:-0.0.0.0}:${SPAAS_AGENT_PORT:-7080}` in
+  `/apps/spaas/compose.yml`. Change the host port with `SPAAS_AGENT_PORT` in `/apps/spaas/.env` (`install.sh
   --agent-port`); the controller uses the same value in the URL it gives the nodes.
-- The controller must see the *node's wg IP as the source address* of each request. Docker's DNAT on the edge keeps
+- The controller must see the *node's wg IP as the source address* of each request. Docker's DNAT on the gateway keeps
   it. It does *not* with the userland proxy only, `"iptables": false` in `daemon.json`, or rootless Docker: then every
   request is rejected (401), and switching to agent mode reports `AGENT_UNREACHABLE`.
 
@@ -28,7 +28,7 @@ In the node wizard choose **agent** under **Operating mode**, or on an existing 
 `mode: agent` to `nodes/<node>.yml` and a new key to `secrets/agent/<node>.age`. A job then:
 
 1. writes the key to `/etc/spaas/agent/key` on the node (0600, directory 0700) and sets `SPAAS_NODE`,
-   `SPAAS_AGENT_URL=http://<edge wg IP>:<agent port>` and `SPAAS_METRICS_INTERVAL=5` in `/etc/spaas/node/.env`;
+   `SPAAS_AGENT_URL=http://<gateway wg IP>:<agent port>` and `SPAAS_METRICS_INTERVAL=5` in `/etc/spaas/node/.env`;
 2. recreates only the `spaas-metrics` container;
 3. checks that the node reaches the listener;
 4. waits up to 15 seconds for the first push.
@@ -39,15 +39,15 @@ mode and metrics keep coming over SSH.
 Switching back to `ssh` removes `mode`, the key in git and `/etc/spaas/agent/key`. To rotate a node's key, switch to
 SSH and back to agent.
 
-When the edge firewall policy is not `deny`, the switch warns `AGENT_PORT_PUBLIC`: the port is reachable from the
-internet (it only answers 401/404). Restrict it with your firewall, or set `SPAAS_AGENT_BIND=<edge wg IP>` in
-`/opt/spaas/.env`; then wg0 must exist before Docker starts, or the controller does not start.
+When the gateway firewall policy is not `deny`, the switch warns `AGENT_PORT_PUBLIC`: the port is reachable from the
+internet (it only answers 401/404). Restrict it with your firewall, or set `SPAAS_AGENT_BIND=<gateway wg IP>` in
+`/apps/spaas/.env`; then wg0 must exist before Docker starts, or the controller does not start.
 
 ## SSH fallback
 
 While pushes arrive (the last one younger than 2 minutes), the controller still reads the node over SSH every
 10 minutes to pick up samples whose push failed (`spaas.agent.ssh-fallback`). When pushes stop, the node is read every
-60 seconds as in SSH mode. A sample is deleted on the node only after a successful push or SSH read, so an edge outage
+60 seconds as in SSH mode. A sample is deleted on the node only after a successful push or SSH read, so a gateway outage
 loses nothing.
 
 The node list shows the mode, and the fourth LED on the node chassis shows whether pushes arrive.

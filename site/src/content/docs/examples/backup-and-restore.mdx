@@ -31,7 +31,7 @@ The backups run on the service's server. The offsite target (S3, a rest-server o
        restart: unless-stopped
        volumes:
          - ./_data/uploads:/app/uploads
-       networks: [internal, edge]
+       networks: [internal, spaas-network]
        labels:
          spaas.backup: files
        deploy:
@@ -51,7 +51,7 @@ The backups run on the service's server. The offsite target (S3, a rest-server o
            limits: {cpus: "1.0", memory: 1G}
    networks:
      internal: {}
-     edge:
+     spaas-network:
        external: true
    ```
 

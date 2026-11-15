@@ -1,9 +1,10 @@
 # Nodes
 
-A node is a Linux server that runs services. The edge is a node too; the others need only a supported operating system
-(the same list as the edge) and sshd that lets root in, with a key or a one-time password, because spaas prepares them
-itself. Nodes talk to the edge over WireGuard (or a Swarm overlay, see [Network](network.md)), never
-to each other over SSH.
+A node is any Linux server in the cluster. The gateway is a node too; the others are workers, which run services. They
+need only a supported operating system (the same list as the gateway) and sshd that lets root in, with a key or a
+one-time password, because spaas prepares them itself. Workers talk to the gateway over WireGuard (or a Swarm overlay,
+see [Network](network.md)), never to each other over SSH. [Architecture and concepts](architecture.md) shows how
+they fit together.
 
 ## Adding a node
 
@@ -61,7 +62,7 @@ reboot is needed. The controller checks every 6 hours; **Check now** checks at o
 3. reboot if needed and if the reboot policy allows it (**only if needed**, **never**, or **in the node's window**);
 4. wait for SSH, WireGuard and a health check of every service.
 
-Nodes without services go first, then nodes with services, and the edge last and alone. If a service fails its health
+Nodes without services go first, then nodes with services, and the gateway last and alone. If a service fails its health
 check, the job stops and the remaining nodes are not touched. A reboot takes the node's services down for one to three
 minutes, because services are not replicated.
 

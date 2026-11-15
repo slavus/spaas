@@ -96,7 +96,7 @@ test('nodeRequirementsConsistent', () => {
 	// install.md i nodes.md navode iste uvjete za ostale nodeove: podržani OS i sshd s pristupom za root
 	for (const g of ['install', 'nodes']) {
 		const t = read(g).replace(/\s+/g, ' ');
-		assert.match(t, /need only a supported operating system \(the same list as the edge\) and sshd that lets root in/, g);
+		assert.match(t, /need only a supported operating system \(the same list as the gateway\) and sshd that lets root in/, g);
 	}
 });
 
