@@ -1,45 +1,28 @@
-HELP.md
+### Maven ###
 target/
 !.mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
 
-### STS ###
-.apt_generated
-.classpath
-.factorypath
-.project
-.settings
-.springBeans
-.sts4-cache
-
-### IntelliJ IDEA ###
+### IDEs and OS ###
 .idea
 *.iws
 *.iml
 *.ipr
-
-### NetBeans ###
-/nbproject/private/
-/nbbuild/
-/dist/
-/nbdist/
-/.nb-gradle/
-build/
-!**/src/main/**/build/
-!**/src/test/**/build/
-
-### VS Code ###
 .vscode/
+.DS_Store
+
+### local agent and tool workspaces ###
 .superpowers/
 .playwright-mcp/
+.lighthouseci/
 
 ### spaas ###
 controller/target/
 node_modules/
 controller/src/main/webui/build/
 
-# razvojno okruženje: ključevi, stanje kontrolera, git remote
+# development clusters: keys, controller state, git remote
 dev/stack/.data/
 dev/demo/.data/
 dev/demo/seed/credentials.txt
