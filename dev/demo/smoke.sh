@@ -25,7 +25,7 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -c "$JAR" -H 'Content-Type: 
 api() { curl -sf -m 30 -b "$JAR" "$URL$1"; }
 
 nodes=$(api /api/nodes | jq -r '[.[].name] | sort | join(",")' || echo "?")
-[ "$nodes" = "edge,node-1,node-2" ] && check "3 noda ($nodes)" ok || check "3 noda" "$nodes"
+[ "$nodes" = "gateway,node-1,node-2" ] && check "3 noda ($nodes)" ok || check "3 noda" "$nodes"
 # kolektor: stanje noda nakon prvog čitanja (do ~1 min nakon pokretanja kontrolera)
 states=""
 for _ in $(seq 1 45); do
