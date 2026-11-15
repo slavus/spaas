@@ -1,0 +1,44 @@
+---
+// Poslužitelji primjera: uloga i veličina (vCPU, RAM, disk) iz src/data/servers.yml, bez cijena (test
+// examplesServersFromData). Gdje ih unajmiti piše samo u docs/guide/where-to-run.md.
+import { parse } from 'yaml';
+import raw from '../data/servers.yml?raw';
+import { withBase } from '../data/site';
+
+interface Props {
+	/** imena poslužitelja iz servers.yml (gateway, worker-1, worker-2) */
+	servers: string[];
+	/** gateway radi i servise (jedan poslužitelj) */
+	shared?: boolean;
+}
+interface Server {
+	name: string;
+	role: 'gateway' | 'worker';
+	vcpu: number;
+	ramGb: number;
+	diskGb: number;
+}
+const data = parse(raw) as { servers: Server[] };
+const rows = Astro.props.servers.map((n) => {
+	const s = data.servers.find((p) => p.name === n);
+	if (!s) throw new Error(`<Servers>: poslužitelja ${n} nema u servers.yml`);
+	return s;
+});
+const shared = Astro.props.shared ?? false;
+---
+<table class="servers">
+	<thead><tr><th>Server</th><th>Runs</th><th>Size</th></tr></thead>
+	<tbody>
+		{rows.map((s) => (
+			<tr>
+				<td>{s.name}</td>
+				<td>{s.role === 'gateway' ? (shared ? 'Caddy, the controller and services' : 'Caddy and the controller') : 'services'}</td>
+				<td>{s.vcpu} vCPU, {s.ramGb} GB RAM, {s.diskGb} GB disk</td>
+			</tr>
+		))}
+	</tbody>
+</table>
+<p class="servers-note">
+	Sizes are a starting point, not a minimum. Any VPS or your own hardware works; see
+	<a href={withBase('docs/guide/where-to-run/')}>Where to run it</a>.
+</p>

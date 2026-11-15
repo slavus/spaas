@@ -1,4 +1,4 @@
-// Naslovnica (raspored C) nad izgrađenim dist/index.html (prvo `npm run build`) i nad pricing.yml.
+// Naslovnica (raspored C) nad izgrađenim dist/index.html (prvo `npm run build`) i nad servers.yml.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
@@ -9,7 +9,7 @@ import { lintText } from '../scripts/copy-lint.mjs';
 const distHome = fileURLToPath(new URL('../dist/index.html', import.meta.url));
 assert.ok(existsSync(distHome), 'nema dist/index.html: prvo pokreni `npm run build`');
 const html = readFileSync(distHome, 'utf8');
-const pricing = parse(readFileSync(new URL('../src/data/pricing.yml', import.meta.url), 'utf8'));
+const { servers } = parse(readFileSync(new URL('../src/data/servers.yml', import.meta.url), 'utf8'));
 const site = readFileSync(new URL('../src/data/site.ts', import.meta.url), 'utf8');
 const constant = (name) => site.match(new RegExp(`export const ${name} =\\s*['"](.*)['"];`))[1];
 
@@ -27,7 +27,6 @@ const textOf = (re) => {
 	const m = html.match(re);
 	return m ? decode(m[1]) : null;
 };
-const money = (n) => n.toFixed(2);
 
 describe('home', () => {
 	test('heroExactCopy', () => {
@@ -38,47 +37,33 @@ describe('home', () => {
 		assert.equal(textOf(/<code class="cmd\b[^"]*"[^>]*>([\s\S]*?)<\/code>/), constant('INSTALL_CMD'));
 	});
 
-	test('pricingHasSourcesAndDate', () => {
-		assert.match(pricing.checked, /^\d{4}-\d{2}-\d{2}$/);
-		assert.equal(pricing.currency, 'EUR');
-		assert.deepEqual(pricing.nodes.map((n) => n.name), ['edge', 'node-1', 'node-2']);
-		for (const n of pricing.nodes) {
-			assert.match(n.source, /^https:\/\/www\.(hetzner|netcup)\.com\//, `${n.name}: izvor`);
-			assert.ok(n.provider && n.plan, `${n.name}: provider i plan`);
-			for (const k of ['vcpu', 'ramGb', 'diskGb', 'monthly']) assert.ok(n[k] > 0, `${n.name}: ${k}`);
+	test('serversHaveSizes', () => {
+		assert.deepEqual(servers.map((n) => n.name), ['gateway', 'worker-1', 'worker-2']);
+		assert.deepEqual(servers.map((n) => n.role), ['gateway', 'worker', 'worker']);
+		for (const n of servers) {
+			for (const k of ['vcpu', 'ramGb', 'diskGb']) assert.ok(n[k] > 0, `${n.name}: ${k}`);
 			assert.ok(Array.isArray(n.runs) && n.runs.length > 0, `${n.name}: runs`);
+			// bez cijena i pružatelja: preporuke su samo u where-to-run.md
+			for (const k of ['monthly', 'provider', 'plan', 'source']) assert.equal(n[k], undefined, `${n.name}: ${k}`);
 		}
 	});
 
-	test('frontPanelFromPricing', () => {
+	test('frontPanelFromServers', () => {
 		const panel = textOf(/<section class="front-panel\b[^"]*"[^>]*>([\s\S]*?)<\/section>/);
 		assert.ok(panel, 'nema prednje ploče');
 		const units = [...html.matchAll(/<li class="unit\b[^"]*"[^>]*>([\s\S]*?)<\/li>/g)].map((m) => decode(m[1]));
 		assert.equal(units.length, 3);
-		pricing.nodes.forEach((n, i) => {
+		servers.forEach((n, i) => {
 			assert.ok(units[i].includes(n.name), `${n.name}: ime`);
 			for (const r of n.runs) assert.ok(units[i].includes(r), `${n.name}: ${r}`);
-			assert.ok(units[i].includes(`€${money(n.monthly)}`), `${n.name}: cijena`);
+			assert.ok(units[i].includes(`${n.vcpu} vCPU`) && units[i].includes(`${n.ramGb} GB RAM`), `${n.name}: veličina`);
 		});
-		const total = pricing.nodes.reduce((s, n) => s + n.monthly, 0);
-		assert.equal(textOf(/<b class="total\b[^"]*"[^>]*>([\s\S]*?)<\/b>/), `€${money(total)}`);
-		assert.ok(panel.includes(pricing.checked), 'datum provjere');
-		for (const n of pricing.nodes) assert.ok(html.includes(`href="${n.source}"`), `izvor ${n.source}`);
+		assert.ok(html.includes('href="/spaas/docs/guide/where-to-run/"'), 'poveznica na where-to-run');
 	});
 
-	test('frontPanelTotalNotOneBill', () => {
-		// dva pružatelja (Hetzner i netcup) znače dva računa
-		assert.ok(new Set(pricing.nodes.map((n) => n.provider)).size > 1);
-		assert.doesNotMatch(textOf(/<p class="sum\b[^"]*"[^>]*>([\s\S]*?)<\/p>/), /\bbill\b/i);
-	});
-
-	test('pricingTermShown', () => {
-		// netcup VPS cijena vrijedi uz ugovor od 12 mjeseci; rok piše u pricing.yml i na ploči
-		const netcup = pricing.nodes.filter((n) => n.provider === 'netcup');
-		assert.ok(netcup.length > 0);
-		for (const n of netcup) assert.equal(n.term, '12-month term', `${n.name}: term`);
-		const note = textOf(/<p class="note\b[^"]*"[^>]*>([\s\S]*?)<\/p>/);
-		assert.ok(note.includes('netcup prices are for a 12-month term'), note);
+	test('noPricesOnHome', () => {
+		const main = decode(html.match(/<main\b[\s\S]*<\/main>/)[0].replace(/<(script|style)\b[\s\S]*?<\/\1>/g, ''));
+		assert.doesNotMatch(main, /€\s?\d|\d\s?€|\$\s?\d|\bEUR\b|\bUSD\b|per month/i);
 	});
 
 	test('installCmdBreaksOnlyAtSlashes', () => {
