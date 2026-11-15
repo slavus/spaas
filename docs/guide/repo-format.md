@@ -191,6 +191,19 @@ a newer format than the controller supports is read leniently). Fields marked *s
 | `l4[].sni` | Server name for `terminate` and `passthrough` |
 | `l4[].hostPort` | *spaas*: host port on the wg IP (non-edge nodes) |
 
+### Container labels in `compose.yml`
+
+| Label | Meaning |
+|---|---|
+| `spaas.backup` | Backup kind of the container: `postgres`, `mariadb`, `redis`, `sqlite`, `files` or `none` |
+| `spaas.owner` | `uid[:gid]` owning files spaas writes for the container (delivered certificates) |
+| `spaas.tls.name` | Names of the certificate delivered to the container, comma-separated ([TLS certificate delivery](tls-delivery.md)) |
+| `spaas.tls.dir` | Path in the container where `./_data/certs/<first name>` is mounted read-only |
+| `spaas.tls.format` | `pem` (default), `combined` or `pkcs12` (password in the `.env` secret `TLS_P12_PASSWORD`) |
+| `spaas.tls.reload` | Reload command after a renewal as a JSON list; without it the container is restarted |
+
+`_data/certs/` on the node is written by spaas, excluded from backups and never in the repository.
+
 ## Format versions
 
 `formatVersion` in `cluster.yml` is the format of the whole repository. A repository without the field is format 1.

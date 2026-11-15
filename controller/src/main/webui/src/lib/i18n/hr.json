@@ -3040,5 +3040,20 @@
 	"postInstall": {
 		"naslov": "Servis nije izložen",
 		"ponovi": "Ponovno pokreni postInstall"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "Učitavam…",
+		"prazno": "Servis ne traži certifikate. Dodaj kontejneru labele spaas.tls.name, spaas.tls.dir (i po želji spaas.tls.format, spaas.tls.reload) te mount ./_data/certs/<ime> samo za čitanje.",
+		"imena": "Imena",
+		"kontejner": "Kontejner",
+		"format": "Format",
+		"izdavatelj": "Izdavatelj",
+		"istek": "Istječe",
+		"node": "Node",
+		"isporuka": "Zadnja isporuka",
+		"nijeIsporuceno": "još nije isporučen",
+		"isporuciSada": "Isporuči sada",
+		"napomena": "Caddy dohvaća i obnavlja certifikat; spaas ga kopira na node servisa i nakon promjene radi reload ili restart kontejnera. Provjera svakih 10 minuta."
 	}
 }

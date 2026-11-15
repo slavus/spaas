@@ -30,6 +30,9 @@ the service is saved):
 - the label `spaas.backup` on every container: `postgres`, `mariadb`, `redis`, `sqlite`, `files` or `none`; for
   `sqlite` also `spaas.backup.sqlite: <path>`;
 - no `container_name`, `extends`, `include` or YAML merge keys.
+- optional certificate delivery with the labels `spaas.tls.name`, `spaas.tls.dir`, `spaas.tls.format` and
+  `spaas.tls.reload` plus a read-only mount of `./_data/certs/<first name>` ([TLS certificate delivery](tls-delivery.md));
+  names must be `${domain}`, its subdomains or the `sni` of the template's L4 routes.
 
 `${name}` (service name) and `${domain}` (service domain) are replaced when the service is created. Secrets are never
 in `compose.yml`: it goes to git in plain text.
@@ -95,6 +98,9 @@ by single spaces and without any shell character (quotes, `; | & $ \` > < ( ) * 
 ```
 docker compose exec -T [-u <user>] <container of the template> <command…>
 ```
+
+The same form applies to `spaas.tls.reload` in a catalogue template: a JSON list of words that, as
+`docker compose exec -T <container> <words…>`, is a valid catalogue hook.
 
 Catalogue templates also must not get host access: no `privileged`, `cap_add`, `devices`, `security_opt` other than
 `no-new-privileges`, `network_mode`/`pid`/`ipc`/`uts`/`userns_mode: host` or `volumes_from`. Built-in templates and
