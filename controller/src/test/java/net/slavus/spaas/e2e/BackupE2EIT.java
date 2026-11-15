@@ -87,7 +87,7 @@ import org.testcontainers.utility.MountableFile;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class BackupE2EIT {
 
-    private static final String BASE = "/services";
+    private static final String BASE = "/apps";
     private static final String NOTES = "notes";
     private static final String WIKI = "wiki";
     private static final Duration JOB_TIMEOUT = Duration.ofMinutes(10);
@@ -288,7 +288,7 @@ class BackupE2EIT {
 
         // 1. cilj rest-server, vjerodajnice noda i administratora; instalacija na sve nodeove (kao BackupResource)
         targets.putTarget(new ClusterConfig.BackupTarget(null, restUrl, null, false), "e2e");
-        targets.putNodeCredentials("edge", Map.of("RESTIC_REST_USERNAME", NODE_REST_USER,
+        targets.putNodeCredentials("gateway", Map.of("RESTIC_REST_USERNAME", NODE_REST_USER,
                 "RESTIC_REST_PASSWORD", NODE_REST_PASSWORD), "e2e");
         targets.putAdminCredentials(Map.of("RESTIC_REST_USERNAME", ADMIN_REST_USER,
                 "RESTIC_REST_PASSWORD", ADMIN_REST_PASSWORD), "e2e");
@@ -522,20 +522,20 @@ class BackupE2EIT {
     private static void startCaddy() throws Exception {
         String compose = Files.readString(Path.of("../deploy/gateway/caddy/compose.yml"));
         String dir = BASE + "/caddy";
-        try (NodeExecutor edge = executors.forNode("edge")) {
+        try (NodeExecutor edge = executors.forNode("gateway")) {
             exec(edge, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.caddy());
             exec(edge, "mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config");
             edge.write(dir + "/compose.yml", compose.getBytes(StandardCharsets.UTF_8), "0644");
             edge.write(dir + "/.env", new byte[0], "0600");
             edge.write(dir + "/conf/Caddyfile", git.read(RepoPaths.caddyfile()).orElseThrow(), "0644");
-            exec(edge, "docker network create edge");
+            exec(edge, "docker network create spaas-network");
             exec(edge, "docker compose -f " + dir + "/compose.yml up -d --wait");
         }
     }
 
     private static ChangeResult save(String svc, String compose, List<EnvEntry> env) {
         git.fetchAndFastForward();
-        ServiceSpec spec = new ServiceSpec(svc, "edge", null, null, null, null,
+        ServiceSpec spec = new ServiceSpec(svc, "gateway", null, null, null, null,
                 new ServiceSpec.Backup("online", null, null, null, null, null), null);
         return changes.save(new ChangeRequest(svc, compose.getBytes(StandardCharsets.UTF_8), spec, env,
                 svc + ": prvi deploy", true, git.head(), "e2e", true));
@@ -685,7 +685,7 @@ class BackupE2EIT {
     }
 
     private static void writeOnNode(String path, String content, String mode) {
-        try (NodeExecutor edge = executors.forNode("edge")) {
+        try (NodeExecutor edge = executors.forNode("gateway")) {
             edge.write(path, content.getBytes(StandardCharsets.UTF_8), mode);
         }
     }
