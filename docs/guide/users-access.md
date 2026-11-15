@@ -1,6 +1,6 @@
 # Users and access
 
-spaas has local accounts, optional LDAP accounts, and roles that you assign per cluster, per service or per team.
+spaas has local accounts, optional [LDAP](ldap.md) accounts, and roles that you assign per cluster, per service or per team.
 Assignments and roles live in `cluster/rbac.yml` in git, so every change of permissions is a commit you can read
 later.
 
@@ -137,23 +137,37 @@ then works with that user's permissions, with a banner at the top. **back to** y
   login or synchronisation. It does not work for `breakglass` or for yourself.
 - Starting and ending it are recorded in the audit log.
 
+## Without LDAP
+
+LDAP is optional, and off by default. Without it every account is a local account:
+
+- Accounts (user name, argon2id password hash, TOTP secret, sessions) are in the controller's database, `spaas.db` in
+  `/apps/spaas/_data/state/`. They are not in git.
+- Roles and assignments are in `cluster/rbac.yml` in git, the same as with LDAP.
+
+To give a new person access:
+
+1. Settings → **Users** → **Add local user**: a name and a password of at least 12 characters. Give the password to
+   the person; at the first login they enrol TOTP.
+2. On the user, **add assignment** with a **Role** and a **Scope**, or grant them a service on its **Access** tab. A
+   user without any role cannot log in.
+3. For a team, set the **Team** in each service's **Settings** tab and assign the role with the scope
+   `label:team=<name>`. New services of that team are covered without changing the assignment.
+4. For a role that does not exist yet, add it under Settings → **Roles and permissions** (see above).
+
+To remove someone, delete the user on the **Users** page; their sessions end.
+
+Because the accounts are only in `spaas.db`, back up that file together with the cluster's git repository and
+`/apps/spaas/_data/keys/`. spaas copies `spaas.db` before a self-upgrade, but does not back it up on a schedule. Use
+`sqlite3 spaas.db ".backup /path/spaas-backup.db"` (safe while the controller runs) from a cron job, or include
+`/apps/spaas/_data/state/` in the backup of the gateway. Without that copy, a lost gateway means re-creating the
+accounts; roles and assignments come back from git.
+
 ## LDAP
 
-spaas does not ship a directory server. It logs users in against your existing LDAP directory. Settings → **LDAP**:
-
-1. The **URL** (`ldaps://` or `ldap://` with **StartTLS (with ldap://)**), the **CA certificate** if it is not a
-   public one, and the **Bind DN** and **Bind password**. The password is stored encrypted in `secrets/ldap.age`.
-2. **Users, base DN**, a **Filter** and the attributes for the user name, email and name.
-3. The group base DN and the membership attribute.
-4. **Mapping groups to roles**: **add mapping** for each LDAP group, with a role and a scope.
-5. **Test the connection** and **Test a user** before you **Save**.
-
-LDAP users are not copied into spaas. Their password is checked by LDAP on every login, and their groups are read at
-login and during synchronisation. **Synchronisation** can run **every 15 min**, **every 60 min** or **only at login**.
-A user that LDAP no longer returns is disabled at the next synchronisation. If that would disable more users than a
-safety threshold, nothing changes until an admin clicks **force synchronisation** on the **Users** page.
-
-LDAP users do not use TOTP in spaas; use the second factor of your directory, if it has one.
+spaas can also log users in against an existing LDAP directory (OpenLDAP, Active Directory, lldap). The settings and
+group-to-role mappings are in `cluster/rbac.yml`, the bind password in `secrets/ldap.age`. Setup, examples and what
+happens when LDAP is down are in [LDAP](ldap.md).
 
 ## Audit log
 
