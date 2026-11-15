@@ -11,13 +11,30 @@
 # kontekst (BuildKit, --build-context deploy=<repo>/deploy). Image nema restic (održavanje backupa,
 # spaas.restic-binary); to ima samo native image.
 ###
-# pinano digestom (multi-arch indeks, 2026-11-13); pri podizanju novi digest iz `docker buildx imagetools inspect`
-FROM registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24@sha256:7f2eaba33484d04e5331135e8d3e621c5a4740b6b03bc99d25e4d4dc043f6b8c
+# JDK for jlink only; the image runs a jlink runtime on plain alpine (image study 2026-11-15: 541 MB -> ~150 MB,
+# gzip 247 -> ~130 MB; the UBI OpenJDK runtime base alone was 457 MB). Both pinned by digest (multi-arch index,
+# 2026-11-15); bump them together (same alpine release, temurin JDK 25 on alpine is musl, so is the runtime).
+FROM eclipse-temurin:25.0.5_8-jdk-alpine@sha256:c7c3d0bdf7f2bbc5a05a6712ed334d198360105634ea9adf76fca94f381b1e3f AS jlink
+# Modules: `jdeps -s --multi-release 25` over target/quarkus-app (lib/boot, lib/main, quarkus, app) gives java.base,
+# logging, sql, naming, management, transaction.xa, desktop (java.beans), xml, security.jgss, security.sasl, rmi,
+# net.http, compiler (java.rmi is required at boot: NoClassDefFoundError java/rmi/RemoteException without it).
+# Added for what jdeps cannot see (services, reflection): jdk.unsupported (sun.misc.Unsafe: Netty, JGit),
+# jdk.naming.dns (JNDI DNS for LDAP), jdk.zipfs (zip filesystem provider), jdk.charsets (mail/SMTP charsets),
+# jdk.localedata (hr formats), jdk.management (OS/container MXBeans), jdk.net (extended socket options, Vert.x).
+RUN jlink --add-modules java.base,java.logging,java.sql,java.naming,java.management,java.transaction.xa,\
+java.desktop,java.xml,java.security.jgss,java.security.sasl,java.rmi,java.net.http,java.compiler,jdk.unsupported,\
+jdk.naming.dns,jdk.zipfs,jdk.charsets,jdk.localedata,jdk.management,jdk.net \
+      --strip-debug --no-man-pages --no-header-files --compress=zip-6 --output /jre
 
-ENV LANGUAGE='en_US:en'
+# alpine 3.24.4 (same release as the temurin alpine images above and images/caddy)
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+COPY --from=jlink /jre /opt/java
+ENV JAVA_HOME=/opt/java PATH=/opt/java/bin:$PATH LANGUAGE='en_US:en'
 
-USER root
-RUN mkdir -p /work /data/state /data/keys \
+# bash: ScriptSyntax runs `bash -n` on every generated backup script before it goes to a node (UBI and the native
+# micro image have it, alpine does not)
+RUN apk add --no-cache bash \
+    && mkdir -p /work /data/state /data/keys \
     && chown 1001:root /work /data/state /data/keys \
     && chmod g+rwX /work \
     && chmod 0700 /data/keys
@@ -52,6 +69,9 @@ LABEL org.opencontainers.image.title="spaas-controller" \
 
 # exec oblik kao u native imageu: argumenti (npr. init --repo-host-key "ssh-ed25519 AAAA…") ostaju cijeli; run-java.sh
 # bi ih razdvojio po razmacima. MINA SSHD bez BouncyCastle providera (kao InitCommand.main), heap kao u produkciji.
-ENTRYPOINT ["java", "-Xmx256m", "-Dquarkus.http.host=0.0.0.0", \
+# Serial GC as in the native image (Mandrel uses Serial GC): with a 256 MB heap it has the smallest footprint and the
+# JVM would pick it anyway on a small container (< 2 CPUs or < 1792 MB); pinning it keeps E2E memory independent of
+# the host. No TieredStopAtLevel (faster start, but C1-only code is slower at runtime).
+ENTRYPOINT ["java", "-Xmx256m", "-XX:+UseSerialGC", "-Dquarkus.http.host=0.0.0.0", \
     "-Djava.util.logging.manager=org.jboss.logmanager.LogManager", \
     "-Dorg.apache.sshd.security.provider.BC.enabled=false", "-jar", "/deployments/quarkus-run.jar"]

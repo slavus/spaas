@@ -26,6 +26,21 @@ label protects consistency.
 Every change in `images/node` or `images/caddy` needs a new tag (`SpaasImages.NODE_TAG`/`CADDY_TAG`, the compose files
 in `deploy/`) and a new `*_CONTEXT_SHA256`; `SpaasImagesTest` checks this.
 
+### Image sizes
+
+Measured on amd64 (2026-11-15). "Size" is the uncompressed image, "pull" roughly what a registry pull transfers
+(gzip).
+
+| Image | Size | Pull | What makes it up |
+|---|---|---|---|
+| `spaas-controller` (native) | 164 MB (was 196 MB) | 65 MB (was 76 MB) | binary built with `-Os` 108 MB, restic 31 MB, UBI 9 micro base 25 MB |
+| controller JVM image (`Dockerfile.jvm`, E2E and development only) | 151 MB (was 541 MB) | about 130 MB (was 247 MB) | jlink runtime on alpine, `lib/` 56 MB |
+| `spaas-caddy` 0.6.1 | 68 MB (was 124 MB) | 27 MB (was 49 MB) | Caddy with plugins 59 MB on alpine |
+| `spaas-node` 0.6.0 | 168 MB | 67 MB | docker compose 59 MB, docker CLI 28 MB, restic 27 MB, supercronic 15 MB |
+
+UPX compression of the native binary is deliberately not used: it saves only about 5 MB of pull, but adds about half
+a second to startup and 45 to 65 MB of resident memory (the unpacked binary is not shared page cache).
+
 ## Building locally
 
 From the repository root (current architecture only, same names as a release):

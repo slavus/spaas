@@ -103,6 +103,14 @@
             <groupId>io.quarkiverse.jdbc</groupId>
             <artifactId>quarkus-jdbc-sqlite</artifactId>
             <version>3.0.11</version>
+            <!-- the extension pulls the Hibernate ORM SQLite dialect (hibernate-core 15 MB, jaxb, persistence API) for
+                 ORM users; spaas uses plain JDBC/Agroal and Flyway, no JPA: lib/ 74 -> 56 MB in the JVM image -->
+            <exclusions>
+                <exclusion>
+                    <groupId>org.hibernate.orm</groupId>
+                    <artifactId>hibernate-community-dialects</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>io.quarkiverse.quinoa</groupId>
