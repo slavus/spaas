@@ -89,7 +89,7 @@ class NetworkAgentE2EIT {
     /** Imageovi su isti kao u {@link InstallUpgradeE2EIT} (isti prefiks; ovdje bez registryja, učitani u dind). */
     static final String PREFIX = InstallUpgradeE2EIT.PREFIX;
     static final String REPO = "ssh://root@" + EDGE_IP + "/srv/spaas.git";
-    static final String BASE = "/services";
+    static final String BASE = net.slavus.spaas.repo.ClusterConfig.DEFAULT_BASE_PATH;
     static final String D1 = "s1.test.local";
     static final String D2 = "s2.test.local";
     static final Duration T = Duration.ofMinutes(15);
@@ -172,7 +172,7 @@ class NetworkAgentE2EIT {
         git.fetchAndFastForward();
         // edge: SSH iz kontrolera na host kontejnera, a ostali nodeovi ga dosežu na javnoj adresi koju je install.sh
         // prepoznao (izvor zadane rute u testnoj mreži)
-        String edgeYml = new String(git.read(RepoPaths.nodeYml("edge")).orElseThrow(), StandardCharsets.UTF_8);
+        String edgeYml = new String(git.read(RepoPaths.nodeYml(net.slavus.spaas.init.ClusterInit.EDGE)).orElseThrow(), StandardCharsets.UTF_8);
         assertTrue(edgeYml.contains("address: host.docker.internal"), edgeYml);
         assertTrue(edgeYml.contains("publicAddress: " + EDGE_IP), edgeYml);
         // test (izvan kontrolera) do edgea ide preko njegove IP adrese u testnoj mreži, uz isti host ključ iz gita
@@ -180,9 +180,9 @@ class NetworkAgentE2EIT {
         NodeExecutors executors = new NodeExecutors() {
             @Override
             public NodeExecutor forNode(String name) {
-                if (!"edge".equals(name)) return ssh.forNode(name);
-                NodeConfig e = ClusterState.load(git).nodes().get("edge");
-                return ssh.forConfig(new NodeConfig("edge", EDGE_IP, e.sshPort(), e.sshUser(), e.hostKey(), e.wgIp(),
+                if (!net.slavus.spaas.init.ClusterInit.EDGE.equals(name)) return ssh.forNode(name);
+                NodeConfig e = ClusterState.load(git).nodes().get(net.slavus.spaas.init.ClusterInit.EDGE);
+                return ssh.forConfig(new NodeConfig(net.slavus.spaas.init.ClusterInit.EDGE, EDGE_IP, e.sshPort(), e.sshUser(), e.hostKey(), e.wgIp(),
                         null, null, e.mode(), e.basePath()));
             }
 
@@ -207,7 +207,7 @@ class NetworkAgentE2EIT {
         addNode("n1", N1_IP);
         addNode("n2", N2_IP);
         git.fetchAndFastForward();
-        assertEquals("10.10.0.1", wg.setupNode("edge", null, "e2e"));
+        assertEquals("10.10.0.1", wg.setupNode(net.slavus.spaas.init.ClusterInit.EDGE, null, "e2e"));
         assertEquals("10.10.0.2", wg.setupNode("n1", null, "e2e"));
         assertEquals("10.10.0.3", wg.setupNode("n2", null, "e2e"));
         for (String n : List.of("n1", "n2")) {
@@ -615,7 +615,7 @@ class NetworkAgentE2EIT {
 
     /** Vremena sirovih točaka noda od {@code from} (baza metrika kontrolera na edgeu, samo za čitanje). */
     private static List<Long> nodeTs(String nodeName, long from) throws Exception {
-        String out = on(edge, "docker run --rm -v /opt/spaas/_data/state:/s --entrypoint sqlite3 " + node(PREFIX)
+        String out = on(edge, "docker run --rm -v /apps/spaas/_data/state:/s --entrypoint sqlite3 " + node(PREFIX)
                 + " -readonly /s/metrics.db \"select ts from node_raw where sid = (select id from series where"
                 + " kind = 'node' and key = '" + nodeName + "') and ts >= " + from + " order by ts\"");
         List<Long> ts = new ArrayList<>();
