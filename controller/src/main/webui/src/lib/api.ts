@@ -22,7 +22,13 @@ export interface Status {
 	baseDomain: string | null;
 	nodes: string[];
 	edgeNode?: string | null;
-	/** cluster.yml: smiju li novi servisi na edge node */
+	/** isto što i `edgeNode` (novi naziv: gateway, server na koji ulazi promet) */
+	gatewayNode?: string | null;
+	/** zadana bazna putanja servisa klastera (`/apps`; klaster postavljen prije plana 13: `/services`) */
+	basePath?: string | null;
+	/** Docker mreža gatewaya (`spaas-network`; stariji klaster: `edge`) */
+	gatewayNetwork?: string | null;
+	/** cluster.yml: smiju li novi servisi na gateway */
 	allowServicesOnEdge?: boolean;
 	/** pažnja klastera (breakglass, LDAP sinkronizacija); samo uz `users.manage` */
 	clusterAttention?: Issue[];
