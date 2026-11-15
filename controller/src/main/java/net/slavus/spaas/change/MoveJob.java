@@ -747,8 +747,8 @@ final class MoveJob {
             ClusterConfig c = state.cluster();
             NodeConfig edge = state.nodes().get(c.edgeNode());
             if (edge == null || caddyfile == null) {
-                s.fail("Caddyfile ili edge node nije u gitu");
-                return "Caddyfile ili edge node nije u gitu";
+                s.fail("Caddyfile ili gateway nije u gitu");
+                return "Caddyfile ili gateway nije u gitu";
             }
             CaddyApplier caddy = m.caddy;
             DeployResult d;

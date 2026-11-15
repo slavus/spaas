@@ -37,9 +37,9 @@ public final class CaddyApplier {
     /** Početak greške kad {@code <basePath>/<dir>} ne drži spaas Caddy (npr. korisnikov Caddy prije preuzimanja). */
     public static final String NOT_TAKEN_OVER = "Caddy nije preuzet";
     /** Početak greške kad Caddyfile traži L4, a edge pokreće stari image bez modula {@code layer4}. */
-    public static final String IMAGE_OUTDATED = "Caddy na edgeu nema L4 modul";
+    public static final String IMAGE_OUTDATED = "Caddy na gatewayu nema L4 modul";
     /** Početak greške kad je Caddy edgea ili sam edge zauzet (druga primjena, nadogradnja, operacija na nodeu). */
-    public static final String BUSY = "Caddy na edgeu je zauzet";
+    public static final String BUSY = "Caddy na gatewayu je zauzet";
     /** Koliko {@code docker compose up --wait} čeka da rekreirani Caddy postane zdrav. */
     static final int WAIT_SECONDS = 60;
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
@@ -356,7 +356,7 @@ public final class CaddyApplier {
                 claimed = false;
             }
             if (!claimed) {
-                return new DeployResult(false, log.toString(), BUSY + ": na edge nodeu " + edgeNode + " radi druga "
+                return new DeployResult(false, log.toString(), BUSY + ": na gatewayu " + edgeNode + " radi druga "
                         + "operacija (" + ops.busy(edgeNode).orElse("?") + "); promjena L4 portova čeka");
             }
         }
@@ -381,7 +381,7 @@ public final class CaddyApplier {
                 // vraćanje rekreacije treba stari Caddyfile; bez njega se rekreacija ne pokušava
                 oldCaddyfile = edge.read(current).orElse(null);
                 if (oldCaddyfile == null) {
-                    return new DeployResult(false, log.toString(), "Na edgeu nema " + current + ", pa se rekreacija "
+                    return new DeployResult(false, log.toString(), "Na gatewayu nema " + current + ", pa se rekreacija "
                             + "Caddyja (" + (env != null ? "nova okolina" : "promjena L4 portova")
                             + ") ne bi mogla vratiti; ništa nije promijenjeno");
                 }
@@ -569,13 +569,13 @@ public final class CaddyApplier {
             boolean ran = v.stdout().lines().findFirst().map(l -> l.strip().equals(VALIDATE_RAN)).orElse(false);
             String out = VALIDATE_PATH.matcher(output(withoutMarker(v))).replaceAll("");
             if (!ran) {
-                return Validation.unavailable("Caddy na edgeu nije pokrenuo provjeru (radi li kontejner caddy?): "
+                return Validation.unavailable("Caddy na gatewayu nije pokrenuo provjeru (radi li kontejner caddy?): "
                         + (out.isEmpty() ? "izlaz " + v.exitCode() : out));
             }
             return new Validation(ValidationKind.INVALID, out.isEmpty() ? "caddy validate: izlaz " + v.exitCode()
                     : out);
         } catch (RuntimeException e) {
-            return Validation.unavailable("Provjera Caddyfilea na edgeu nije uspjela: " + e.getMessage());
+            return Validation.unavailable("Provjera Caddyfilea na gatewayu nije uspjela: " + e.getMessage());
         } finally {
             try {
                 run(edge, "rm -rf " + quote(hostDir), log);
@@ -662,7 +662,7 @@ public final class CaddyApplier {
                     : "vraćen prethodni compose, Caddyfile i conf datoteke";
             rollback = running ? restored + ", stari Caddy radi"
                     : restored + ", ali stari Caddy se nije pokrenuo: " + output(u)
-                            + " (HTTP ne radi; kontroler ga ponovno pokreće; provjeri na edgeu: docker compose -f "
+                            + " (HTTP ne radi; kontroler ga ponovno pokreće; provjeri na gatewayu: docker compose -f "
                             + composeFile + " ps)";
         } catch (RuntimeException e) {
             rollback = "vraćanje prethodnog stanja nije uspjelo, stari Caddy se nije pokrenuo: " + e.getMessage();

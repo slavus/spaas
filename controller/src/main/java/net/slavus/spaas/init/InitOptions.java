@@ -34,9 +34,9 @@ public record InitOptions(String baseDomain, String acmeEmail, String dnsProvide
             "--base-path", "--write-caddyfile", "--repo-host-key", "--edge-host-keys", "--public-address");
     static final String USAGE = "Upotreba: spaas init --base-domain <domena> --acme-email <e-mail>"
             + " --dns-provider <provider> --repo <url> [--edge-address <host>] [--edge-port <port>] [--tls internal]"
-            + " [--base-path <putanja servisa na edge nodeu, zadano /services>] [--write-caddyfile <datoteka>]"
+            + " [--base-path <putanja servisa na gatewayu, zadano /apps>] [--write-caddyfile <datoteka>]"
             + " [--repo-host-key \"<vrsta> <base64>\"] [--edge-host-keys SHA256:…,SHA256:…]"
-            + " [--public-address <javna adresa edgea>]";
+            + " [--public-address <javna adresa gatewaya>]";
 
     public InitOptions {
         edgeHostKeysAllowed = edgeHostKeysAllowed == null ? List.of() : List.copyOf(edgeHostKeysAllowed);
@@ -83,14 +83,14 @@ public record InitOptions(String baseDomain, String acmeEmail, String dnsProvide
         }
         String publicAddress = opts.get("--public-address");
         if (publicAddress != null && !net.slavus.spaas.repo.NodeConfig.isValidPublicAddress(publicAddress)) {
-            throw new IllegalArgumentException("--public-address mora biti javna IPv4 adresa ili ime hosta edgea"
+            throw new IllegalArgumentException("--public-address mora biti javna IPv4 adresa ili ime hosta gatewaya"
                     + " (ne host.docker.internal ni localhost)");
         }
         String edgeAddress = opts.getOrDefault("--edge-address", DEFAULT_EDGE_ADDRESS);
         if (publicAddress == null && edgeAddress.equalsIgnoreCase(DEFAULT_EDGE_ADDRESS)) {
             // ostali nodeovi bi dobili nedostižan WireGuard endpoint (install.sh odbija isto)
-            throw new IllegalArgumentException("nedostaje --public-address: edge je na " + DEFAULT_EDGE_ADDRESS
-                    + ", pa ostali nodeovi trebaju javnu IPv4 adresu ili ime hosta edgea (WireGuard endpoint)");
+            throw new IllegalArgumentException("nedostaje --public-address: gateway je na " + DEFAULT_EDGE_ADDRESS
+                    + ", pa ostali nodeovi trebaju javnu IPv4 adresu ili ime hosta gatewaya (WireGuard endpoint)");
         }
         return new InitOptions(opts.get("--base-domain"), opts.get("--acme-email"), opts.get("--dns-provider"),
                 opts.get("--repo"), edgeAddress,

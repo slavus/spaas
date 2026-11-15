@@ -566,8 +566,12 @@ public class ServiceCreation {
         if (r.template() != null && !r.template().isBlank()) {
             Template t = templates.get(r.template());
             Template used = exposed || t.expose() == null ? t : withoutExpose(t);
-            TemplateRenderer.Rendered rendered = TemplateRenderer.render(used, svc,
+            TemplateRenderer.Rendered raw = TemplateRenderer.render(used, svc,
                     used.expose() == null ? null : domain, state.cluster().baseDomain());
+            // predložak piše spaas-network (stari katalog edge): mreža gatewaya ovog klastera
+            TemplateRenderer.Rendered rendered = new TemplateRenderer.Rendered(
+                    net.slavus.spaas.compose.GatewayNetwork.rename(raw.compose(),
+                            state.cluster().gatewayNetworkName()), raw.env(), raw.appSpec(), raw.postInstall());
             if (templates.fromCatalog(r.template())) {
                 // predložak iz kataloga (i nakon ručne izmjene u repou): bez pristupa hostu, hookovi samo u kontejneru
                 List<String> problems = net.slavus.spaas.templates.CatalogPolicy.problems(t,
@@ -616,7 +620,8 @@ public class ServiceCreation {
     private static byte[] noEdge(byte[] compose) {
         try {
             ComposeFile parsed = ComposeFile.parse(compose);
-            if (!parsed.definitions("networks").containsKey("edge")) {
+            if (net.slavus.spaas.repo.ClusterConfig.GATEWAY_NETWORKS.stream()
+                    .noneMatch(parsed.definitions("networks")::containsKey)) {
                 return compose;
             }
             return parsed.withoutEdgeNetwork().toYaml();
@@ -716,8 +721,8 @@ public class ServiceCreation {
                 + " na kontroleru), restic lozinka, Caddyfile");
         out.addAll(ServiceDeployer.installSteps(base, spec, compose));
         if (spec.domain() != null) {
-            out.add("caddy reload na edge nodeu " + state.cluster().edgeNode());
-            out.add("provjera https://" + spec.domain() + " s edgea (curl -sk --resolve)");
+            out.add("caddy reload na gatewayu " + state.cluster().edgeNode());
+            out.add("provjera https://" + spec.domain() + " s gatewaya (curl -sk --resolve)");
         }
         if (p.template() != null) {
             out.add("postInstall (naredbe predloška u kontejneru):");
@@ -730,8 +735,8 @@ public class ServiceCreation {
         }
         if (hold) {
             out.add("Ruta (tek nakon uspješnog postInstalla): domena " + p.domain() + " u app.yml, commit, caddy reload"
-                    + " na edge nodeu " + state.cluster().edgeNode());
-            out.add("provjera https://" + p.domain() + " s edgea (curl -sk --resolve)");
+                    + " na gatewayu " + state.cluster().edgeNode());
+            out.add("provjera https://" + p.domain() + " s gatewaya (curl -sk --resolve)");
         }
         out.add("instalacija backupa (skripta i raspored), prvi backup kao posao");
         return out;

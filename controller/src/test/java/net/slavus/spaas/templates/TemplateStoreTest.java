@@ -30,7 +30,8 @@ import org.junit.jupiter.api.io.TempDir;
 class TemplateStoreTest {
 
     static final ClusterConfig CLUSTER = new ClusterConfig("c", "example.com", "a@example.com", "cloudflare",
-            null, ClusterConfig.Network.WIREGUARD, "edge1", null, false, null, null, 0);
+            null, ClusterConfig.Network.WIREGUARD, "edge1", null, false, null, null, 0)
+            .withGatewayNetwork(ClusterConfig.DEFAULT_GATEWAY_NETWORK);
     static final NodeConfig EDGE =
             new NodeConfig("edge1", "1.2.3.4", 22, "root", "SHA256:x", "10.10.0.1", null, null, null, null);
 

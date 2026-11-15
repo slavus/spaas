@@ -47,9 +47,9 @@ public final class EdgePortCheck {
                 String proto = key.substring(key.indexOf('/') + 1);
                 if (!p.proto().equals(proto) || port < p.port() || port > p.portEnd()) continue;
                 if (p.ssh()) {
-                    v.add(new Violation("L4_PORT_RESERVED", null, "Port " + key + " je port sshd-a na edgeu"));
+                    v.add(new Violation("L4_PORT_RESERVED", null, "Port " + key + " je port sshd-a na gatewayu"));
                 } else if (p.sources().stream().noneMatch(s -> s.contains(caddyContainer))) {
-                    v.add(new Violation("L4_PORT_IN_USE", null, "Port " + key + " na edgeu već koristi "
+                    v.add(new Violation("L4_PORT_IN_USE", null, "Port " + key + " na gatewayu već koristi "
                             + String.join(", ", p.sources()) + "; Caddy ga ne bi mogao objaviti"));
                 }
             }

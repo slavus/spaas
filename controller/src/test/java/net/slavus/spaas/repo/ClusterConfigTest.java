@@ -46,6 +46,27 @@ class ClusterConfigTest {
     }
 
     @Test
+    void gatewayNetworkLegacyDefaultAndNewInstalls() {
+        // postojeći klaster bez zapisa ostaje na mreži edge i ništa se ne dopisuje u cluster.yml
+        ClusterConfig legacy = read(BASE);
+        assertEquals("edge", legacy.gatewayNetworkName());
+        assertEquals("/services", legacy.basePath());
+        String yaml = new String(RepoYaml.write(legacy), StandardCharsets.UTF_8);
+        assertTrue(!yaml.contains("gatewayNetwork"), yaml);
+        // novi klaster zapisuje spaas-network
+        ClusterConfig fresh = read(BASE + "gatewayNetwork: spaas-network\n");
+        assertEquals("spaas-network", fresh.gatewayNetworkName());
+        assertEquals("spaas-network", ClusterConfig.DEFAULT_GATEWAY_NETWORK);
+        assertEquals("/apps", ClusterConfig.DEFAULT_BASE_PATH);
+        assertEquals("spaas-network", legacy.withGatewayNetwork("spaas-network").gatewayNetworkName());
+        assertThrows(RuntimeException.class, () -> read(BASE + "gatewayNetwork: internal\n"));
+        assertThrows(RuntimeException.class, () -> read(BASE + "gatewayNetwork: \"a b\"\n"));
+        // overlay ne smije uzeti ime nijedne mreže gatewaya
+        assertThrows(IllegalArgumentException.class,
+                () -> new ClusterConfig.Swarm(null, null, null, "spaas-network"));
+    }
+
+    @Test
     void emptyAdminIpsNotWritten() {
         String yaml = new String(RepoYaml.write(read(BASE)), StandardCharsets.UTF_8);
         assertTrue(!yaml.contains("adminIps"), yaml);

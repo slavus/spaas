@@ -537,7 +537,7 @@ public class ServiceMove {
                 out = out.withoutEdgeNetwork();
             } else if (target != null && spec.domain() != null && spec.expose() != null
                     && out.containers().contains(spec.expose().container())) {
-                out = out.withEdgeNetwork(List.of(spec.expose().container()));
+                out = out.withGatewayNetwork(state.cluster().gatewayNetworkName(), List.of(spec.expose().container()));
             }
             byte[] bytes = out.toYaml();
             return Arrays.equals(bytes, cf.toYaml()) ? compose : bytes;

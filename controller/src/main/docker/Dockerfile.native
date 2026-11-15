@@ -77,7 +77,7 @@ ARG SPAAS_VERSION=0.0.0-dev
 # labeli zna hoće li novi kontroler migrirati repo i smije li se natrag na stariji image
 ARG REPO_FORMAT=2
 # registry imageova spaas-node i spaas-caddy (SpaasImages, spaas.images.prefix); izdanje forka ga postavlja na svoj
-# ghcr.io/<vlasnik>, a SPAAS_IMAGES_PREFIX u /opt/spaas/.env ga i dalje može promijeniti
+# ghcr.io/<vlasnik>, a SPAAS_IMAGES_PREFIX u /apps/spaas/.env ga i dalje može promijeniti
 ARG IMAGES_PREFIX=ghcr.io/slavus
 ENV SPAAS_IMAGES_PREFIX=${IMAGES_PREFIX}
 LABEL org.opencontainers.image.title="spaas-controller" \

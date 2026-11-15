@@ -172,7 +172,7 @@ public class ProfileService {
         for (String p : profiles) {
             if (!ServiceName.isValid(p)) throw new IllegalArgumentException("Neispravno ime profila: " + p);
             if (ProfileStore.BASE.equals(p) || ProfileStore.EDGE.equals(p)) {
-                throw new IllegalArgumentException("Profil " + p + " se dodaje sam (base svakom nodeu, edge edge "
+                throw new IllegalArgumentException("Profil " + p + " se dodaje sam (base svakom nodeu, gateway gateway "
                         + "nodeu); ne navodi ga");
             }
         }

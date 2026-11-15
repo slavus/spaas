@@ -231,7 +231,7 @@ public class ClusterSettingsService {
                 image = f.image();
                 tokenSet = f.tokenSet();
             } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException e) {
-                LOG.debugf("Edge nije dostupan za postavke klastera: %s", e.getMessage());
+                LOG.debugf("Gateway nije dostupan za postavke klastera: %s", e.getMessage());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -395,7 +395,7 @@ public class ClusterSettingsService {
             if (!Objects.equals(head, req.expectedHead())) throw new ConflictException(head);
             ClusterState s = ClusterState.load(git);
             NodeConfig n = s.nodes().get(s.cluster().edgeNode());
-            if (n == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + s.cluster().edgeNode());
+            if (n == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + s.cluster().edgeNode());
             // sirova vrijednost iz cluster.yml (bez zadanih), za vraćanje kad rekreacija ne uspije
             ObjectNode root = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
             String prev = root.hasNonNull("dnsProvider") ? root.get("dnsProvider").asText() : null;
@@ -416,7 +416,7 @@ public class ClusterSettingsService {
                 }
                 String image = CaddyCompose.image(new String(compose, StandardCharsets.UTF_8));
                 if (!p.supportedBy(image)) {
-                    throw violation("CADDY_IMAGE_OUTDATED", "Caddy na edgeu (" + image + ") nema plugin " + p.id()
+                    throw violation("CADDY_IMAGE_OUTDATED", "Caddy na gatewayu (" + image + ") nema plugin " + p.id()
                             + ": treba spaas Caddy " + p.since() + " ili noviji; pokreni nadogradnju Caddyja na "
                             + "stranici Rute");
                 }
@@ -477,7 +477,7 @@ public class ClusterSettingsService {
         if (envError != null) {
             // edge i dalje ima novu okolinu: git ostaje na novom provideru, da barem oni kažu isto
             return new Rolled(false, "prijašnji .env nije vraćen (" + envError + "), pa ni provider u gitu; "
-                    + "na edgeu je nova okolina, a Caddy čeka primjenu: provjeri " + r.envFile());
+                    + "na gatewayu je nova okolina, a Caddy čeka primjenu: provjeri " + r.envFile());
         }
         out.append("prijašnji .env vraćen");
         boolean ok = true;
@@ -581,7 +581,7 @@ public class ClusterSettingsService {
                         new HashMap<>()));
             });
             NodeConfig edge = snap.state().nodes().get(e.name());
-            if (edge == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + e.name());
+            if (edge == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + e.name());
             DeployResult d;
             try (NodeExecutor ex = executors.forNode(e.name())) {
                 CaddyApplier.EnvChange env = new CaddyApplier.EnvChange(

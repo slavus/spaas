@@ -723,8 +723,8 @@ public class NodeUpdateJob {
             }
         }
         if (!t.wgPeer()) return;
-        JobStep w = job.step(prefix + (t.edge() ? "WireGuard handshakeovi peerova na edgeu"
-                : "WireGuard handshake s edgeom") + " (do " + HANDSHAKE_TIMEOUT.toMinutes() + " min)");
+        JobStep w = job.step(prefix + (t.edge() ? "WireGuard handshakeovi peerova na gatewayu"
+                : "WireGuard handshake s gatewayem") + " (do " + HANDSHAKE_TIMEOUT.toMinutes() + " min)");
         Instant wgDeadline = clock.get().plus(HANDSHAKE_TIMEOUT);
         String lastWg = "nema handshakea";
         while (true) {
@@ -733,7 +733,7 @@ public class NodeUpdateJob {
                 if (t.edge()) {
                     Map<String, Optional<Duration>> all = handshakes.all();
                     if (all.isEmpty()) {
-                        w.ok("edge nema peerova");
+                        w.ok("gateway nema peerova");
                         return;
                     }
                     long fresh = all.values().stream().filter(a -> a.isPresent() && fresh(a.get(), now, rebootAt))
@@ -787,7 +787,7 @@ public class NodeUpdateJob {
                 JobStep s = job.step(prefix + "Health check: Caddy");
                 DeployResult r = guarded(s, () -> deployer.waitReady(ex, "docker compose -f "
                         + ComposeCmd.quote(t.caddyRoot() + "/compose.yml"), List.of("caddy")));
-                if (!r.ok()) throw fail(s, "caddy", "Caddy na edgeu ne radi: " + r.error());
+                if (!r.ok()) throw fail(s, "caddy", "Caddy na gatewayu ne radi: " + r.error());
                 s.ok("caddy radi");
             }
         } catch (NodeFailure e) {

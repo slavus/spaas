@@ -253,7 +253,7 @@ public class SelfUpgradeService {
                     + mb(2 * db + DISK_RESERVE) + " MB (2 × baza + 200 MB)"));
         }
         List<String> steps = List.of(
-                "docker pull " + (toImage == null ? "?" : toImage) + " na edgeu " + repo.edge()
+                "docker pull " + (toImage == null ? "?" : toImage) + " na gatewayu " + repo.edge()
                         + " i provjera formata repoa",
                 "provjera portova GUI-ja i agenta (SPAAS_GUI_PORT, SPAAS_AGENT_PORT iz " + composeDir + "/.env)",
                 "backup baze (VACUUM INTO) i ključeva u " + stateDir.resolve(SelfUpgradeMarker.UPGRADE_DIR),
@@ -292,6 +292,11 @@ public class SelfUpgradeService {
         return null;
     }
 
+    /** Mreža gatewaya klastera ({@code spaas-network}, ili {@code edge} na klasteru postavljenom prije plana 13). */
+    private String gatewayNetwork() {
+        return RepoLock.run(() -> ClusterState.load(git).cluster().gatewayNetworkName());
+    }
+
     private RepoView repo() {
         return RepoLock.run(() -> {
             String head = git.head();
@@ -328,7 +333,7 @@ public class SelfUpgradeService {
         // vraća): dok postoji, nova nadogradnja čeka (SSH izvan RepoLocka)
         if (helperExists(edge)) {
             throw new SelfUpgradeBlockedException(SELF_UPGRADE_RUNNING, "Pomoćni kontejner " + HELPER + " prethodne "
-                    + "nadogradnje još radi na edgeu; pokušaj ponovno za minutu");
+                    + "nadogradnje još radi na gatewayu; pokušaj ponovno za minutu");
         }
         if (!active.compareAndSet(false, true)) {
             throw new SelfUpgradeBlockedException(SELF_UPGRADE_RUNNING, "Nadogradnja spaasa je već u tijeku");
@@ -386,7 +391,7 @@ public class SelfUpgradeService {
         String to = plan.toImage();
         try (NodeExecutor ex = executors.forNode(edge)) {
             // 1. image, njegov ID i format repoa
-            JobStep pull = job.step("Image " + to + " na edgeu " + edge);
+            JobStep pull = job.step("Image " + to + " na gatewayu " + edge);
             ExecResult r = ex.exec("timeout 300 docker pull -q " + quote(to), PULL_TIMEOUT);
             if (!r.ok()) throw fail(job, pull, null, "docker pull nije uspio: " + output(r));
             r = ex.exec("docker image inspect --format '{{.Id}} {{index .Config.Labels \"" + FORMAT_LABEL + "\"}}' "
@@ -416,7 +421,7 @@ public class SelfUpgradeService {
             pull.ok("povučen (" + imageId.substring(0, 19) + "…); format repoa " + supported);
 
             // 2. image pomoćnog kontejnera: pull ili build (minute) prije backupa i zamrzavanja
-            JobStep nodeImage = job.step("Image " + SpaasImages.node() + " na edgeu");
+            JobStep nodeImage = job.step("Image " + SpaasImages.node() + " na gatewayu");
             try {
                 ImageEnsure.Result ensured = ImageEnsure.ensure(ex, SpaasImages.node(), SpaasImages.NODE_CONTEXT_SHA256,
                         BackupInstaller::nodeImageContext, LOG::debug);
@@ -426,16 +431,16 @@ public class SelfUpgradeService {
             }
 
             // 3. portovi
-            JobStep ports = job.step("Portovi GUI-ja i agenta na edgeu");
+            JobStep ports = job.step("Portovi GUI-ja i agenta na gatewayu");
             r = ex.exec(portCheck(), SHORT);
             if (!r.ok() || r.stdout().contains("noss")) {
                 throw fail(job, ports, null, "Provjera portova nije uspjela: "
-                        + (r.ok() ? "na edgeu nema naredbe ss (iproute2)" : output(r)));
+                        + (r.ok() ? "na gatewayu nema naredbe ss (iproute2)" : output(r)));
             }
             List<String> taken = r.stdout().lines().filter(l -> l.startsWith("busy ")).map(l -> l.substring(5))
                     .toList();
             if (!taken.isEmpty()) {
-                throw fail(job, ports, PORT_IN_USE, "Port " + String.join(", ", taken) + " na edgeu je zauzet, a "
+                throw fail(job, ports, PORT_IN_USE, "Port " + String.join(", ", taken) + " na gatewayu je zauzet, a "
                         + "nova verzija ga objavljuje; oslobodi ga ili promijeni SPAAS_GUI_PORT / SPAAS_AGENT_PORT u "
                         + composeDir + "/.env");
             }
@@ -481,7 +486,7 @@ public class SelfUpgradeService {
                 record.ok(SelfUpgradeMarker.FILE);
 
                 // 6. pomoćni kontejner, uz zadnju provjeru da ništa drugo ne radi
-                JobStep helper = job.step("Pomoćni kontejner " + HELPER + " na edgeu");
+                JobStep helper = job.step("Pomoćni kontejner " + HELPER + " na gatewayu");
                 String why = null;
                 other = otherWork(job);
                 if (other != null) {
@@ -489,7 +494,7 @@ public class SelfUpgradeService {
                     why = "u međuvremenu je pokrenut " + other;
                 } else {
                     try {
-                        r = ex.exec(helperCommand(id, to, imageId), SHORT);
+                        r = ex.exec(helperCommand(id, to, imageId, gatewayNetwork()), SHORT);
                         if (!r.ok()) why = "pomoćni kontejner nije pokrenut: " + output(r);
                     } catch (RuntimeException e) {
                         why = "pomoćni kontejner nije pokrenut: " + e.getMessage();
@@ -513,9 +518,9 @@ public class SelfUpgradeService {
     }
 
     /** {@code docker run} pomoćnog kontejnera (dira samo {@code controller} projekta {@code spaas}). */
-    String helperCommand(String id, String toImage, String imageId) {
+    String helperCommand(String id, String toImage, String imageId, String network) {
         String d = quote(composeDir);
-        return "docker run -d --rm --name " + HELPER + " --network edge"
+        return "docker run -d --rm --name " + HELPER + " --network " + quote(network)
                 + " -v /var/run/docker.sock:/var/run/docker.sock -v " + d + ":" + d
                 + " " + quote(SpaasImages.node()) + " " + HELPER + " " + d + " " + quote(id) + " " + quote(toImage)
                 + " " + quote(imageId);

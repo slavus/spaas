@@ -75,7 +75,7 @@ public final class L4Ports {
     public static List<Violation> entryViolations(int port, String protocol, String tls, String sni, String where) {
         List<Violation> v = new ArrayList<>();
         if (port < 1 || port > 65535) {
-            v.add(new Violation("L4_PORT_INVALID", where, "Port na edgeu mora biti 1–65535: " + port));
+            v.add(new Violation("L4_PORT_INVALID", where, "Port na gatewayu mora biti 1–65535: " + port));
         } else if (RESERVED.contains(port)) {
             v.add(new Violation("L4_PORT_RESERVED", where, "Port " + port + " je rezerviran (" + RESERVED_TEXT
                     + ": SSH, HTTP(S), Caddy admin, WireGuard)"));
@@ -109,7 +109,7 @@ public final class L4Ports {
     public static List<Violation> edgeViolations(int port, NodeConfig edge) {
         int ssh = edge == null || edge.sshPort() == 0 ? 22 : edge.sshPort();
         if (port == ssh && !RESERVED.contains(port)) {
-            return List.of(new Violation("L4_PORT_RESERVED", null, "Port " + port + " je SSH port edge noda"));
+            return List.of(new Violation("L4_PORT_RESERVED", null, "Port " + port + " je SSH port gatewaya"));
         }
         return List.of();
     }
@@ -259,7 +259,7 @@ public final class L4Ports {
         for (int p : CaddyfileRenderer.manualPorts(existingCaddyfile)) {
             out.put(p + "/tcp", "ručni dio Caddyfilea ima stranicu na tom portu");
         }
-        EdgeCaddyState.unbindable().forEach((k, r) -> out.putIfAbsent(k, "Docker ga na edgeu nije mogao objaviti ("
+        EdgeCaddyState.unbindable().forEach((k, r) -> out.putIfAbsent(k, "Docker ga na gatewayu nije mogao objaviti ("
                 + r + ")"));
         return out;
     }

@@ -4,7 +4,7 @@ services:
     env_file: .env
     restart: unless-stopped
     volumes: ["./_data/data:/data"]
-    networks: [internal, edge]
+    networks: [internal, spaas-network]
     labels:
       spaas.backup: sqlite
       spaas.backup.sqlite: /data/users.db
@@ -13,5 +13,5 @@ services:
         limits: {cpus: "0.5", memory: 256M}
 networks:
   internal: {}
-  edge:
+  spaas-network:
     external: true

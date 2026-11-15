@@ -56,14 +56,14 @@ import org.jboss.logging.Logger;
  * <p>Redoslijed čuva ponovljivost: sve provjere (ulaz, pristup repou deploy ključem s potvrđenim host ključem, SSH na
  * edge, stanje Caddyja) i lozinka admina idu prije pusha; neuspjeh do tada ništa ne ostavlja u repou, pa se čarobnjak
  * može ponoviti istim tokenom. Nakon pusha neuspjeh pokretanja Caddyja ne ruši postavljanje (javlja se u odgovoru).
- * Zatim {@code <state-dir>/repo-url} (0600), {@code setup.done}, brisanje tokena iz {@code /opt/spaas/.env}, audit i
+ * Zatim {@code <state-dir>/repo-url} (0600), {@code setup.done}, brisanje tokena iz {@code /apps/spaas/.env}, audit i
  * izlaz procesa (Docker ga ponovno pokreće u normalnom načinu).
  *
  * <p>Tajne (DNS vrijednosti, lozinka admina, token) ne idu u log, audit, odgovor, naredbe ni git: DNS vrijednosti idu
  * samo u {@code <base>/caddy/.env} (SSH {@code write}, stdin, 0600).
  *
  * <p>Proba git poslužitelja nije ograničena {@code ProbeGuard}-om (za razliku od Postavke → Klaster): tko ima token ima
- * i root na hostu (token je u {@code /opt/spaas/.env} 0600 i u ispisu instalacije), a repo je često na privatnoj mreži
+ * i root na hostu (token je u {@code /apps/spaas/.env} 0600 i u ispisu instalacije), a repo je često na privatnoj mreži
  * koju još nema {@code cluster.yml} s {@code git.probeAllow}.
  */
 @Singleton
@@ -79,7 +79,9 @@ public class SetupService {
     static final String HOST_KEY_MISMATCH = "NODE_HOST_KEY_MISMATCH";
     static final String ADMIN = "admin";
     /** {@code .env} kontrolera na hostu (install.sh); token se iz nje briše nakon postavljanja. */
-    static final String INSTALL_ENV = "/opt/spaas/.env";
+    static final String INSTALL_ENV = "/apps/spaas/.env";
+    /** .env instalacije prije plana 13 (kontroler u /opt/spaas). */
+    static final String LEGACY_INSTALL_ENV = "/opt/spaas/.env";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final Duration CADDY_TIMEOUT = Duration.ofSeconds(300);
     private static final Pattern EMAIL = Pattern.compile("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$");
@@ -226,32 +228,32 @@ public class SetupService {
             try {
                 edgeKey = hostKeys.lookup(state.edgeAddress(), state.edgePort());
             } catch (RuntimeException e) {
-                throw violation("NODE_UNREACHABLE", "SSH na edge (" + state.edgeAddress() + ":" + state.edgePort()
+                throw violation("NODE_UNREACHABLE", "SSH na gateway (" + state.edgeAddress() + ":" + state.edgePort()
                         + ") nije dostupan: provjeri da sshd prima veze s Docker mreže");
             }
             if (!state.edgeHostKeys().contains(edgeKey.fingerprint())) {
                 throw violation(HOST_KEY_MISMATCH, state.edgeHostKeys().isEmpty()
-                        ? "Otisci host ključeva edgea nisu poznati (SPAAS_SETUP_EDGE_HOSTKEYS u /opt/spaas/.env upisuje"
+                        ? "Otisci host ključeva gatewaya nisu poznati (SPAAS_SETUP_EDGE_HOSTKEYS u /apps/spaas/.env upisuje"
                                 + " install.sh): ključ " + edgeKey.fingerprint() + " se ne prihvaća bez provjere"
-                        : "Edge (" + state.edgeAddress() + ":" + state.edgePort() + ") je ponudio host ključ "
+                        : "Gateway (" + state.edgeAddress() + ":" + state.edgePort() + ") je ponudio host ključ "
                                 + edgeKey.fingerprint() + " koji nije među ključevima hosta ("
                                 + String.join(", ", state.edgeHostKeys()) + ")");
             }
-            NodeConfig edge = new NodeConfig("edge", state.edgeAddress(), state.edgePort(), "root",
+            NodeConfig edge = new NodeConfig(net.slavus.spaas.init.ClusterInit.EDGE, state.edgeAddress(), state.edgePort(), "root",
                     edgeKey.fingerprint(), null, null, null, NodeConfig.Mode.SSH, state.basePath());
             String caddyRoot = state.basePath() + "/caddy";
             boolean caddyOurs;
             try (NodeExecutor ex = executors.forConfig(edge)) {
                 ExecResult ok = ex.exec("true", TIMEOUT);
                 if (!ok.ok()) {
-                    throw violation("NODE_UNREACHABLE", "SSH na edge kao root ne radi: " + ok.stderr().strip()
+                    throw violation("NODE_UNREACHABLE", "SSH na gateway kao root ne radi: " + ok.stderr().strip()
                             + " (install.sh dodaje ključ kontrolera u /root/.ssh/authorized_keys)");
                 }
                 caddyOurs = caddyPrepared(ex, caddyRoot);
             } catch (ValidationException e) {
                 throw e;
             } catch (RuntimeException e) {
-                throw violation("NODE_UNREACHABLE", "SSH na edge kao root ne radi: " + e.getMessage());
+                throw violation("NODE_UNREACHABLE", "SSH na gateway kao root ne radi: " + e.getMessage());
             }
 
             setAdminPassword(v.adminPassword());
@@ -362,7 +364,7 @@ public class SetupService {
         }
         String publicAddress = req.publicAddress() == null ? "" : req.publicAddress().strip();
         if (!NodeConfig.isValidPublicAddress(publicAddress)) {
-            v.add(new Violation("PUBLIC_ADDRESS_INVALID", null, "Javna adresa edgea mora biti IPv4 adresa ili ime hosta"
+            v.add(new Violation("PUBLIC_ADDRESS_INVALID", null, "Javna adresa gatewaya mora biti IPv4 adresa ili ime hosta"
                     + " na kojem ga ostali nodeovi dosežu (ne host.docker.internal ni localhost)"));
         }
         if (!v.isEmpty()) throw new ValidationException(v);
@@ -421,20 +423,20 @@ public class SetupService {
     private String startCaddy(NodeConfig edge, String root, Valid v, String caddyfile) {
         try (NodeExecutor ex = executors.forConfig(edge)) {
             String err = startCaddy(ex, root, v, caddyfile);
-            if (err != null) LOG.warnf("Postavljanje: Caddy na edgeu nije pokrenut: %s", err);
+            if (err != null) LOG.warnf("Postavljanje: Caddy na gatewayu nije pokrenut: %s", err);
             return err;
         } catch (RuntimeException e) {
             String err = CaddyApplier.redact(String.valueOf(e.getMessage()), List.copyOf(v.dnsValues().values()));
-            LOG.warnf("Postavljanje: Caddy na edgeu nije pokrenut: %s", err);
+            LOG.warnf("Postavljanje: Caddy na gatewayu nije pokrenut: %s", err);
             return err;
         }
     }
 
-    /** Token postavljanja iz {@code /opt/spaas/.env} (po imenu varijable); neuspjeh samo u log (setup.done ga gasi). */
+    /** Token postavljanja iz {@code /apps/spaas/.env} (po imenu varijable); neuspjeh samo u log (setup.done ga gasi). */
     private void removeToken(NodeConfig edge) {
         try (NodeExecutor ex = executors.forConfig(edge)) {
-            ExecResult r = ex.exec("if [ -f " + INSTALL_ENV + " ]; then sed -i '/^SPAAS_SETUP_TOKEN=/d' " + INSTALL_ENV
-                    + "; fi", TIMEOUT);
+            ExecResult r = ex.exec("for f in " + INSTALL_ENV + " " + LEGACY_INSTALL_ENV
+                    + "; do if [ -f \"$f\" ]; then sed -i '/^SPAAS_SETUP_TOKEN=/d' \"$f\"; fi; done", TIMEOUT);
             if (!r.ok()) LOG.warnf("Token postavljanja nije obrisan iz %s: %s", INSTALL_ENV, r.stderr().strip());
         } catch (RuntimeException e) {
             LOG.warnf("Token postavljanja nije obrisan iz %s: %s", INSTALL_ENV, e.getMessage());

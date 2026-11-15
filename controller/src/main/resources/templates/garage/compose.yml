@@ -12,7 +12,7 @@ services:
     configs:
       - source: garage_toml
         target: /etc/garage.toml
-    networks: [internal, edge]
+    networks: [internal, spaas-network]
     labels:
       spaas.backup: files
     # image nema ljusku; /garage status se spaja preko RPC-a s tajnom iz okoline kontejnera (GARAGE_RPC_SECRET)
@@ -43,5 +43,5 @@ configs:
       api_bind_addr = "[::]:3903"
 networks:
   internal: {}
-  edge:
+  spaas-network:
     external: true

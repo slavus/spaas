@@ -19,7 +19,7 @@ import net.slavus.spaas.rbac.Public;
 
 /**
  * Čarobnjak postavljanja, bez sesije ({@link Public}): svaki zahtjev traži zaglavlje {@value #HEADER} s tokenom iz
- * {@code /opt/spaas/.env}. Redom: kad postavljanje nije potrebno (ili zahtjev dolazi kroz proxy, npr. Caddy s
+ * {@code /apps/spaas/.env}. Redom: kad postavljanje nije potrebno (ili zahtjev dolazi kroz proxy, npr. Caddy s
  * {@code X-Forwarded-For}, ili s adrese koja nije localhost ni Dockerov gateway kontejnera, tj. ne kroz SSH tunel)
  * 404 kao da ruta ne postoji; nakon {@value #MAX_PER_MINUTE} pogrešnih tokena u minuti s iste adrese 429
  * {@code SETUP_RATE_LIMITED}; pogrešan ili prazan

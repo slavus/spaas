@@ -11,7 +11,7 @@ services:
     configs:
       - source: filebrowser_yaml
         target: /home/filebrowser/config.yaml
-    networks: [internal, edge]
+    networks: [internal, spaas-network]
     labels:
       spaas.backup: sqlite
       spaas.backup.sqlite: /home/filebrowser/data/database.sqlite
@@ -41,5 +41,5 @@ configs:
             signup: false
 networks:
   internal: {}
-  edge:
+  spaas-network:
     external: true

@@ -8,7 +8,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 /**
  * Verzija kontrolera i image kojim radi. Verzija je {@code spaas.version} (zadano {@code quarkus.application.version},
  * koju native build dobiva iz {@code SPAAS_VERSION}; varijabla okoline {@code SPAAS_VERSION} je nadjačava, npr. JVM
- * image za E2E). Image je {@code SPAAS_CONTROLLER_IMAGE} iz {@code /opt/spaas/.env} (upisuju ga instalacija i
+ * image za E2E). Image je {@code SPAAS_CONTROLLER_IMAGE} iz {@code /apps/spaas/.env} (upisuju ga instalacija i
  * nadogradnja); bez njega (razvoj, ručna instalacija) nadogradnja spaasa nije moguća.
  */
 @ApplicationScoped
