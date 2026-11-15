@@ -421,7 +421,7 @@ class MultiNodeE2EIT {
 
     /** Caddy na edge nodeu kao u {@link SingleNodeE2EIT} (ChangeService ga reloada nakon svake primjene). */
     private static void startCaddy() throws Exception {
-        String compose = Files.readString(Path.of("../deploy/edge/caddy/compose.yml"));
+        String compose = Files.readString(Path.of("../deploy/gateway/caddy/compose.yml"));
         String dir = BASE + "/caddy";
         try (NodeExecutor ex = executors.forNode("edge")) {
             exec(ex, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.caddy());

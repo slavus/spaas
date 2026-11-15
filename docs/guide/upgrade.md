@@ -200,7 +200,7 @@ Fix it by upgrading spaas to a version that supports the format, or by reverting
 
 ## Compose of a new image
 
-The new `compose.yml` comes from the new controller image (`/work/deploy/edge/spaas/compose.yml`) and has the same
+The new `compose.yml` comes from the new controller image (`/work/deploy/gateway/spaas/compose.yml`) and has the same
 trust as the image itself. Keep your own changes in `compose.override.yml`: a `compose.override.yml` that pins
 `image:` makes the new image never run, and the upgrade rolls back. `container_name:` is fine: the helper finds the controller by
 the compose labels (project `spaas`, service `controller`) and checks readiness at that container's name.

@@ -42,7 +42,7 @@ class CaddyComposeTest {
         assertTrue(CaddyCompose.currentImage("services:\n  caddy:\n    image: spaas/caddy:"
                 + net.slavus.spaas.SpaasImages.CADDY_TAG + "\n"));
         assertFalse(CaddyCompose.currentImage("services:\n  caddy:\n    image: spaas/caddy:0.5.0\n"));
-        // predložak deploy/edge/caddy: prefiks iz varijable, bez nje zadani (kao docker compose)
+        // predložak deploy/gateway/caddy: prefiks iz varijable, bez nje zadani (kao docker compose)
         String tpl = "services:\n  caddy:\n    image: ${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}/spaas-caddy:"
                 + net.slavus.spaas.SpaasImages.CADDY_TAG + "\n";
         assertEquals(reg, CaddyCompose.image(tpl));
@@ -59,7 +59,7 @@ class CaddyComposeTest {
 
     @Test
     void blockReplacedAndEverythingElseByteForByte() throws Exception {
-        String deploy = java.nio.file.Files.readString(java.nio.file.Path.of("../deploy/edge/caddy/compose.yml"));
+        String deploy = java.nio.file.Files.readString(java.nio.file.Path.of("../deploy/gateway/caddy/compose.yml"));
         String with = CaddyCompose.withL4Ports(deploy, List.of("636:636/tcp", "53:53/udp"));
         assertEquals(List.of("636:636/tcp", "53:53/udp"), CaddyCompose.l4Ports(with));
         // natrag na prazan blok: isti bajtovi kao izvorna datoteka
@@ -142,7 +142,7 @@ class CaddyComposeTest {
     /** Swarm: Caddy na edgeu je i na overlayu; uklanjanje vraća iste bajtove. */
     @Test
     void overlayNetworkAddedAndRemovedByteForByte() throws Exception {
-        String deploy = java.nio.file.Files.readString(java.nio.file.Path.of("../deploy/edge/caddy/compose.yml"));
+        String deploy = java.nio.file.Files.readString(java.nio.file.Path.of("../deploy/gateway/caddy/compose.yml"));
         String on = CaddyCompose.withNetwork(deploy, "spaas-overlay", true);
         assertTrue(on.contains("    networks:\n      - spaas-network\n      - \"spaas-overlay\"\n"), on);
         assertTrue(on.endsWith("  spaas-network:\n    external: true\n  \"spaas-overlay\":\n    external: true\n"), on);

@@ -506,9 +506,14 @@ deploy_files() {
 	# kontroler radi kao korisnik 1001; ključevi su samo njegovi
 	chown -R 1001 "$SPAAS_DIR/_data"
 	CID=$(docker create "$PINNED" </dev/null)
-	docker cp "$CID:/work/deploy/edge/spaas/compose.yml" "$SPAAS_DIR/compose.yml.install" </dev/null
+	# images older than the deploy/edge -> deploy/gateway rename only have /work/deploy/edge
+	gw=gateway
+	if ! docker cp "$CID:/work/deploy/gateway/spaas/compose.yml" "$SPAAS_DIR/compose.yml.install" </dev/null 2>/dev/null; then
+		gw=edge
+		docker cp "$CID:/work/deploy/edge/spaas/compose.yml" "$SPAAS_DIR/compose.yml.install" </dev/null
+	fi
 	if [ "$CADDY" = 1 ]; then
-		docker cp "$CID:/work/deploy/edge/caddy/compose.yml" "$SPAAS_DIR/caddy-compose.yml.install" </dev/null
+		docker cp "$CID:/work/deploy/$gw/caddy/compose.yml" "$SPAAS_DIR/caddy-compose.yml.install" </dev/null
 	fi
 	docker rm "$CID" >/dev/null </dev/null
 	CID=""

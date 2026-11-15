@@ -16,7 +16,8 @@ page explains which parts run where, and how a cluster grows from one server to 
   User accounts are local accounts in the controller's database, or come from your own LDAP directory; roles and
   assignments are in git either way (see [Users and access](users-access.md) and [LDAP](ldap.md)).
 - Workers are the other servers. They run services and nothing else that spaas needs to know about: Docker,
-  WireGuard and `spaas-node`, a small compose project with the backup scheduler and the metric collector.
+  WireGuard and `spaas-node`, a small compose project with the backup scheduler and the metric collector (see
+  [The node container](#the-node-container-spaas-node)).
 
 The gateway is also a server like the others: it can run services too, and it runs `spaas-node` as well.
 
@@ -67,6 +68,109 @@ Each step keeps the same repository, the same domains and the same data. The exa
 [a dedicated gateway](https://slavus.github.io/spaas/examples/dedicated-gateway/).
 
 ![The overview page with the cluster topology: Caddy on the gateway routing to services on two servers.](screen:topology)
+
+## The node container (spaas-node)
+
+Every server runs one compose project, `spaas-node`, with two containers from the same image
+(`ghcr.io/slavus/spaas-node`, built from `images/node`):
+
+- `spaas-node` runs supercronic over `/etc/spaas/backup/crontab` and executes the backup scripts
+  `/etc/spaas/backup/<service>.sh` that the controller generates. The image contains `docker compose`, `restic`,
+  `rsync`, `sqlite3`, `zstd`, `jq`, `bash`, GNU coreutils and findutils, `flock` and `ssh`. For an SFTP backup
+  target the controller creates the node key `/etc/spaas/ssh/backup_ed25519` and the target's `known_hosts` when it
+  installs backups; the private key never leaves the server.
+- `spaas-metrics` is the metric collector (described below).
+
+### Image and installation
+
+When it adds a server (and when it installs backups) the controller pulls
+`ghcr.io/slavus/spaas-node:<NODE_TAG>` (`SpaasImages.NODE_TAG`) (prefix `spaas.images.prefix`). If the pull fails, it sends the
+build context `images/node` to the server and builds the image there under the same name. The image is pulled or
+built only when the tag is missing on the server, so every change in `images/node` needs a new tag
+(`SpaasImages.NODE_TAG`, `deploy/node/compose.yml`) and a new `SpaasImages.NODE_CONTEXT_SHA256` (checked by
+`SpaasImagesTest`). Versions are pinned in `images/node/Dockerfile` (Alpine by digest, supercronic by sha256 for
+`amd64` and `arm64`). Backup scripts also start a helper container from the same image (`sqlite3 .backup`) with
+`--pull never`, so the image must exist locally on every server.
+
+The controller writes `/etc/spaas/node/compose.yml` and `/etc/spaas/node/.env` (`SPAAS_BASE`, `SPAAS_NODE_IMAGE`,
+collector intervals, `SPAAS_NODE` and `SPAAS_AGENT_URL` in agent mode, `SPAAS_CADDY_COMPOSE` on the gateway) and
+starts the project. To install it by hand, from the root of the repository:
+
+```sh
+IMAGE=ghcr.io/slavus/spaas-node:<NODE_TAG>   # SpaasImages.NODE_TAG
+docker build -t "$IMAGE" images/node   # only if the image cannot be pulled
+BASE=/apps   # base path of services on the server (/services on older installations)
+mkdir -p /etc/spaas/node /etc/spaas/backup /etc/spaas/restic /etc/spaas/agent /backups
+cp deploy/node/compose.yml /etc/spaas/node/
+printf 'SPAAS_BASE=%s\nSPAAS_NODE_IMAGE=%s\n' "$BASE" "$IMAGE" > /etc/spaas/node/.env
+docker compose -f /etc/spaas/node/compose.yml --project-name spaas-node up -d
+```
+
+`SPAAS_BASE` is mounted at the same path inside and outside the container, so paths in the scripts' `docker
+compose` commands (`--project-directory`, relative bind mounts) are valid on the host too. The default time zone is
+UTC; set `TZ` in `.env` for another one (the crontab schedule is read in that zone). The crontab is watched
+(`supercronic -inotify`), so a new schedule applies without a restart. An empty or missing crontab is fine.
+
+A backup that stops containers writes them to `/backups/<service>/.stopped` before stopping them and deletes the
+list after starting them again. If something the script cannot see interrupts it (SIGKILL, a server restart, a
+recreated `spaas-node`), `spaas-node` starts the listed containers when it starts (logged in the service's
+`backup.log`), or the next backup of the service does. The controller does not recreate `spaas-node` while a
+backup is running.
+
+### Why it runs as root
+
+The container runs as `root` on purpose. Access to `/var/run/docker.sock` is equivalent to root on the host
+anyway, so an unprivileged user would add no security, and the scripts must:
+
+- manage service containers (`docker compose stop/start/exec`),
+- read service data and write snapshots to `/backups` with any file owner (`rsync -a` keeps owner and mode, which
+  needs root),
+- read the secrets in `/etc/spaas/restic` (mode `0600`, owner root).
+
+So do not attach the container to any network and do not mount anything else into it.
+
+### Metric collector (spaas-metrics)
+
+The second service of the project, `metrics` (container `spaas-metrics`, script `images/node/spaas-metrics`),
+writes one text sample every 15 s (`SPAAS_METRICS_INTERVAL`, aligned to the hour) to
+`/var/lib/spaas/metrics/<ts>.smp`: `/proc` (CPU, load, memory, network), `df`, `docker ps` and `docker stats`,
+every 30 min `du` per service (`SPAAS_METRICS_DU_INTERVAL`, in the background), and on the gateway the summed Caddy
+`/metrics` (`SPAAS_CADDY_COMPOSE`). Every 60 s the controller collects new samples with
+`docker exec spaas-metrics spaas-metrics read <last ts>`, which also deletes the acknowledged ones.
+
+- Read only: the host's `/` is mounted `ro,rslave` at `/host`, the container's root file system is read-only, and
+  every capability except `DAC_READ_SEARCH` (for `du`) is dropped. It never starts, stops or changes a container.
+- A recursively read-only `/host` (including submounts such as `/boot` or a separate `/var`) needs Docker 25+ on
+  kernel 5.12+; on older versions submounts stay writable (the collector has docker.sock anyway and writes only to
+  its own directory).
+- No ports and no listeners; host networking is there only so that `/proc/net/dev` shows the host's interfaces.
+  The Caddy admin API (`localhost:2019`) is read from inside, with `docker compose exec` into the `caddy`
+  container, and only when `SPAAS_CADDY_COMPOSE` points to a compose file with the `spaas/caddy` image: the
+  controller sets it only when spaas manages the gateway's Caddy, and the script checks it again before every read
+  (a Caddy that spaas has not adopted is left alone). Changing the gateway, its directory or the Caddy adoption
+  reinstalls `.env` on the old and the new gateway.
+- Domains: the sites in Caddy's `conf/` (the Caddyfile and imported files); a wildcard `*.example.com` covers
+  exactly one label, as in Caddy. Other domains are counted under `_other`, and more than 2000 domains in total give
+  a sample without traffic. A flood of fake `Host` headers still grows Caddy's own `/metrics`; when it cannot be
+  read within 10 s, the sample carries `@err caddy`.
+- Limits: `mem_limit: 96m`, `cpus: 0.25`, `pids_limit: 64` (with `GOMAXPROCS=2`), commands under `nice -n 19` and
+  `timeout 10`; `du` runs in the background with `ionice -c3`, within one file system, with a 600 s limit, and the
+  time of the last run (`.du-at`) survives a restart. At most 6 h of samples and at most 64 MB are kept on disk
+  (the oldest are deleted, as are samples more than 5 min in the future after a clock jump), also when the
+  controller stops reading.
+- SELinux: `label=disable` for this container only.
+- If it cannot start (for example `/` is not a shared mount, so `rslave` fails), the controller removes only this
+  container and does not retry until the compose file or `.env` changes; `spaas-node` and backups keep working, and
+  server monitoring falls back to the older sources.
+
+### Checking it
+
+```sh
+docker exec spaas-node sh -c 'restic version && docker compose version && sqlite3 --version'
+docker inspect -f '{{.State.Health.Status}}' spaas-node      # healthy
+docker inspect -f '{{.State.Health.Status}}' spaas-metrics   # healthy
+docker exec spaas-metrics spaas-metrics read 0 | head -c 200
+```
 
 ## Words used in these guides
 

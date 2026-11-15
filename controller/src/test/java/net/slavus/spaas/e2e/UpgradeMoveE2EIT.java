@@ -271,12 +271,12 @@ class UpgradeMoveE2EIT {
             Files.delete(tar);
         }
 
-        /** Caddy na edge nodeu iz {@code deploy/edge/caddy} s pravim {@code spaas/caddy} imageom. */
+        /** Caddy na edge nodeu iz {@code deploy/gateway/caddy} s pravim {@code spaas/caddy} imageom. */
         private static void startCaddy(GenericContainer<?> edge, byte[] caddyfile) throws Exception {
             String dir = BASE + "/caddy";
             edgeExec(edge, "mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config && touch "
                     + dir + "/.env && chmod 600 " + dir + "/.env");
-            edge.copyFileToContainer(MountableFile.forHostPath(Path.of("../deploy/edge/caddy/compose.yml")),
+            edge.copyFileToContainer(MountableFile.forHostPath(Path.of("../deploy/gateway/caddy/compose.yml")),
                     dir + "/compose.yml");
             edge.copyFileToContainer(Transferable.of(caddyfile), dir + "/conf/Caddyfile");
             edgeExec(edge, "docker network create edge && docker compose -f " + dir
