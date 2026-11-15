@@ -3,9 +3,13 @@
 This guide takes you from an empty server to the first running service. It takes about fifteen minutes, most of it
 waiting for Docker and Let's Encrypt.
 
+You start with one server. It becomes the gateway: it runs Caddy, the spaas controller and, for now, your services
+too. Workers can be added later without reinstalling anything. [Architecture and concepts](architecture.md) shows
+what runs where and how a cluster grows.
+
 You need:
 
-- one Linux server for the edge (Ubuntu 22.04 or 24.04, Debian 12, Rocky Linux 9 or AlmaLinux 9) with root SSH
+- one Linux server for the gateway (Ubuntu 22.04 or 24.04, Debian 12, Rocky Linux 9 or AlmaLinux 9) with root SSH
   access by key;
 - a domain whose wildcard record (`*.example.com`) points to that server, or no domain at all if you only want to try
   spaas with the internal CA;
@@ -40,7 +44,7 @@ The wizard has five steps:
 1. **Domain and TLS**: the base domain and the email for Let's Encrypt. Pick **Let's Encrypt (wildcard via the DNS
    provider)** for a real domain or **Internal CA (testing, no DNS)** to try things out.
 2. **DNS**: the API token of your DNS provider (Hetzner, Cloudflare or Route 53). It is stored only in Caddy's `.env`
-   on the edge, never in git.
+   on the gateway, never in git.
 3. **Git repository**: the SSH URL of the empty repository. Add the key the wizard shows as a deploy key with write
    access, click **Get fingerprint**, compare it with the one your git host publishes, then **Check access**.
 4. **Administrator and language**: the password of the local `admin` account and the default language.
@@ -67,10 +71,10 @@ Click **New service** in the header. The wizard has four steps:
    changed (volumes under `_data`, networks, limits, backup labels) before anything is saved.
 2. **2. Basics**: the **Service name**, whether to **Expose** it through Caddy, and the **Subdomain**. A name without
    a dot becomes a subdomain of the base domain; a name with a dot is your own domain.
-3. **3. Placement**: the node. With only the edge there is one choice.
+3. **3. Placement**: the server. With only the gateway there is one choice.
 4. **4. Review**: the compose, the Caddy route, the backup plan and the commit message.
 
-**Create, commit and start** commits the service to git, pushes it and starts it on the node. If the template
+**Create, commit and start** commits the service to git, pushes it and starts it on the server. If the template
 generates administrator passwords, they are shown once, right then. Copy them into your password manager: afterwards
 they only exist encrypted in `.env.age`.
 
@@ -79,13 +83,14 @@ its steps and log.
 
 ## 5. Look around
 
-The **Overview** page now shows the edge, Caddy and your service.
+The **Overview** page now shows the gateway, Caddy and your service.
 
-![The overview page with the cluster topology: Caddy on the edge routing to services on two nodes.](screen:topology)
+![The overview page with the cluster topology: Caddy on the gateway routing to services on two servers.](screen:topology)
 
 Next steps:
 
 - [Services](services.md): editing compose and `.env`, drift, start and stop.
-- [Nodes](nodes.md): adding more servers.
-- [Backup and restore](backup-restore.md): setting an offsite target, so backups survive the loss of a node.
+- [Nodes](nodes.md): adding worker servers.
+- [Maintenance](maintenance.md): what to look after once it runs.
+- [Backup and restore](backup-restore.md): setting an offsite target, so backups survive the loss of a server.
 - [Users and access](users-access.md): accounts for the rest of the team.

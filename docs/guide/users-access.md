@@ -31,14 +31,86 @@ Its first password is in `/opt/spaas/_data/keys/breakglass-initial.txt` on the e
 `SPAAS_BREAKGLASS_PASSWORD`. The file is deleted as soon as the password is changed. Log in once, set a long password,
 enrol TOTP, and keep both somewhere safe. A run of failed logins as `breakglass` shows up under **needs attention**.
 
-## Roles
+## Roles and permissions
 
-Settings → **Roles and permissions** shows a table of roles and permissions. The built-in roles are **Cluster admin**,
-**Operator**, **Service owner**, **Developer** and **Viewer**. **new role** adds your own; **Save roles** commits the
-change.
+Settings → **Roles and permissions** shows a table of roles and permissions. A role is a named set of permissions; it
+does not say where it applies. The scope is set when you assign it: the same **Developer** role can cover the whole
+cluster, one service, or every service with the label `team=web`.
 
-A role does not say where it applies. The scope is set when you assign it: the same **Developer** role can cover the
-whole cluster, one service, or every service with the label `team=web`.
+### Permissions
+
+There are 17 permissions in three groups. The **Services** permissions work on any scope. The **Infrastructure** and
+**Cluster** permissions only count when the assignment's scope is the whole cluster: a Viewer assigned on one service
+does not see the servers.
+
+| Permission | In the GUI | What it allows |
+|---|---|---|
+| `svc.view` | view services | See the service in lists and on the overview, its page, status, containers, charts, backup plan and snapshots, the history of its `.env` keys (never the values) and who has access |
+| `svc.logs` | logs | The **Logs** tab, live and past container logs |
+| `svc.control` | start, stop, restart | **Start**, **Stop** and **Restart** |
+| `svc.deploy` | compose.yml and settings, apply | Edit `compose.yml` and the **Settings** tab, apply, accept or overwrite drift, run the template's setup commands again |
+| `svc.upgrade` | version upgrade | Plan and run image upgrades, including Postgres major versions, and dismiss upgrade hints |
+| `svc.env` | edit .env | Change values in `.env` |
+| `svc.secrets` | read secrets | Reveal secret values in `.env`; every reveal is in the audit log |
+| `svc.backup` | backup and backup plan | **Back up now** and verification runs |
+| `svc.restore` | restore backups | Restore a snapshot, and **Restore the state before** on the **History** page |
+| `svc.create` | create services | The New service wizard, templates and the import of an own `compose.yml` |
+| `svc.delete` | delete services | **Delete service**, and releasing an adopted service |
+| `svc.access` | grant access to a service | The **Access** tab: grant and revoke; changing the service's team |
+| `node.view` | nodes and traffic | Servers, their charts, security and OS update status, **Traffic**, routes and WireGuard peers (read only), profiles |
+| `node.manage` | add, label, remove and move to nodes | Add, adopt, remove and reboot servers, OS updates, labels, agent mode, **Take no new services**, moving services between servers |
+| `cluster.settings` | cluster settings | Cluster, network, git, DNS, backup targets, monitoring and notifications, the Caddyfile, external routes and peers, secrets and recovery keys, templates and catalogues, profiles, the spaas upgrade |
+| `users.manage` | users, roles, LDAP | Users, roles, assignments, LDAP, view as, and the account warnings under **needs attention** |
+| `audit.view` | audit log | Settings → **Audit log** |
+
+Every user who can log in, whatever their roles, can change their own password and language and manage their own SSH
+key. Lists show only the services the user may view, and a service without `svc.view` looks as if it did not exist.
+
+### Built-in roles
+
+| Role | Permissions | Scope |
+|---|---|---|
+| **Cluster admin** (`admin`) | all 17 | whole cluster only; cannot be changed |
+| **Operator** (`operator`) | everything except `users.manage`, `cluster.settings` and `svc.access` | whole cluster only |
+| **Service owner** (`owner`) | every `svc.*` permission except `svc.create` | any |
+| **Developer** (`dev`) | `svc.view`, `svc.logs`, `svc.control`, `svc.deploy`, `svc.upgrade`, `svc.env`, `svc.backup` | any |
+| **Viewer** (`viewer`) | `svc.view`, `svc.logs`, `node.view` | any |
+
+In practice:
+
+- a **Cluster admin** runs the cluster and decides who may do what;
+- an **Operator** keeps servers and services running (upgrades, OS updates, moves, restores, adding servers) but does
+  not change cluster settings or permissions;
+- a **Service owner** is responsible for a few services: they can deploy, read secrets, restore and delete them, and
+  give others access to them, but cannot create new services unless someone also grants `svc.create`;
+- a **Developer** deploys and debugs a service but cannot read its secrets, restore, delete it or share access;
+- a **Viewer** reads: services, logs and, with a cluster assignment, the servers and traffic.
+
+Users listed under `admins` in a service's `app.yml` are **Service owner** of that service. The **Access** tab shows
+this as coming from **app.yml (admins)**.
+
+### Custom roles
+
+**new role** adds a role with an id, a name and any set of permissions; **Save roles** commits the change to
+`cluster/rbac.yml`. The built-in roles other than **Cluster admin** can be renamed and given other permissions the
+same way. Only a built-in role that differs from its default is written to the file.
+
+A common example is a team lead who may create services in their team:
+
+```yaml
+roles:
+  - id: team-lead
+    name: Team lead
+    perms: [svc.view, svc.logs, svc.control, svc.deploy, svc.upgrade, svc.env, svc.backup, svc.create, svc.access]
+assignments:
+  - user: ana
+    role: team-lead
+    scope: label:team=web
+```
+
+The whole file can also be edited as text on the same page (**Save rbac.yml**), with the same checks as when it is
+read from git. If `cluster/rbac.yml` is broken (for example after a bad push), nobody except `breakglass` has any
+permission until it is fixed.
 
 ## Assigning access
 
@@ -50,13 +122,20 @@ There are three ways to give someone access:
 - Through a team: set the **Team** in the service's **Settings** tab. An assignment with the scope `team=<name>` then
   covers the service.
 
+LDAP group mappings (below) are a fourth source. A user's permissions are the sum of all of them.
+
 Each change is a commit to `cluster/rbac.yml`.
 
 ## View as
 
 To check what someone else can see, open the user menu and pick a user under **view as (permission check)**. The GUI
-then works with that user's permissions, read only, with a banner at the top. **back to** your own name ends it. You
-need the permission to manage users, and every use is recorded in the audit log.
+then works with that user's permissions, with a banner at the top. **back to** your own name ends it.
+
+- It needs `users.manage`.
+- It is read only: every change is refused while it is on, so you cannot act in someone else's name.
+- It works for local users and for LDAP users the controller already knows, with their LDAP groups from the last
+  login or synchronisation. It does not work for `breakglass` or for yourself.
+- Starting and ending it are recorded in the audit log.
 
 ## LDAP
 
