@@ -45,7 +45,7 @@ class ErrorCodesTest {
 
     /** Konstante istog oblika koje nisu kodovi grešaka nego imena ključeva tajni. */
     static final Set<String> NOT_CODES = Set.of("BIND_PASSWORD", "SMTP_PASSWORD", "WEBHOOK_SECRET", "WEBHOOK_URL",
-            "USERNAME", "PASSWORD");
+            "USERNAME", "PASSWORD", "TLS_P12_PASSWORD");
 
     static TreeSet<String> fromSources() throws IOException {
         TreeSet<String> codes = new TreeSet<>();

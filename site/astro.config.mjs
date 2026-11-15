@@ -34,6 +34,7 @@ export default defineConfig({
 						'docs/guide/services',
 						'docs/guide/domains-routes',
 						'docs/guide/caddy',
+						'docs/guide/tls-delivery',
 						'docs/guide/backup-restore',
 						'docs/guide/service-upgrades',
 						'docs/guide/users-access',

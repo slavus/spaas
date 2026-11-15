@@ -283,6 +283,8 @@ public class ChangeService {
                 ? new EnvFile(List.of())
                 : state.env(svc, crypto, identity.get());
         EnvFile env = mergeEnv(oldEnv, r.env(), r.envFooter());
+        // spaas.tls.format: pkcs12 → lozinka p12 kao tajna u .env.age (generira se jednom, nikad u gitu otvoreno)
+        env = net.slavus.spaas.tls.CertDeliveryService.withP12Password(compose, oldEnv, env);
 
         // 4. pravila
         ChangeChecks.validateCompose(compose, spec, state, node);
@@ -347,7 +349,8 @@ public class ChangeService {
                     net.slavus.spaas.caddy.L4ListenerGuard.current(state, gitCaddyfile, applyState.domainOwners()),
                     net.slavus.spaas.caddy.L4ListenerGuard.of(state, routable, routes, existingCaddyfile, excluded),
                     Set.of(svc));
-            caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existingCaddyfile);
+            caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existingCaddyfile,
+                    name -> name.equals(svc) ? compose : state.compose(name));
         } catch (RuntimeException e) {
             net.slavus.spaas.caddy.EdgeCaddyState.restore(retried);
             throw e;

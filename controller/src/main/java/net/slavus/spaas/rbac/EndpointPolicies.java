@@ -336,6 +336,10 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_DEPLOY));
         put("net.slavus.spaas.api.ServiceResource#status()",
                 Policy.anyUser());
+        put("net.slavus.spaas.api.ServiceTlsResource#deliver(java.lang.String,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_DEPLOY));
+        put("net.slavus.spaas.api.ServiceTlsResource#get(java.lang.String)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_VIEW));
         put("net.slavus.spaas.api.SystemResource#overview()",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.SystemResource#plan(java.lang.String)",

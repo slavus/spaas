@@ -247,6 +247,41 @@ class ChangeServiceTest {
     }
 
     @Test
+    void pkcs12RequestGeneratesP12PasswordSecretAndKeepsIt() {
+        String compose = COMPOSE.replace("    labels:\n      spaas.backup: files\n", """
+                    labels:
+                      spaas.backup: files
+                      spaas.tls.name: n8n.test.local
+                      spaas.tls.format: pkcs12
+                      spaas.tls.dir: /certs
+                """).replace("volumes: [\"./_data/n8n:/home/node/.n8n\"]",
+                "volumes: [\"./_data/n8n:/home/node/.n8n\", \"./_data/certs/n8n.test.local:/certs:ro\"]");
+        assertTrue(compose.contains("spaas.tls.format"), compose);
+        ChangeResult r = service(store).save(request(compose, env("tajna-1"), false, store.head()));
+        assertNotNull(r.commit());
+        EnvFile env = ClusterState.load(remote()).env("n8n", crypto, age.identity());
+        EnvEntry p12 = env.entries().stream().filter(e -> e.key().equals("TLS_P12_PASSWORD")).findFirst()
+                .orElseThrow(() -> new AssertionError("lozinka nije generirana: " + env.entries()));
+        assertTrue(p12.secret());
+        assertTrue(p12.value().length() >= 24, p12.value());
+        assertFalse(new String(remote().read("services/n8n/compose.yml").orElseThrow(), StandardCharsets.UTF_8)
+                .contains(p12.value()));
+
+        // spremanje bez ključa u zahtjevu (npr. stari klijent) ne mijenja lozinku isporučenog p12
+        service(store).save(request(compose, env("tajna-1"), false, store.head()));
+        EnvFile again = ClusterState.load(remote()).env("n8n", crypto, age.identity());
+        assertEquals(p12.value(), again.entries().stream().filter(e -> e.key().equals("TLS_P12_PASSWORD"))
+                .findFirst().orElseThrow().value());
+    }
+
+    @Test
+    void pemRequestDoesNotGenerateP12Password() {
+        service(store).save(request(COMPOSE, env("tajna-1"), false, store.head()));
+        EnvFile env = ClusterState.load(remote()).env("n8n", crypto, age.identity());
+        assertTrue(env.entries().stream().noneMatch(e -> e.key().equals("TLS_P12_PASSWORD")));
+    }
+
+    @Test
     void unrelatedSaveKeepsRouteOfServiceInConversion() throws Exception {
         String convertingCompose = """
                 services:

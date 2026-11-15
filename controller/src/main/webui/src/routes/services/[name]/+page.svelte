@@ -17,6 +17,7 @@
 	import { rememberedJob, rememberJob } from '#lib/adopt.ts';
 	import BackupTab from '#lib/backup/BackupTab.svelte';
 	import AccessTab from '#lib/services/AccessTab.svelte';
+	import TlsTab from '#lib/services/TlsTab.svelte';
 	import { effectiveMode } from '#lib/backup/backup.ts';
 	import UpgradeTab from '#lib/services/UpgradeTab.svelte';
 	import ConvertWizard from '#lib/ConvertWizard.svelte';
@@ -244,6 +245,7 @@
 					{ id: 'backup', label: t('backup.kartica') },
 					{ id: 'logovi', label: t('preuzet.karticaLogovi') },
 					{ id: 'postavke', label: t('servisPostavke.kartica') },
+					{ id: 'tls', label: t('tls.kartica') },
 					{ id: 'pristup', label: t('pristup.kartica') }
 				]
 	);
@@ -511,6 +513,10 @@
 					/>
 				{/key}
 			{:else}<Deny perm="svc.logs" />{/if}
+		{:else if tab === 'tls'}
+			{#key name}
+				<TlsTab service={name} />
+			{/key}
 		{:else if tab === 'postavke'}
 			{#key name}
 				<ServiceSettings

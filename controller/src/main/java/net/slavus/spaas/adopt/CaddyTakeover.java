@@ -796,7 +796,7 @@ public class CaddyTakeover {
             var routes = net.slavus.spaas.change.ChangeChecks.renderableRoutes(st,
                     services.stream().filter(net.slavus.spaas.repo.ServiceSpec::isRouted).toList(), existing,
                     Map.of(), new java.util.HashMap<>());
-            return CaddyfileRenderer.render(st.cluster(), services, routes, st.nodes(), existing);
+            return CaddyfileRenderer.render(st.cluster(), services, routes, st.nodes(), existing, st::compose);
         }
 
         private void put(String path, byte[] content, String mode) {

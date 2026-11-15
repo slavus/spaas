@@ -18,9 +18,12 @@ minMemoryMb: 128
 notes: >-
   Sign in to https://<domain> as admin with LLDAP_LDAP_USER_PASS. The base DN is derived from the cluster's base
   domain (example.com becomes dc=example,dc=com); the admin bind DN is uid=admin,ou=people,<base DN>. LDAP (port
-  3890) is not reachable from outside: to use it from other machines (for example as spaas's own LDAP), add an L4
-  route in the service settings: port 636, TLS terminate, SNI <domain>, container lldap, port 3890. Then use
-  ldaps://<domain>:636. This publishes LDAP to the internet, where anyone can try passwords (for uid=admin too) and,
-  once bound, read the directory: use a strong admin password, let applications (spaas included) bind as a
-  dedicated user in the lldap_strict_readonly group instead of admin, and restrict port 636 in the firewall to the
-  machines that need it if you can.
+  3890) and LDAPS (port 6360) are not reachable from outside. LDAPS uses the certificate Caddy obtains for <domain>,
+  which spaas delivers to the container and renews (TLS tab of the service; the container is restarted after a
+  renewal). To use the directory from other machines (for example as spaas's own LDAP), add an L4 route in the
+  service settings, either port 636, TLS passthrough, SNI <domain>, container lldap, port 6360 (lldap does TLS end to
+  end with the delivered certificate), or port 636, TLS terminate, SNI <domain>, container lldap, port 3890 (Caddy
+  does TLS). Then use ldaps://<domain>:636. This publishes LDAP to the internet, where anyone can try passwords (for
+  uid=admin too) and, once bound, read the directory: use a strong admin password, let applications (spaas
+  included) bind as a dedicated user in the lldap_strict_readonly group instead of admin, and restrict port 636 in
+  the firewall to the machines that need it if you can.

@@ -1020,6 +1020,15 @@
 			"L4_PORT_IN_USE": "port गेटवे पर पहले से उपयोग में है।",
 			"L4_PORT_RESERVED": "port आरक्षित है।",
 			"L4_PORT_TAKEN": "L4 port पहले से किसी अन्य रूट द्वारा उपयोग में है।",
+			"TLS_DIR_INVALID": "प्रमाणपत्र निर्देशिका (spaas.tls.dir) कंटेनर में एक absolute path होनी चाहिए।",
+			"TLS_FORMAT_INVALID": "spaas.tls.format pem, combined या pkcs12 होना चाहिए।",
+			"TLS_MOUNT_MISSING": "कंटेनर को ./_data/certs/<नाम> को केवल-पढ़ने (:ro) के रूप में spaas.tls.dir पर mount करना होगा।",
+			"TLS_CERTS_EXPOSED": "spaas.tls के साथ कोई भी कंटेनर ./_data, ./_data/certs या उसके भीतर कुछ भी mount नहीं कर सकता, अपने केवल-पढ़ने वाले TLS mount को छोड़कर।",
+			"TLS_NAME_FOREIGN": "सेवा केवल अपने डोमेन, उसके सबडोमेन और अपने L4 रूट नामों के लिए प्रमाणपत्र माँग सकती है।",
+			"TLS_NAME_INVALID": "प्रमाणपत्र का नाम मान्य hostname नहीं है।",
+			"TLS_NAME_MISSING": "spaas.tls.* लेबल के लिए spaas.tls.name आवश्यक है।",
+			"TLS_RELOAD_INVALID": "spaas.tls.reload shell वर्णों के बिना शब्दों की JSON सूची होनी चाहिए।",
+			"TLS_WILDCARD_NEEDS_DNS": "Wildcard प्रमाणपत्र के लिए क्लस्टर सेटिंग्स में DNS प्रदाता (DNS-01) आवश्यक है।",
 			"L4_PROTOCOL_INVALID": "प्रोटोकॉल tcp या udp होना चाहिए।",
 			"L4_SNI_INVALID": "SNI मान्य host नाम नहीं है।",
 			"L4_SNI_NO_CERT": "Caddy के पास उस SNI के लिए प्रमाणपत्र नहीं है।",
@@ -3027,5 +3036,20 @@
 	"postInstall": {
 		"naslov": "सेवा उजागर नहीं है",
 		"ponovi": "postInstall फिर से चलाएँ"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "लोड हो रहा है…",
+		"prazno": "यह सेवा कोई प्रमाणपत्र नहीं माँगती। किसी कंटेनर में लेबल spaas.tls.name, spaas.tls.dir (और वैकल्पिक रूप से spaas.tls.format, spaas.tls.reload) जोड़ें और ./_data/certs/<नाम> को केवल-पठन माउंट करें।",
+		"imena": "नाम",
+		"kontejner": "कंटेनर",
+		"format": "फ़ॉर्मेट",
+		"izdavatelj": "जारीकर्ता",
+		"istek": "समाप्ति",
+		"node": "नोड",
+		"isporuka": "अंतिम डिलीवरी",
+		"nijeIsporuceno": "अभी डिलीवर नहीं हुआ",
+		"isporuciSada": "अभी डिलीवर करें",
+		"napomena": "Caddy प्रमाणपत्र प्राप्त और नवीनीकृत करता है; spaas उसे सेवा के नोड पर कॉपी करता है और बदलने पर कंटेनर को रीलोड या रीस्टार्ट करता है। हर 10 मिनट में जाँच।"
 	}
 }

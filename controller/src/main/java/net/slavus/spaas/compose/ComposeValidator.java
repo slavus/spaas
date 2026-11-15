@@ -95,6 +95,8 @@ public final class ComposeValidator {
         java.util.Set<String> l4Containers = new java.util.HashSet<>();
         spec.l4Entries().forEach(l -> l4Containers.add(l.container()));
         out.addAll(l4Violations(f, spec, c, node));
+        out.addAll(net.slavus.spaas.tls.TlsRequests.check(f, spec,
+                c.dnsProvider() != null && !c.dnsProvider().isBlank()));
 
         for (String name : f.containers()) {
             boolean isExposed = name.equals(exposed);

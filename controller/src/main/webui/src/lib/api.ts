@@ -1341,6 +1341,19 @@ export interface EnvEntry {
  * Redak kartice Pristup: korisnik s pristupom servisu iz bilo kojeg izvora. `source` je `local` ili `ldap` (null za
  * ime koje kontroler još ne zna), `origin` `izravno`, `LDAP <grupa>` ili `app.yml`.
  */
+/** Zahtjev za certifikat (labele `spaas.tls.*`) i stanje isporuke; nikad ključ ni sadržaj certifikata. */
+export interface TlsCert {
+	container: string;
+	names: string[];
+	format: string;
+	node: string | null;
+	issuer: string | null;
+	notAfter: string | null;
+	deliveredAt: string | null;
+	error: string | null;
+	reloadError: string | null;
+}
+
 export interface AccessRow {
 	user: string;
 	source: 'local' | 'ldap' | null;
@@ -2038,6 +2051,8 @@ export const api = {
 		request<Record<string, EnvKeyChange>>('GET', `/api/services/${enc(name)}/env-history`),
 	/** kartica Pristup: svi koji imaju pristup servisu (izravno, oznaka, LDAP grupa, app.yml) */
 	serviceAccess: (name: string) => request<AccessRow[]>('GET', `/api/services/${enc(name)}/access`),
+	serviceTls: (name: string) => request<{ certs: TlsCert[] }>('GET', `/api/services/${enc(name)}/tls`),
+	deliverTls: (name: string) => request<{ jobId: string }>('POST', `/api/services/${enc(name)}/tls/deliver`),
 	accessOptions: (name: string) => request<AccessOptions>('GET', `/api/services/${enc(name)}/access/options`),
 	/** izravna dodjela uloge na servis (commit rbac.yml) */
 	grantAccess: (name: string, user: string, role: string) =>

@@ -31,6 +31,8 @@ import net.slavus.spaas.secrets.EnvEntry;
  * {@code RepoYaml}, ugniježđeni tipovi DTO-ova) i JCA provider za Ed25519. Bez ovoga ih native image ne vidi.
  */
 @RegisterForReflection(targets = {
+    net.slavus.spaas.api.ServiceTlsResource.Cert.class,
+    net.slavus.spaas.api.ServiceTlsResource.View.class,
     ClusterConfig.class,
     ClusterConfig.TlsMode.class,
     ClusterConfig.Network.class,

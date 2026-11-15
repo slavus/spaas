@@ -82,6 +82,12 @@ controller/mvnw -f controller/pom.xml test
 npm --prefix controller/src/main/webui test
 ```
 
+## For AI agents
+
+- Using spaas: [llms.txt](https://slavus.github.io/spaas/llms.txt) lists every guide as Markdown, and
+  [llms-full.txt](https://slavus.github.io/spaas/llms-full.txt) has all guides in one file.
+- Working on this repository: [AGENTS.md](AGENTS.md) has the layout, build and test commands, and conventions.
+
 ## License
 
 [Apache-2.0](LICENSE). Made by [@slavus](https://github.com/slavus).

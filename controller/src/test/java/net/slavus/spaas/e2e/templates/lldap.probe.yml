@@ -1,6 +1,7 @@
 # CatalogTemplateE2EIT: LLDAP (sqlite). setup stvara grupu spaas_it i korisnika itldap s lozinkom (OPAQUE, pa kroz
-# lldap_set_password u kontejneru); spaas se zatim spaja na LLDAP kao vanjski LDAP (L4 636 → 3890) i prijavljuje
-# itldap prije backupa i nakon povratka. Podatak za backup je drugi korisnik (${marker}) kroz GraphQL.
+# lldap_set_password u kontejneru); spaas se zatim spaja na LLDAP kao vanjski LDAP preko LDAPS-a samog LLDAP-a
+# (L4 636 passthrough → 6360, certifikat isporučuje spaas) i prijavljuje itldap prije backupa i nakon povratka
+# (povratak ponovno isporučuje certifikat prije starta). Podatak za backup je drugi korisnik (${marker}) kroz GraphQL.
 timeoutSec: 300
 check:
   http: {path: /, status: 200, contains: 'LLDAP'}
@@ -40,7 +41,8 @@ setup:
       contains: Successfully
 ldap:
   container: lldap
-  port: 3890
+  port: 6360
+  tls: passthrough
   bindDn: uid=admin,ou=people,dc=northwind,dc=example
   bindPassword: '${credential:LLDAP_LDAP_USER_PASS}'
   userBase: ou=people,dc=northwind,dc=example

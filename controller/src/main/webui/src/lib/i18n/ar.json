@@ -1024,6 +1024,15 @@
 			"L4_PORT_IN_USE": "المنفذ مستخدم بالفعل على البوابة.",
 			"L4_PORT_RESERVED": "المنفذ محجوز.",
 			"L4_PORT_TAKEN": "منفذ L4 مستخدم بالفعل من مسار آخر.",
+			"TLS_DIR_INVALID": "يجب أن يكون دليل الشهادات (spaas.tls.dir) مسارًا مطلقًا داخل الحاوية.",
+			"TLS_FORMAT_INVALID": "يجب أن تكون قيمة spaas.tls.format إحدى: pem أو combined أو pkcs12.",
+			"TLS_MOUNT_MISSING": "يجب أن تركّب الحاوية ./_data/certs/<الاسم> للقراءة فقط (:ro) على spaas.tls.dir.",
+			"TLS_CERTS_EXPOSED": "عند استخدام spaas.tls لا يجوز لأي حاوية تركيب ./_data أو ./_data/certs أو ما تحته، إلا تركيب TLS الخاص بها للقراءة فقط.",
+			"TLS_NAME_FOREIGN": "لا يجوز للخدمة طلب شهادات إلا لنطاقها ونطاقاته الفرعية وأسماء مسارات L4 الخاصة بها.",
+			"TLS_NAME_INVALID": "اسم الشهادة ليس اسم مضيف صالحًا.",
+			"TLS_NAME_MISSING": "تتطلب تسميات spaas.tls.* وجود spaas.tls.name.",
+			"TLS_RELOAD_INVALID": "يجب أن تكون spaas.tls.reload قائمة JSON من كلمات بلا رموز shell.",
+			"TLS_WILDCARD_NEEDS_DNS": "تتطلب الشهادة الشاملة (wildcard) مزوّد DNS (DNS-01) في إعدادات العنقود.",
 			"L4_PROTOCOL_INVALID": "يجب أن يكون البروتوكول tcp أو udp.",
 			"L4_SNI_INVALID": "الـ SNI ليس اسم مضيف صالحًا.",
 			"L4_SNI_NO_CERT": "لا يملك Caddy شهادة لهذا الـ SNI.",
@@ -3043,5 +3052,20 @@
 	"postInstall": {
 		"naslov": "الخدمة غير مكشوفة",
 		"ponovi": "أعد تشغيل postInstall"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "جارٍ التحميل…",
+		"prazno": "هذه الخدمة لا تطلب شهادات. أضف إلى حاوية الوسوم spaas.tls.name وspaas.tls.dir (واختياريًا spaas.tls.format وspaas.tls.reload) مع تركيب ./_data/certs/<الاسم> للقراءة فقط.",
+		"imena": "الأسماء",
+		"kontejner": "الحاوية",
+		"format": "الصيغة",
+		"izdavatelj": "المُصدِر",
+		"istek": "تنتهي",
+		"node": "العقدة",
+		"isporuka": "آخر تسليم",
+		"nijeIsporuceno": "لم يُسلَّم بعد",
+		"isporuciSada": "سلِّم الآن",
+		"napomena": "يحصل Caddy على الشهادة ويجددها؛ ينسخها spaas إلى عقدة الخدمة ويعيد تحميل الحاوية أو تشغيلها عند تغيّرها. يتم الفحص كل 10 دقائق."
 	}
 }

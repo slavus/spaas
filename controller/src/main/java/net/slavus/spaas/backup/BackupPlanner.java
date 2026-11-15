@@ -92,7 +92,7 @@ public final class BackupPlanner {
         if (mode.equals(FULL_STOP)) {
             String data = x.svcDir + "/_data/";
             s.add(new BackupStep("presync", "Vruća predkopija cijelog _data (servis još radi)",
-                    presyncShell(Map.of(data, new Copy("", List.of())))));
+                    presyncShell(Map.of(data, new Copy("", List.of(CERTS_EXCLUDE))))));
             s.add(new BackupStep("stop", "Zaustavljanje cijelog servisa",
                     runningPrefix(x)
                             + "while IFS= read -r c; do\n"
@@ -103,7 +103,8 @@ public final class BackupPlanner {
                             + "remember_stopped\n"
                             + x.cmd + " stop"));
             s.add(new BackupStep("copy", "Hladna kopija cijelog _data (razlike od predkopije)",
-                    "if [ -d " + quote(data) + " ]; then\n  snap_rsync " + quote(data) + " ''\nfi"));
+                    "if [ -d " + quote(data) + " ]; then\n  " + snapRsync(data, new Copy("", List.of(CERTS_EXCLUDE)))
+                            + "\nfi"));
             s.add(new BackupStep("start", "Pokretanje kontejnera koji su radili", startShell(x)));
         } else {
             List<String> apps = mode.equals(APP_STOP)
@@ -527,12 +528,18 @@ public final class BackupPlanner {
      */
     record SqliteFile(String containerPath, String hostDir, String fileName, String dir, String relToDir) {}
 
-    /** Direktoriji {@code _data/<dir>} koje kontejner montira. */
+    /**
+     * Isporučeni certifikati ({@code _data/certs}, plan 12) nisu u backupu: privatni ključ ne ide u snimku, a nakon
+     * vraćanja ih spaas ponovno isporuči.
+     */
+    static final String CERTS_EXCLUDE = "/" + net.slavus.spaas.tls.TlsRequests.CERTS_DIR + "/";
+
+    /** Direktoriji {@code _data/<dir>} koje kontejner montira, bez {@code _data/certs}. */
     static List<String> dataDirs(ComposeFile compose, String k) {
         Set<String> out = new LinkedHashSet<>();
         for (String v : compose.volumes(k)) {
             Volume vol = Volume.parse(v);
-            if (vol != null) {
+            if (vol != null && !vol.dir.equals(net.slavus.spaas.tls.TlsRequests.CERTS_DIR)) {
                 out.add(vol.dir);
             }
         }
