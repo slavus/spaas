@@ -13,6 +13,8 @@ page explains which parts run where, and how a cluster grows from one server to 
 - The controller reads the repository, applies changes to the servers, serves the web GUI at
   `https://spaas.<base domain>`, runs jobs (deploys, backups, upgrades, moves) and keeps metrics and the audit log.
   Every change you make in the GUI is a commit; every commit pushed from outside is applied the same way.
+  User accounts are local accounts in the controller's database, or come from your own LDAP directory; roles and
+  assignments are in git either way (see [Users and access](users-access.md) and [LDAP](ldap.md)).
 - Workers are the other servers. They run services and nothing else that spaas needs to know about: Docker,
   WireGuard and `spaas-node`, a small compose project with the backup scheduler and the metric collector.
 
