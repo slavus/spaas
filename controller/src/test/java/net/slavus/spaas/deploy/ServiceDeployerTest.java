@@ -95,6 +95,30 @@ class ServiceDeployerTest {
         assertTrue(ex.commands().stream().noneMatch(c -> c.endsWith(" up -d --remove-orphans")));
     }
 
+    @Test
+    void failedDeployCancelsCertWait() {
+        var ex = allRunning().when(" pull", new ExecResult(1, "", "pull access denied"));
+        List<String> cancelled = new ArrayList<>();
+        ServiceDeployer.useCertGate(new ServiceDeployer.CertGate() {
+            @Override
+            public java.util.Set<String> beforeStart(net.slavus.spaas.node.NodeExecutor e, String base,
+                    ServiceSpec spec, byte[] compose, EnvFile env, StringBuilder log) {
+                return java.util.Set.of("app");
+            }
+
+            @Override
+            public void deployFailed(String service) {
+                cancelled.add(service);
+            }
+        });
+        try {
+            assertFalse(run(ex, spec("shop.example.com")).ok());
+        } finally {
+            ServiceDeployer.useCertGate(null);
+        }
+        assertEquals(List.of("shop"), cancelled);
+    }
+
     /**
      * Bind datoteka ({@code ./_data/<dir>/<datoteka>}, kako je piše uvoz i usklađivanje) već postoji na nodeu;
      * {@code mkdir -p} na njoj pada ("File exists"), pa se stvara samo njezin roditelj.

@@ -62,6 +62,8 @@ otherwise (`TLS_MOUNT_MISSING`, `TLS_CERTS_EXPOSED`).
 For `pkcs12` spaas generates `TLS_P12_PASSWORD` in the service's `.env` when the format is first requested; the
 application reads it from there (`env_file: .env`). The PKCS#12 file is built by the controller (PBES2 AES-256 with
 HMAC-SHA256: OpenSSL 1.1.1 or newer, Java 8u301 or newer); the password never appears on a command line.
+A service pushed to the repository directly (not saved through spaas) must add `TLS_P12_PASSWORD` to its
+secrets itself; without it the deploy fails at once with that hint.
 
 ## Layout on the node
 

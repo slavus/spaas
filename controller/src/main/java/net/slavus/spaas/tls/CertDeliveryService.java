@@ -76,6 +76,8 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
     static final Duration CMD_TIMEOUT = Duration.ofMinutes(2);
     /** Najdulje čitanje s edgea u kuki deploya (može biti pod RepoLockom), umjesto {@link CaddyCertSource#TIMEOUT}. */
     static final Duration HOOK_EDGE_TIMEOUT = Duration.ofSeconds(10);
+    /** {@link #HOOK_EDGE_TIMEOUT}; testovi ga skraćuju. */
+    Duration hookEdgeTimeout = HOOK_EDGE_TIMEOUT;
 
     /** Caddyjev storage na edgeu. */
     public record Edge(String node, String certificatesDir, boolean internal) {}
@@ -119,7 +121,6 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
 
     /** U aplikaciji posao (JobService) s korakom {@link #WAIT_STEP}; bez njega vlastita virtualna nit. */
     Waiter async = (service, work) -> Thread.ofVirtual().name("cert-wait").start(work::get);
-    private final Set<String> waiting = ConcurrentHashMap.newKeySet();
 
     @Inject
     public CertDeliveryService(CertDeliveryStore store, NodeExecutors executors, NodeOps nodeOps,
@@ -160,39 +161,43 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
         });
     }
 
-    /** Čekanja iz baze su nastavljena (pri startu ili prvom provjerom ako start nije uspio). */
-    private volatile boolean resumed;
+    /** Čekanje prvog certifikata: zadnji cilj (compose, lozinka p12), unija kontejnera i rok. */
+    record Pending(Target target, Set<String> containers, Instant deadline) {}
+
+    /** Čekanja koja ovaj proces vodi (posao radi); red u {@code cert_wait} je njihova trajna kopija. */
+    private final Map<String, Pending> pending = new ConcurrentHashMap<>();
 
     /**
-     * Restart kontrolera tijekom čekanja prvog certifikata: posao se nastavlja iz {@code cert_wait} s istim rokom
-     * (početak + {@link #WAIT}; istekao rok daje još jedan pokušaj pa grešku). Čekanje obrisanog ili premještenog
-     * servisa, ili servisa koji više ne traži certifikat, briše se.
+     * Čekanja iz {@code cert_wait} za koja ovaj proces nema posao (restart kontrolera, posao koji je pukao): nastavljaju
+     * se s istim rokom (početak + {@link #WAIT}; istekao rok daje još jedan pokušaj pa grešku). Čekanje obrisanog ili
+     * premještenog servisa, ili servisa koji više ne traži certifikat, briše se. Poziva se pri startu i svakom
+     * provjerom.
      */
-    public synchronized void resumePending() {
-        List<CertDeliveryStore.Wait> waits = store.waits();
-        if (!waits.isEmpty()) {
-            Snapshot s = RepoLock.run(loader::load);
-            for (CertDeliveryStore.Wait w : waits) {
-                Target t = s.targets().get(w.service());
+    public void resumePending() {
+        List<CertDeliveryStore.Wait> waits = store.waits().stream()
+                .filter(w -> !pending.containsKey(w.service())).toList();
+        if (waits.isEmpty()) return;
+        Snapshot s = RepoLock.run(loader::load);
+        for (CertDeliveryStore.Wait w : waits) {
+            Target t = s.targets().get(w.service());
+            synchronized (pending) {
+                if (pending.containsKey(w.service())) continue;
                 if (t == null || !t.node().equals(w.node()) || requests(t.compose()).isEmpty()) {
                     store.deleteWait(w.service());
                     continue;
                 }
-                Set<String> containers = new LinkedHashSet<>(w.containers());
-                Instant deadline = w.startedAt().plus(WAIT);
-                if (waiting.add(t.service())) {
-                    async.start(t.service(), () -> awaitAndStart(t, containers, deadline));
-                }
+                Pending p = new Pending(t, new LinkedHashSet<>(w.containers()), w.startedAt().plus(WAIT));
+                pending.put(t.service(), p);
+                async.start(t.service(), () -> awaitAndStart(t.service(), p));
             }
         }
-        resumed = true;
     }
 
     // ---------------------------------------------------------------- prije starta
 
     /**
      * Kuka deploya (nakon zapisa datoteka, prije {@code up}): isporučuje što Caddy već ima i vraća kontejnere koje
-     * se ne smije pokrenuti; za njih pokreće posao čekanja ({@link #awaitAndStart}).
+     * se ne smije pokrenuti; za njih pokreće (ili, dok čekanje već traje, dopunjuje) posao čekanja.
      */
     @Override
     public Set<String> beforeStart(NodeExecutor ex, String basePath, ServiceSpec spec, byte[] compose, EnvFile env,
@@ -200,67 +205,115 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
         List<TlsRequest> requests = requests(compose);
         if (requests.isEmpty()) return Set.of();
         Target t = new Target(spec.name(), spec.node(), basePath, compose, p12(env));
+        String noPassword = p12Problem(t, requests);
+        if (noPassword != null) throw new IllegalStateException(noPassword);
         Edge e = RepoLock.run(loader::edge);
         Set<String> missing;
         // Kuka radi tamo gdje deploy (ChangeService primjenjuje pod RepoLockom, kao i ostale SSH naredbe deploya).
         // Premještanje čitanja izvan brave značilo bi odgodu svakog TLS kontejnera do posla čekanja i na redeployu,
-        // pa se čitanje edgea samo ograničava na HOOK_EDGE_TIMEOUT; nedostupan ili spor edge daje odgodu (posao
-        // čekanja čita izvan RepoLocka s punim rokom).
-        try (NodeExecutor edgeEx = bounded(executors.forNode(e.node()), HOOK_EDGE_TIMEOUT)) {
+        // pa cijelo čitanje edgea (otvaranje SSH sesije, naredbe i čitanje datoteka) ima jedan rok
+        // HOOK_EDGE_TIMEOUT; nedostupan ili spor edge daje odgodu (posao čekanja čita izvan RepoLocka s punim rokom),
+        // osim kad na nodeu već leži važeći isporučeni par.
+        try (NodeExecutor edgeEx = openBounded(e.node(), hookEdgeTimeout)) {
             removeStale(ex, t, requests);
             missing = sync(ex, edgeEx, e, t, requests, false);
         } catch (RuntimeException err) {
             LOG.infof("Certifikati servisa %s nisu isporučeni prije starta: %s", t.service(), err.getMessage());
-            missing = containers(requests);
+            missing = new LinkedHashSet<>();
+            for (TlsRequest r : requests) {
+                if (!deliveredValid(ex, t, r)) missing.add(r.container());
+            }
         }
         if (!missing.isEmpty()) {
             log.append("# čekam certifikat za kontejnere ").append(String.join(", ", missing))
                     .append(" (najviše ").append(WAIT.toMinutes()).append(" min, nakon primjene)\n");
             missing = withDependents(compose, missing);
-            Set<String> deferred = new LinkedHashSet<>(missing);
-            if (waiting.add(t.service())) {
-                Instant now = clock.instant();
-                store.putWait(new CertDeliveryStore.Wait(t.service(), t.node(), List.copyOf(missing), now));
-                async.start(t.service(), () -> awaitAndStart(t, deferred, now.plus(WAIT)));
-            }
+            await(t, missing);
         }
         return missing;
     }
 
-    /**
-     * Posao „Čekam certifikat“: zauzima node (čeka da ga primjena pusti; nikad pod RepoLockom), najviše {@link #WAIT}
-     * čeka par u Caddyju, isporuči ga i pokrene {@code containers}. Nakon isteka: greška na imenu (razlog) i
-     * neuspjela primjena servisa; kontejneri ostaju zaustavljeni. Red u {@code cert_wait} briše se kad posao završi
-     * (uspjeh ili greška), a ostaje kad je prekinut gašenjem kontrolera, pa se nakon starta nastavlja.
-     */
-    String awaitAndStart(Target t, Set<String> containers, Instant deadline) {
-        waiting.add(t.service());
-        boolean finished = false;
-        try {
-            String result;
-            try {
-                nodeOps.claim(t.node(), "čekam certifikat za " + t.service(), CLAIM_WAIT);
-                try {
-                    result = nodeOps.asOwner(t.node(), () -> waitLoop(t, containers, deadline));
-                } finally {
-                    nodeOps.release(t.node());
-                }
-            } catch (NodeBusyException | IllegalStateException e) {
-                if (Thread.currentThread().isInterrupted()) throw e; // gašenje: čekanje se nastavlja nakon starta
-                result = failAll(t, requests(t.compose()), containers, "Certifikat nije isporučen: " + e.getMessage());
+    /** Novo čekanje, ili dopuna čekanja koje već traje (zadnji cilj, unija kontejnera, isti rok). */
+    private void await(Target t, Set<String> containers) {
+        synchronized (pending) {
+            Pending old = pending.get(t.service());
+            if (old != null && old.target().node().equals(t.node())) {
+                Set<String> all = new LinkedHashSet<>(old.containers());
+                all.addAll(containers);
+                pending.put(t.service(), new Pending(t, all, old.deadline()));
+                store.putWait(new CertDeliveryStore.Wait(t.service(), t.node(), List.copyOf(all),
+                        old.deadline().minus(WAIT)));
+                return;
             }
-            finished = true;
-            return result;
-        } finally {
-            waiting.remove(t.service());
-            if (finished) store.deleteWait(t.service());
+            Instant now = clock.instant();
+            Pending p = new Pending(t, new LinkedHashSet<>(containers), now.plus(WAIT));
+            pending.put(t.service(), p);
+            store.putWait(new CertDeliveryStore.Wait(t.service(), t.node(), List.copyOf(containers), now));
+            async.start(t.service(), () -> awaitAndStart(t.service(), p));
         }
     }
 
-    private String waitLoop(Target t, Set<String> containers, Instant deadline) {
-        List<TlsRequest> requests = requests(t.compose());
-        try (NodeExecutor n = executors.forNode(t.node())) {
+    /** Deploy nakon kuke nije uspio: čekanje se otkazuje (posao ne pokreće kontejnere neuspjele primjene). */
+    @Override
+    public void deployFailed(String service) {
+        synchronized (pending) {
+            if (pending.remove(service) != null) store.deleteWait(service);
+        }
+    }
+
+    /**
+     * Posao „Čekam certifikat“: zauzima node (čeka da ga primjena pusti; nikad pod RepoLockom), do roka čeka par u
+     * Caddyju, isporuči ga i pokrene kontejnere. Svaki krug čita zadnje stanje čekanja (redeploy ga dopunjuje). Nakon
+     * isteka ili bilo koje greške: greška na imenu (razlog) i neuspjela primjena servisa; kontejneri ostaju
+     * zaustavljeni. Red u {@code cert_wait} briše se kad posao završi, a ostaje kad je prekinut gašenjem kontrolera
+     * (nastavlja ga start ili provjera).
+     */
+    String awaitAndStart(String service, Pending start) {
+        String node = start.target().node();
+        try {
+            nodeOps.claim(node, "čekam certifikat za " + service, CLAIM_WAIT);
+            try {
+                return nodeOps.asOwner(node, () -> waitLoop(service, node));
+            } finally {
+                nodeOps.release(node);
+            }
+        } catch (RuntimeException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                synchronized (pending) {
+                    Pending cur = pending.get(service);
+                    if (cur != null && cur.target().node().equals(node)) pending.remove(service);
+                }
+                throw e; // gašenje: red ostaje, čekanje se nastavlja
+            }
+            Pending cur = pending.get(service);
+            Pending p = cur != null && cur.target().node().equals(node) ? cur : start;
+            String reason = failAll(p.target(), requests(p.target().compose()), p.containers(),
+                    "Certifikat nije isporučen: " + e.getMessage());
+            finish(service, node);
+            return reason;
+        }
+    }
+
+    /** Kraj čekanja na {@code node} (ne dira novije čekanje istog servisa na drugom nodeu). */
+    private void finish(String service, String node) {
+        synchronized (pending) {
+            Pending cur = pending.get(service);
+            if (cur != null && cur.target().node().equals(node)) {
+                pending.remove(service);
+                store.deleteWait(service);
+            }
+        }
+    }
+
+    private String waitLoop(String service, String node) {
+        try (NodeExecutor n = executors.forNode(node)) {
             while (true) {
+                Pending p = pending.get(service);
+                if (p == null) return "Čekanje certifikata otkazano: primjena servisa nije uspjela";
+                if (!p.target().node().equals(node)) return null; // novo čekanje na drugom nodeu
+                Target t = p.target();
+                List<TlsRequest> requests = requests(t.compose());
+                Set<String> containers = p.containers();
                 Set<String> missing;
                 try {
                     Edge e = RepoLock.run(loader::edge);
@@ -268,8 +321,9 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
                         missing = sync(n, edgeEx, e, t, requests, false);
                     }
                 } catch (RuntimeException err) {
+                    if (Thread.currentThread().isInterrupted()) throw err;
                     LOG.infof("Čekanje certifikata za %s: %s", t.service(), err.getMessage());
-                    missing = containers;
+                    missing = new LinkedHashSet<>(containers);
                 }
                 missing.retainAll(containers);
                 if (missing.isEmpty()) {
@@ -277,15 +331,27 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
                             + String.join(" ", containers.stream().map(ComposeCmd::quote).toList());
                     ExecResult r = n.exec(cmd, CMD_TIMEOUT);
                     if (!r.ok()) {
-                        return failAll(t, requests, containers, "Certifikat je isporučen, ali pokretanje nije"
-                                + " uspjelo: " + tail(r));
+                        String reason = failAll(t, requests, containers, "Certifikat je isporučen, ali pokretanje"
+                                + " nije uspjelo: " + tail(r));
+                        finish(service, node);
+                        return reason;
                     }
-                    return null;
+                    synchronized (pending) {
+                        Pending cur = pending.get(service);
+                        // redeploy je u međuvremenu dodao kontejnere: još jedan krug
+                        if (cur == null || !cur.target().node().equals(node) || containers.containsAll(cur.containers())) {
+                            finish(service, node);
+                            return null;
+                        }
+                    }
+                    continue;
                 }
-                if (!clock.instant().isBefore(deadline)) {
-                    return failAll(t, requests, missing, "Certifikat nije stigao u " + WAIT.toMinutes() + " min; servis nije"
-                            + " pokrenut. Provjeri da DNS imena pokazuje na edge (HTTP-01), postavke DNS providera i"
-                            + " ACME ograničenja (rate limit)");
+                if (!clock.instant().isBefore(p.deadline())) {
+                    String reason = failAll(t, requests, missing, "Certifikat nije stigao u " + WAIT.toMinutes()
+                            + " min; servis nije pokrenut. Provjeri da DNS imena pokazuje na edge (HTTP-01), postavke"
+                            + " DNS providera i ACME ograničenja (rate limit)");
+                    finish(service, node);
+                    return reason;
                 }
                 sleeper.sleep(POLL);
             }
@@ -351,12 +417,10 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
     /** Provjera obnove, drifta i nestalih labela; node zauzet drugom operacijom preskače se do sljedeće provjere. */
     @Scheduled(every = "10m", delayed = "2m", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     public void check() {
-        if (!resumed) {
-            try {
-                resumePending();
-            } catch (RuntimeException e) {
-                LOG.infof("Nastavak čekanja certifikata nije uspio: %s", e.getMessage());
-            }
+        try {
+            resumePending();
+        } catch (RuntimeException e) {
+            LOG.infof("Nastavak čekanja certifikata nije uspio: %s", e.getMessage());
         }
         Snapshot s = RepoLock.run(loader::load);
         for (CertDeliveryStore.Row r : store.all()) {
@@ -367,7 +431,7 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
             for (Target t : s.targets().values()) {
                 List<TlsRequest> requests = requests(t.compose());
                 if (requests.isEmpty() && store.forService(t.service()).isEmpty()) continue;
-                if (waiting.contains(t.service())) continue;
+                if (pending.containsKey(t.service())) continue;
                 if (!nodeOps.tryClaim(t.node(), "provjera certifikata " + t.service())) continue;
                 try {
                     if (edgeEx == null && !requests.isEmpty()) edgeEx = executors.forNode(s.edge().node());
@@ -405,7 +469,13 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
             try {
                 pair = source.read(edge, e, name);
             } catch (RuntimeException err) {
+                if (!mayReload && deliveredValid(node, t, r)) continue; // važeći par već na nodeu: bez odgode
                 error(t, name, row, "Čitanje certifikata s edgea nije uspjelo: " + err.getMessage());
+                missing.add(r.container());
+                continue;
+            }
+            if (r.format() == TlsRequest.Format.PKCS12 && t.p12Password() == null) {
+                error(t, name, row, P12_HINT);
                 missing.add(r.container());
                 continue;
             }
@@ -567,27 +637,90 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
         return out;
     }
 
-    /** Izvršitelj čije naredbe traju najviše {@code max} (ostalo prosljeđuje). */
-    static NodeExecutor bounded(NodeExecutor ex, Duration max) {
+    static final String P12_HINT = "spaas.tls.format pkcs12 traži tajnu " + P12_PASSWORD + " u .env servisa: dodaj"
+            + " je (Tajne servisa) ili spremi servis kroz spaas, koji je generira";
+
+    /** Servis traži pkcs12, a lozinke nema: poruka s uputom (deploy pada odmah, ne nakon 10 min čekanja). */
+    static String p12Problem(Target t, List<TlsRequest> requests) {
+        boolean p12 = requests.stream().anyMatch(r -> r.format() == TlsRequest.Format.PKCS12);
+        return p12 && t.p12Password() == null ? "Servis " + t.service() + ": " + P12_HINT : null;
+    }
+
+    /** Na nodeu već leži isporučeni par koji nije istekao (zapis u bazi za taj node i datoteke na nodeu). */
+    private boolean deliveredValid(NodeExecutor node, Target t, TlsRequest r) {
+        try {
+            Optional<CertDeliveryStore.Row> row = store.get(t.service(), r.names().get(0));
+            return row.isPresent() && t.node().equals(row.get().node()) && row.get().hash() != null
+                    && row.get().notAfter() != null && row.get().notAfter().isAfter(clock.instant())
+                    && delivery.deliveredHash(node, Path.of(t.basePath(), t.service()), r).isPresent();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Izvršitelj edgea s jednim rokom {@code max} za sve: otvaranje SSH sesije (u zasebnoj niti), naredbe i čitanje
+     * datoteka ({@code cat} kroz {@code exec} s preostalim vremenom).
+     */
+    NodeExecutor openBounded(String node, Duration max) {
+        long deadline = System.nanoTime() + max.toNanos();
+        java.util.concurrent.CompletableFuture<NodeExecutor> f = new java.util.concurrent.CompletableFuture<>();
+        Thread.ofVirtual().name("cert-edge-open").start(() -> {
+            try {
+                f.complete(executors.forNode(node));
+            } catch (Throwable e) {
+                f.completeExceptionally(e);
+            }
+        });
+        try {
+            return bounded(f.get(max.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS), deadline);
+        } catch (java.util.concurrent.TimeoutException e) {
+            f.thenAccept(NodeExecutor::close);
+            throw new IllegalStateException("Edge " + node + " nije odgovorio u " + max.toSeconds() + " s");
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw e.getCause() instanceof RuntimeException re ? re
+                    : new IllegalStateException("Spajanje na edge " + node + " nije uspjelo", e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            f.thenAccept(NodeExecutor::close);
+            throw new IllegalStateException("Spajanje na edge prekinuto", e);
+        }
+    }
+
+    /**
+     * Izvršitelj s rokom {@code deadline} ({@link System#nanoTime()}): svaka naredba dobiva pola preostalog vremena
+     * (SSH čeka otvaranje kanala i izlaz zasebno), {@code read} ide kroz {@code cat}; nakon roka baca.
+     */
+    static NodeExecutor bounded(NodeExecutor ex, long deadline) {
         return new NodeExecutor() {
+            private Duration left(Duration timeout) {
+                long rest = deadline - System.nanoTime();
+                if (rest <= 0) throw new IllegalStateException("Rok za čitanje s edgea je istekao");
+                return min(timeout, Duration.ofNanos(Math.max(1, rest / 2)));
+            }
+
             @Override
             public ExecResult exec(String command, Duration timeout) {
-                return ex.exec(command, min(timeout, max));
+                return ex.exec(command, left(timeout));
             }
 
             @Override
             public ExecResult exec(String command, byte[] stdin, Duration timeout) {
-                return ex.exec(command, stdin, min(timeout, max));
+                return ex.exec(command, stdin, left(timeout));
             }
 
             @Override
             public void write(String path, byte[] content, String mode) {
-                ex.write(path, content, mode);
+                throw new UnsupportedOperationException("edge se u kuki samo čita");
             }
 
             @Override
             public Optional<byte[]> read(String path) {
-                return ex.read(path);
+                String q = quote(path);
+                ExecResult r = ex.exec("[ -e " + q + " ] || exit 3; cat -- " + q, left(Duration.ofSeconds(60)));
+                if (r.exitCode() == 3) return Optional.empty();
+                if (!r.ok()) throw new IllegalStateException("Čitanje " + path + " nije uspjelo: " + r.stderr().strip());
+                return Optional.of(r.stdout().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
 
             @Override

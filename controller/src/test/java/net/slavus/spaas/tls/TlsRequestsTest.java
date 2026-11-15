@@ -67,6 +67,13 @@ class TlsRequestsTest {
     }
 
     @Test
+    void namesAreLowercased() {
+        String yaml = withNames("LDAP.Example.com");
+        assertEquals(List.of("ldap.example.com"), TlsRequests.parse(compose(yaml)).getFirst().names());
+        assertEquals(List.of(), codes(yaml, spec("ldap.example.com", null), false));
+    }
+
+    @Test
     void defaultFormatPem() {
         String yaml = COMPOSE.replace("      spaas.tls.format: combined\n", "")
                 .replace("      spaas.tls.reload: '[\"kill\", \"-HUP\", \"1\"]'\n", "");
