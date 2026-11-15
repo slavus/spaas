@@ -12,7 +12,8 @@ import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
 
-/** Tablica {@code cert_delivery} (V36): stanje isporuke po (servis, prvo ime zahtjeva). Bez ključeva i sadržaja. */
+/** Tablica {@code cert_delivery} (V36): stanje isporuke po (servis, prvo ime zahtjeva), i
+ * {@code cert_wait} (V37): čekanja prvog certifikata. Bez ključeva i sadržaja. */
 @ApplicationScoped
 public class CertDeliveryStore {
 
@@ -58,6 +59,34 @@ public class CertDeliveryStore {
 
     public void deleteService(String service) {
         update("DELETE FROM cert_delivery WHERE service = ?", service);
+    }
+
+    /** Čekanje prvog certifikata (V37 {@code cert_wait}): kontejneri koji se pokreću kad certifikat stigne. */
+    public record Wait(String service, String node, List<String> containers, Instant startedAt) {}
+
+    public void putWait(Wait w) {
+        update("INSERT OR REPLACE INTO cert_wait (service, node, containers, started_at) VALUES (?, ?, ?, ?)",
+                w.service(), w.node(), String.join(",", w.containers()), str(w.startedAt()));
+    }
+
+    public void deleteWait(String service) {
+        update("DELETE FROM cert_wait WHERE service = ?", service);
+    }
+
+    public List<Wait> waits() {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT service, node, containers, started_at FROM cert_wait ORDER BY service");
+                ResultSet rs = ps.executeQuery()) {
+            List<Wait> out = new ArrayList<>();
+            while (rs.next()) {
+                out.add(new Wait(rs.getString(1), rs.getString(2), List.of(rs.getString(3).split(",")),
+                        instant(rs.getString(4))));
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Čitanje cert_wait nije uspjelo", e);
+        }
     }
 
     private static String str(Instant i) {
