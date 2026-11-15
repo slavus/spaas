@@ -3052,5 +3052,20 @@
 	"postInstall": {
 		"naslov": "الخدمة غير مكشوفة",
 		"ponovi": "أعد تشغيل postInstall"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "جارٍ التحميل…",
+		"prazno": "هذه الخدمة لا تطلب شهادات. أضف إلى حاوية الوسوم spaas.tls.name وspaas.tls.dir (واختياريًا spaas.tls.format وspaas.tls.reload) مع تركيب ./_data/certs/<الاسم> للقراءة فقط.",
+		"imena": "الأسماء",
+		"kontejner": "الحاوية",
+		"format": "الصيغة",
+		"izdavatelj": "المُصدِر",
+		"istek": "تنتهي",
+		"node": "العقدة",
+		"isporuka": "آخر تسليم",
+		"nijeIsporuceno": "لم يُسلَّم بعد",
+		"isporuciSada": "سلِّم الآن",
+		"napomena": "يحصل Caddy على الشهادة ويجددها؛ ينسخها spaas إلى عقدة الخدمة ويعيد تحميل الحاوية أو تشغيلها عند تغيّرها. يتم الفحص كل 10 دقائق."
 	}
 }

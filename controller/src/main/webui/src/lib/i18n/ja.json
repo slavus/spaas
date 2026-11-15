@@ -3032,5 +3032,20 @@
 	"postInstall": {
 		"naslov": "サービスは公開されていません",
 		"ponovi": "postInstall を再実行"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "読み込み中…",
+		"prazno": "このサービスは証明書を要求していません。コンテナーにラベル spaas.tls.name、spaas.tls.dir（必要に応じて spaas.tls.format、spaas.tls.reload）を追加し、./_data/certs/<名前> を読み取り専用でマウントしてください。",
+		"imena": "名前",
+		"kontejner": "コンテナー",
+		"format": "形式",
+		"izdavatelj": "発行者",
+		"istek": "有効期限",
+		"node": "ノード",
+		"isporuka": "最終配布",
+		"nijeIsporuceno": "未配布",
+		"isporuciSada": "今すぐ配布",
+		"napomena": "Caddy が証明書を取得・更新し、spaas がサービスのノードへコピーして、変更時にコンテナーをリロードまたは再起動します。10 分ごとに確認します。"
 	}
 }

@@ -3040,5 +3040,20 @@
 	"postInstall": {
 		"naslov": "O serviço não está exposto",
 		"ponovi": "Executar postInstall novamente"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "A carregar…",
+		"prazno": "Este serviço não pede certificados. Adicione a um contentor as etiquetas spaas.tls.name, spaas.tls.dir (e opcionalmente spaas.tls.format, spaas.tls.reload) com uma montagem só de leitura de ./_data/certs/<nome>.",
+		"imena": "Nomes",
+		"kontejner": "Contentor",
+		"format": "Formato",
+		"izdavatelj": "Emissor",
+		"istek": "Expira",
+		"node": "Nó",
+		"isporuka": "Última entrega",
+		"nijeIsporuceno": "ainda não entregue",
+		"isporuciSada": "Entregar agora",
+		"napomena": "O Caddy obtém e renova o certificado; o spaas copia-o para o nó do serviço e recarrega ou reinicia o contentor quando muda. Verificado a cada 10 minutos."
 	}
 }

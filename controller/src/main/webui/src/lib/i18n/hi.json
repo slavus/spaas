@@ -3036,5 +3036,20 @@
 	"postInstall": {
 		"naslov": "सेवा उजागर नहीं है",
 		"ponovi": "postInstall फिर से चलाएँ"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "लोड हो रहा है…",
+		"prazno": "यह सेवा कोई प्रमाणपत्र नहीं माँगती। किसी कंटेनर में लेबल spaas.tls.name, spaas.tls.dir (और वैकल्पिक रूप से spaas.tls.format, spaas.tls.reload) जोड़ें और ./_data/certs/<नाम> को केवल-पठन माउंट करें।",
+		"imena": "नाम",
+		"kontejner": "कंटेनर",
+		"format": "फ़ॉर्मेट",
+		"izdavatelj": "जारीकर्ता",
+		"istek": "समाप्ति",
+		"node": "नोड",
+		"isporuka": "अंतिम डिलीवरी",
+		"nijeIsporuceno": "अभी डिलीवर नहीं हुआ",
+		"isporuciSada": "अभी डिलीवर करें",
+		"napomena": "Caddy प्रमाणपत्र प्राप्त और नवीनीकृत करता है; spaas उसे सेवा के नोड पर कॉपी करता है और बदलने पर कंटेनर को रीलोड या रीस्टार्ट करता है। हर 10 मिनट में जाँच।"
 	}
 }
