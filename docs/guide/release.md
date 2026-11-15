@@ -6,7 +6,7 @@
 |---|---|---|
 | `ghcr.io/slavus/spaas-controller` | release version (`0.9.0`), `latest` | Controller (native image), with `deploy/` inside for install and self-upgrade |
 | `ghcr.io/slavus/spaas-node` | `SpaasImages.NODE_TAG` (`0.6.0`) | Backup scheduler, restic, metrics collector, self-upgrade helper |
-| `ghcr.io/slavus/spaas-caddy` | `SpaasImages.CADDY_TAG` (`0.6.0`) | Caddy with DNS plugins (Hetzner, Cloudflare, Route 53) and the L4 module |
+| `ghcr.io/slavus/spaas-caddy` | `SpaasImages.CADDY_TAG` (`0.6.1`) | Caddy with DNS plugins (Hetzner, Cloudflare, Route 53) and the L4 module |
 
 All are built for amd64 and arm64. The registry prefix is `spaas.images.prefix` (environment `SPAAS_IMAGES_PREFIX` in
 `/apps/spaas/.env`; default `ghcr.io/slavus`), so a fork or a mirror can use its own registry.
