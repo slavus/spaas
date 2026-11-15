@@ -3,11 +3,21 @@ services:
     image: lldap/lldap:v0.6.3
     env_file: .env
     restart: unless-stopped
-    volumes: ["./_data/data:/data"]
+    # LDAPS (6360) with the certificate Caddy obtains for the service domain, delivered by spaas (spaas.tls.*);
+    # lldap reads it only at start, so spaas restarts the container after a renewal
+    environment:
+      LLDAP_LDAPS_OPTIONS__ENABLED: "true"
+      LLDAP_LDAPS_OPTIONS__PORT: "6360"
+      LLDAP_LDAPS_OPTIONS__CERT_FILE: /certs/fullchain.pem
+      LLDAP_LDAPS_OPTIONS__KEY_FILE: /certs/privkey.pem
+    volumes: ["./_data/data:/data", "./_data/certs/${domain}:/certs:ro"]
     networks: [internal, edge]
     labels:
       spaas.backup: sqlite
       spaas.backup.sqlite: /data/users.db
+      spaas.owner: "1000:1000"
+      spaas.tls.name: ${domain}
+      spaas.tls.dir: /certs
     deploy:
       resources:
         limits: {cpus: "0.5", memory: 256M}
