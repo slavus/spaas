@@ -83,9 +83,15 @@ public final class ComposeSecrets {
         return v.strip();
     }
 
+    private static final Pattern FILE_PATH = Pattern.compile("/[A-Za-z0-9._/-]+");
+
     private static boolean isLiteralSecret(String key, String value) {
         if (key == null || value == null || !EnvFile.isSecretKey(key)) return false;
         String literal = REFERENCE.matcher(value).replaceAll("").replace("$$", "$").strip();
+        // *_FILE s apsolutnom putanjom je putanja datoteke (npr. ključ koji isporučuje spaas.tls), ne tajna
+        if (key.toUpperCase(java.util.Locale.ROOT).endsWith("_FILE") && FILE_PATH.matcher(literal).matches()) {
+            return false;
+        }
         return literal.length() >= MIN_LENGTH;
     }
 }
