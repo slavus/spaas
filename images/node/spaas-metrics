@@ -1,47 +1,48 @@
 #!/usr/bin/env bash
-# spaas-metrics: kolektor metrika na nodeu (kontejner spaas-metrics iz imagea spaas/node, deploy/node/compose.yml).
+# spaas-metrics: metric collector on the node (container spaas-metrics from the spaas/node image, deploy/node/compose.yml).
 #
-#   spaas-metrics run             svakih SPAAS_METRICS_INTERVAL s (zadano 15, najmanje 5; poravnato na višekratnik
-#                                 intervala po satu, bez klizanja) jedan uzorak u <dir>/<ts>.smp
-#   spaas-metrics once            jedan uzorak (uz du) pa izlaz (provjera i testovi)
-#   spaas-metrics read <after>    briše potvrđene uzorke (ts <= after), ispisuje "spaas-metrics 1 <preostalo>" i
-#                                 jedan redak base64(gzip(najviše 40 uzoraka s ts > after, uzlazno)); kontroler ga
-#                                 zove kao `docker exec spaas-metrics spaas-metrics read <after>`
-#   spaas-metrics events          (agent način) prosljeđuje docker events kontejnera (start, die, oom,
-#                                 health_status) na edge, skupljene po 1 s, dok docker events radi
-#   spaas-metrics health          healthcheck: zadnji krug nije stariji od tri intervala (+60 s)
-#   spaas-metrics caddy-agg [hosts]   stdin: Caddy /metrics; stdout: zbrojevi _count po (host, code) i _bucket po
-#                                 (host, le) uz caddy_reverse_proxy_upstreams_healthy, sortirano (LC_ALL=C)
-#   spaas-metrics caddy-hosts <conf>   domene i wildcardi stranica iz conf/ Caddyja (Caddyfile i uvezene datoteke)
+#   spaas-metrics run             every SPAAS_METRICS_INTERVAL s (default 15, at least 5; aligned to a multiple of the
+#                                 interval within the hour, without drift) one sample in <dir>/<ts>.smp
+#   spaas-metrics once            one sample (with du), then exit (checks and tests)
+#   spaas-metrics read <after>    deletes acknowledged samples (ts <= after), prints "spaas-metrics 1 <remaining>" and
+#                                 one line base64(gzip(at most 40 samples with ts > after, ascending)); the controller
+#                                 calls it as `docker exec spaas-metrics spaas-metrics read <after>`
+#   spaas-metrics events          (agent mode) forwards docker events of containers (start, die, oom,
+#                                 health_status) to the gateway, batched per 1 s, while docker events runs
+#   spaas-metrics health          healthcheck: the last round is not older than three intervals (+60 s)
+#   spaas-metrics caddy-agg [hosts]   stdin: Caddy /metrics; stdout: sums of _count per (host, code) and _bucket per
+#                                 (host, le) with caddy_reverse_proxy_upstreams_healthy, sorted (LC_ALL=C)
+#   spaas-metrics caddy-hosts <conf>   domains and wildcards of the sites in Caddy's conf/ (Caddyfile and imported files)
 #
-# Format uzorka čita net.slavus.spaas.metrics.SampleParser u kontroleru. Sekcija čija naredba ne uspije izostaje, a
-# umjesto nje ide "@err <sekcija> <poruka>" (najviše 200 znakova; za caddy samo izlazni kod ili stalan opis, jer
-# greška compose datoteke može citirati redak iz .env).
+# The sample format is read by net.slavus.spaas.metrics.SampleParser in the controller. A section whose command fails
+# is left out and replaced by "@err <section> <message>" (at most 200 characters; for caddy only the exit code or a
+# fixed description, because a compose file error can quote a line from .env).
 #
-# Skripta samo čita: ne pokreće, ne zaustavlja i ne mijenja nijedan kontejner, ne sluša na mreži i piše samo u svoj
-# direktorij uzoraka. Caddy admin API (localhost:2019) čita se iznutra, s docker compose exec u kontejner caddy na
-# edgeu, i to samo kad compose datoteka pokreće image spaas/caddy (Caddy koji spaas još nije preuzeo se ne dira);
-# port se nikad ne objavljuje.
+# The script only reads: it does not start, stop or change any container, does not listen on the network and writes
+# only to its own sample directory. The Caddy admin API (localhost:2019) is read from inside, with docker compose exec
+# into the caddy container on the gateway, and only when the compose file runs the spaas/caddy image (a Caddy that
+# spaas has not adopted yet is left alone); the port is never published.
 #
-# Domene: Caddy uz per_host bilježi svaki Host zaglavlja, pa se domene koje nisu stranice iz conf/ edgea (točno ime
-# ili wildcard *.x za točno jednu oznaku, kao Caddy) zbrajaju pod _other, a više od 2000 domena u jednom zbroju daje
-# @err caddy (uzorak bez prometa). Poplava Host zaglavlja ipak povećava sam /metrics Caddyja; kad ga wget i awk ne
-# stignu obraditi u 10 s, uzorak ima @err caddy (trajni @err caddy je za pažnju u kontroleru).
+# Domains: with per_host Caddy records every Host header, so domains that are not sites from the gateway's conf/
+# (exact name or wildcard *.x for exactly one label, as in Caddy) are summed under _other, and more than 2000 domains
+# in one sum give @err caddy (a sample without traffic). A flood of Host headers still grows Caddy's own /metrics;
+# when wget and awk cannot process it within 10 s, the sample has @err caddy (a persistent @err caddy needs attention
+# in the controller).
 #
-# Agent način (plan 9): uz SPAAS_AGENT_URL (http://<wg IP edgea>:7080), SPAAS_NODE i ključ noda u
-# SPAAS_AGENT_KEY_FILE (zadano /etc/spaas/agent/key, 0600, mount :ro) svaki novi uzorak odmah ide kao
-# base64(gzip(uzorak)) (kao izlaz read; busybox wget --post-file nije siguran za binarno tijelo) na
-# POST <url>/agent/v1/samples i briše se tek nakon 2xx (inače ostaje za SSH čitanje kontrolera), a `run` u pozadini
-# prosljeđuje docker events na POST <url>/agent/v1/events. Zahtjev nosi X-Spaas-Node, X-Spaas-Timestamp (sat noda) i
-# X-Spaas-Signature: v1=<hex HMAC-SHA256(ključ, ts + "." + tijelo)>, kao agent.AgentAuth u kontroleru. HMAC se računa
-# ugrađenim printf-om (ipad/opad) i sha256sum-om sa stdina, pa ključ nikad nije u argumentima procesa (/proc/<pid>/
-# cmdline vide svi korisnici hosta). Paket događaja počinje retkom {"batch":"<oznaka>"}, pa dva jednaka paketa u
-# istoj sekundi nisu ponavljanje. Skripta i dalje ne sluša na mreži; šalje samo na adresu iz SPAAS_AGENT_URL (IPv4 i
-# port).
+# Agent mode (plan 9): with SPAAS_AGENT_URL (http://<gateway wg IP>:7080), SPAAS_NODE and the node key in
+# SPAAS_AGENT_KEY_FILE (default /etc/spaas/agent/key, 0600, mounted :ro) every new sample is sent at once as
+# base64(gzip(sample)) (like the read output; busybox wget --post-file is not safe for a binary body) to
+# POST <url>/agent/v1/samples and deleted only after a 2xx (otherwise it stays for the controller's SSH read), and
+# `run` forwards docker events in the background to POST <url>/agent/v1/events. A request carries X-Spaas-Node,
+# X-Spaas-Timestamp (the node's clock) and X-Spaas-Signature: v1=<hex HMAC-SHA256(key, ts + "." + body)>, like
+# agent.AgentAuth in the controller. The HMAC is computed with the builtin printf (ipad/opad) and sha256sum from
+# stdin, so the key is never in process arguments (/proc/<pid>/cmdline is visible to every user on the host). An
+# event batch starts with the line {"batch":"<tag>"}, so two equal batches in the same second are not a replay. The
+# script still does not listen on the network; it sends only to the address in SPAAS_AGENT_URL (IPv4 and port).
 #
-# Zadržavanje na nodeu: uzorci stariji od 6 h, oni više od 5 min u budućnosti (sat vraćen unatrag) i najstariji iznad
-# 64 MB ukupno se brišu u svakom krugu, pa direktorij nikad ne raste preko toga (zadnji uzorak + 64 MB) ni kad
-# kontroler dulje ne čita.
+# Retention on the node: samples older than 6 h, those more than 5 min in the future (clock set back) and the oldest
+# above 64 MB in total are deleted in every round, so the directory never grows beyond that (last sample + 64 MB),
+# even when the controller does not read for a long time.
 set -uo pipefail
 export LC_ALL=C
 
@@ -55,25 +56,25 @@ CMD_TIMEOUT=10
 KEEP_SECONDS=21600
 MAX_BYTES=$((64 * 1024 * 1024))
 READ_MAX=40
-# Najviše domena u jednom Caddy zbroju (kao CaddyCounters.MAX_HOSTS); više znači uzorak bez prometa (@err caddy).
+# At most this many domains in one Caddy sum (like CaddyCounters.MAX_HOSTS); more gives a sample without traffic (@err caddy).
 MAX_HOSTS=2000
-# Uzorak s ts više od 5 min u budućnosti (sat vraćen unatrag) se briše.
+# A sample with ts more than 5 min in the future (clock set back) is deleted.
 FUTURE_SECONDS=300
-# Agent način: adresa slušatelja na edgeu, ime noda i ključ (vidi zaglavlje).
+# Agent mode: address of the listener on the gateway, node name and key (see the header).
 AGENT_URL="${SPAAS_AGENT_URL:-}"
 NODE_NAME="${SPAAS_NODE:-}"
 KEY_FILE="${SPAAS_AGENT_KEY_FILE:-/etc/spaas/agent/key}"
-# Najviše događaja u jednom slanju (~300 B po događaju, kontroler prima do 256 KiB).
+# At most this many events per send (~300 B per event, the controller accepts up to 256 KiB).
 EVENT_BATCH_MAX=500
-# Samo kontejneri i samo promjene stanja koje kontroler prati (agent.AgentEvents).
+# Containers only, and only the state changes the controller tracks (agent.AgentEvents).
 EVENT_FILTERS=(--filter type=container --filter event=start --filter event=die --filter event=oom
   --filter event=health_status)
-# Polja događaja koja kontroler čita; ostale oznake kontejnera ne napuštaju node.
+# Event fields the controller reads; other container labels never leave the node.
 EVENT_JQ='{time, Action, Actor: {ID: .Actor.ID, Attributes: {name: .Actor.Attributes.name,
   "com.docker.compose.project": .Actor.Attributes["com.docker.compose.project"],
   "com.docker.compose.service": .Actor.Attributes["com.docker.compose.service"]}}}'
 
-num() { # num <vrijednost> <zadano> <najmanje>
+num() { # num <value> <default> <minimum>
   local v="$1"
   [[ "$v" =~ ^[0-9]{1,6}$ ]] || v="$2"
   (( 10#$v < $3 )) && v="$3"
@@ -100,8 +101,8 @@ BEGIN {
 	host = tolower(substr($0, RSTART + 7, RLENGTH - 8))
 	sub(/:[0-9]+$/, "", host)
 	if (host != "_other" && !(host in known)) {
-		# wildcard stranica (*.example.com) pokriva točno jednu oznaku, kao u Caddyju; sve njene poddomene su jedna
-		# serija pod ključem wildcarda (inače nasumične poddomene pune granicu domena)
+		# a wildcard site (*.example.com) covers exactly one label, as in Caddy; all its subdomains are one
+		# series under the wildcard's key (otherwise random subdomains fill the domain limit)
 		w = host
 		if (sub(/^[^.]+\./, "*.", w) == 1 && (w in known)) host = w
 		else host = "_other"
@@ -141,7 +142,7 @@ function emit(d) {
 	n = split(line, a, /[ ,]+/)
 	for (i = 1; i <= n; i++) emit(a[i])
 }
-# host matcheri (servisi i rute u wildcard bloku: @web host web.example.com): točne domene, svaka svoja serija
+# host matchers (services and routes in a wildcard block: @web host web.example.com): exact domains, one series each
 /^[[:space:]]*@[^[:space:]]+[[:space:]]+host[[:space:]]/ {
 	for (i = 3; i <= NF; i++) emit($i)
 	next
@@ -152,26 +153,26 @@ function emit(d) {
 AWK
 )"
 
-# Svaka naredba koja dira sustav: najniži prioritet i rok.
+# Every command that touches the system: lowest priority and a time limit.
 q() { nice -n 19 timeout "$CMD_TIMEOUT" "$@"; }
 
 caddy_agg() { awk -v hosts="${1:-}" -v maxh="$MAX_HOSTS" "$CADDY_AWK" | sort; }
 
-# Domene i wildcardi iz conf/ Caddyja: Caddyfile i uvezene datoteke (bez kandidata *.new). Isto pravilo kao
-# net.slavus.spaas.metrics.ConfiguredHosts u kontroleru.
+# Domains and wildcards from Caddy's conf/: the Caddyfile and imported files (without *.new candidates). Same rule as
+# net.slavus.spaas.metrics.ConfiguredHosts in the controller.
 caddy_hosts() {
   find "$1" -maxdepth 4 -type f ! -name '*.new' -print0 | xargs -0 -r awk "$HOSTS_AWK" | sort -u
 }
 
-# Compose datoteka je spaas Caddy (image spaas/caddy ili registry ime spaas-caddy, isti uzorak kao
-# CaddyApplier.SPAAS_IMAGE); u tuđi Caddy se nikad ne ulazi.
+# The compose file is the spaas Caddy (image spaas/caddy or registry name spaas-caddy, same pattern as
+# CaddyApplier.SPAAS_IMAGE); a Caddy that is not ours is never entered.
 spaas_caddy() {
   grep -Eq "^[[:space:]]*image:[[:space:]]*[\"']?([^[:space:]\"'#]*/)?spaas[/-]caddy([:@][^[:space:]\"'#]*)?[\"']?[[:space:]]*(#.*)?$" "$1"
 }
 
 valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; }
 
-err_text() { # err_text <sekcija> <izlaz>
+err_text() { # err_text <section> <output>
   if [ "$2" -eq 124 ]; then
     printf 'istek vremena (%s s)' "$CMD_TIMEOUT"
     return
@@ -191,7 +192,7 @@ err_text() { # err_text <sekcija> <izlaz>
   printf '%s' "${msg:-izlaz $2}"
 }
 
-# section <ime> <funkcija>: ispis ide u uzorak samo kad naredba uspije; inače samo "@err <ime> <poruka>".
+# section <name> <function>: output goes into the sample only when the command succeeds; otherwise only "@err <name> <message>".
 section() {
   local name="$1" rc
   shift
@@ -207,8 +208,8 @@ section() {
 s_stat() { head -n 1 "$PROC/stat" | grep '^cpu '; }
 s_load() { cat "$PROC/loadavg"; }
 s_mem() { grep -E '^(MemTotal|MemAvailable):' "$PROC/meminfo"; }
-# Sučelja kontejnera (veth*, br-*, docker*) se ne zbrajaju u promet noda, pa ne ulaze ni u uzorak (na nodeu s
-# mnogo kontejnera to su stotine redaka); zaglavlje (s |) ostaje.
+# Container interfaces (veth*, br-*, docker*) are not counted in the node's traffic, so they are left out of the sample
+# (hundreds of lines on a node with many containers); the header (with |) stays.
 s_net() {
   awk '/\|/ { print; next } { i = $1; sub(/:.*/, "", i); if (i !~ /^(veth|br-|docker)/) print }' "$PROC/net/dev"
 }
@@ -219,14 +220,14 @@ s_df() {
     case "$seen" in *"|$p|"*) continue ;; esac
     seen="$seen|$p|"
     [ -d "$p" ] || continue
-    # ukupno, zauzeto, slobodno za korisnike (postotak kao df: zauzeto/(zauzeto+slobodno))
+    # total, used, available to users (percentage as in df: used/(used+available))
     out="$(q df -P -B1 -- "$p" | awk 'NR == 2 { print $2 "\t" $3 "\t" $4 }')" || return 1
     [ -n "$out" ] || return 1
     printf '%s\t%s\n' "$p" "$out"
   done
 }
 
-# Samo compose kontejneri (servisi su compose projekti); ostali bi samo trošili granicu kontejnera u uzorku.
+# Compose containers only (services are compose projects); others would only use up the sample's container limit.
 s_ps() {
   q docker ps -a --filter label=com.docker.compose.project --format \
     '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}'
@@ -246,9 +247,9 @@ s_caddy() {
   q docker compose -f "$compose" exec -T caddy wget -qO- http://127.0.0.1:2019/metrics | caddy_agg "$WORK/hosts"
 }
 
-# du u pozadini (ne usporava uzorkovanje), uz najniži CPU i (ako ga ima) idle I/O prioritet, samo unutar jednog
-# datotečnog sustava; gotov rezultat je <dir>/.du, a sljedeći uzorak ga preuzme. Početak zadnjeg mjerenja pamti
-# <dir>/.du-at (mtime), pa restart kolektora ne pokreće odmah novi puni du.
+# du in the background (does not slow sampling down), with the lowest CPU and (if available) idle I/O priority, within one
+# file system only; the finished result is <dir>/.du and the next sample takes it. The start of the last run is kept in
+# <dir>/.du-at (mtime), so a collector restart does not start a new full du right away.
 IONICE=()
 if command -v ionice > /dev/null 2>&1 && ionice -c 3 true 2> /dev/null; then
   IONICE=(ionice -c 3)
@@ -310,8 +311,8 @@ write_sample() {
   fi
 }
 
-# Uzorci stariji od 6 h ili više od 5 min u budućnosti (sat vraćen unatrag), pa najstariji dok ukupno ne padne
-# na 64 MB.
+# Samples older than 6 h or more than 5 min in the future (clock set back), then the oldest until the total drops
+# to 64 MB.
 cleanup() {
   ( cd "$DIR" 2> /dev/null || exit 0
     find . -maxdepth 1 -name '*.smp' -printf '%f %s\n' | sort -n \
@@ -338,14 +339,14 @@ start() {
 DU_PID=""
 du_running() { [ -n "$DU_PID" ] && kill -0 "$DU_PID" 2> /dev/null; }
 
-# ---- agent način ----
+# ---- agent mode ----
 
 agent_on() {
   [[ "$AGENT_URL" =~ ^http://[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] && valid_name "$NODE_NAME"
 }
 
-# hmac_sha256 <ključ> <datoteka>: hex HMAC-SHA256 (RFC 2104, blok 64 B). Ključ (base64, najviše 64 znaka) ide samo
-# kroz ugrađeni printf i stdin sha256sum-a, nikad u argumente procesa.
+# hmac_sha256 <key> <file>: hex HMAC-SHA256 (RFC 2104, 64 B block). The key (base64, at most 64 characters) goes only
+# through the builtin printf and sha256sum's stdin, never into process arguments.
 hmac_sha256() {
   local key="$1" i c ipad="" opad="" inner ib=""
   [[ "$key" =~ ^[A-Za-z0-9+/=]{16,64}$ ]] || return 1
@@ -363,13 +364,13 @@ hmac_sha256() {
   printf '%s' "${inner%% *}"
 }
 
-# post <putanja> <tijelo> <radni dir>: potpisan POST na edge; uspjeh samo uz 2xx (busybox wget vraća 0).
+# post <path> <body> <work dir>: signed POST to the gateway; success only with 2xx (busybox wget returns 0).
 post() {
   local key ts sig
   [ -r "$KEY_FILE" ] || return 1
   key="$(tr -d '\r\n' < "$KEY_FILE")" || return 1
   if ! [[ "$key" =~ ^[A-Za-z0-9+/=]{16,64}$ ]]; then
-    # jednom po procesu, bez sadržaja ključa: docker logs spaas-metrics kaže zašto nema slanja
+    # once per process, without the key's content: docker logs spaas-metrics says why nothing is sent
     if [ -z "${KEY_WARNED:-}" ]; then
       KEY_WARNED=1
       echo "spaas-metrics: ključ agenta u $KEY_FILE nije ispravan (base64, 16-64 znaka); slanje se preskače" >&2
@@ -380,14 +381,14 @@ post() {
   { printf '%s.' "$ts"; cat -- "$2"; } > "$3/sig.in" || return 1
   sig="$(hmac_sha256 "$key" "$3/sig.in")" || return 1
   [[ "$sig" =~ ^[0-9a-f]{64}$ ]] || return 1
-  # kratak rok: nedostupan edge (i blackhole, gdje veza visi) ne smije razvući ritam uzorkovanja od 5 s; uzorak
-  # koji ne stigne ostaje za SSH čitanje
+  # short time limit: an unreachable gateway (or a blackhole, where the connection hangs) must not stretch the 5 s sampling rhythm; a sample
+  # that does not arrive stays for the SSH read
   nice -n 19 timeout 3 wget -q -T 3 -t 1 -O /dev/null \
     --header "X-Spaas-Node: $NODE_NAME" --header "X-Spaas-Timestamp: $ts" \
     --header "X-Spaas-Signature: v1=$sig" --post-file "$2" "$AGENT_URL$1" > /dev/null 2>&1
 }
 
-# Uzorak <ts> odmah na edge; nakon 2xx se briše, inače ostaje za SSH čitanje kontrolera.
+# Sample <ts> goes to the gateway at once; deleted after a 2xx, otherwise it stays for the controller's SSH read.
 push_sample() {
   local f="$DIR/$1.smp" w="$WORK/push"
   agent_on || return 0
@@ -404,8 +405,8 @@ now_ms() {
 }
 
 EV_SEQ=0
-# Paket ide s oznakom (vrijeme pokretanja i redni broj), pa jednak sadržaj u istoj sekundi nije ponavljanje (409).
-# Neuspio paket se ne ponavlja: stanje kontejnera ionako stiže sa sljedećim uzorkom.
+# A batch carries a tag (start time and sequence number), so equal content in the same second is not a replay (409).
+# A failed batch is not retried: the container state arrives with the next sample anyway.
 send_events() {
   EV_SEQ=$((EV_SEQ + 1))
   { printf '{"batch":"%s-%s"}\n' "${EPOCHREALTIME/[.,]/}" "$EV_SEQ"; cat -- "$1/batch"; } > "$1/body" \
@@ -413,7 +414,7 @@ send_events() {
   : > "$1/batch"
 }
 
-# docker events → edge, skupljeno 1 s (ili EVENT_BATCH_MAX događaja); vraća se kad docker events završi.
+# docker events to the gateway, batched for 1 s (or EVENT_BATCH_MAX events); returns when docker events ends.
 forward_events() {
   local ev="$WORK/ev" line n=0 first=0 rc
   mkdir -p "$ev" && : > "$ev/batch" || return 1
@@ -427,7 +428,7 @@ forward_events() {
     else
       rc=$?
       if (( rc <= 128 )); then
-        # kraj toka (docker events je završio); nepotpun zadnji redak se ne šalje
+        # end of stream (docker events ended); an incomplete last line is not sent
         (( n > 0 )) && send_events "$ev"
         return 0
       fi
@@ -444,7 +445,7 @@ forward_events() {
     | jq -c --unbuffered "$EVENT_JQ" 2> /dev/null)
 }
 
-# U pozadini `run`: forward_events, a kad docker events padne (npr. restart Dockera), ponovno nakon 5 s.
+# In the background of `run`: forward_events, and when docker events fails (e.g. a Docker restart), again after 5 s.
 events_loop() {
   trap 'exit 0' TERM INT
   while :; do
@@ -485,8 +486,8 @@ cmd_run() {
       DU_PID=$!
     fi
     write_sample "$now"
-    # push u pozadini: edge koji ne odgovara (blackhole) ne smije razvući ritam uzorkovanja; dok prethodni push još
-    # traje, ovaj uzorak ostaje za SSH čitanje
+    # push in the background: a gateway that does not answer (blackhole) must not stretch the sampling rhythm; while the previous push
+    # is still running, this sample stays for the SSH read
     if [ -z "$PUSH_PID" ] || ! kill -0 "$PUSH_PID" 2> /dev/null; then
       push_sample "$now" &
       PUSH_PID=$!
