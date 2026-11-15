@@ -908,6 +908,8 @@ public class ConversionService {
 
     private final class Run extends Ops {
         private final ConversionPlan p;
+        /** {@code .env} servisa nakon pretvorbe (s TLS_P12_PASSWORD za pkcs12; isti u commitu i u deployu). */
+        private EnvFile convertedEnv;
         private final ServiceSpec original;
         private final String originalCmd;
         private final List<Move> moves;
@@ -933,6 +935,13 @@ public class ConversionService {
         private List<AnonVolumes> anonVolumes = List.of();
         /** {@code <basePath>/<svc>/.env} je postojao prije prvog pokretanja upravljanog servisa. */
         private boolean envExisted = true;
+
+        private EnvFile env(byte[] compose) {
+            if (convertedEnv == null) {
+                convertedEnv = net.slavus.spaas.tls.CertDeliveryService.withP12Password(compose, p.env(), p.env());
+            }
+            return convertedEnv;
+        }
 
         Run(ConversionPlan p, String user, Job job, NodeExecutor ex, String base, ServiceSpec original,
                 String caddyDir, NodeExecutor edgeEx, EdgeNode edge) {
@@ -1126,7 +1135,9 @@ public class ConversionService {
                     Map<String, byte[]> writes = new LinkedHashMap<>();
                     writes.put(RepoPaths.appYml(svc), RepoYaml.write(convertingSpec));
                     writes.put(RepoPaths.composeYml(svc), convertingCompose);
-                    writes.put(RepoPaths.envAge(svc), crypto.encrypt(p.env().serialize(), Recipients.read(git)));
+                    // spaas.tls.format: pkcs12 → lozinka p12 kao tajna (kao spremanje kroz ChangeService)
+                    writes.put(RepoPaths.envAge(svc), crypto.encrypt(env(convertingCompose).serialize(),
+                            Recipients.read(git)));
                     String c = CommitPush.run(git, git.head(), writes, Set.of(), svc + ": usklađivanje u tijeku",
                             user);
                     committed = true;
@@ -1175,7 +1186,7 @@ public class ConversionService {
             }
             deployed = true;
             return attempt(s, () -> {
-                DeployResult r = deployer.deploy(ex, base, spec, compose, RepoYaml.write(spec), p.env());
+                DeployResult r = deployer.deploy(ex, base, spec, compose, RepoYaml.write(spec), env(compose));
                 job.log(r.log());
                 if (!r.ok()) {
                     s.fail(r.error());

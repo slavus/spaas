@@ -188,7 +188,7 @@ public final class TlsRequests {
     private static List<String> names(String raw) {
         List<String> out = new ArrayList<>();
         for (String s : raw.split(",")) {
-            String t = s.strip();
+            String t = s.strip().toLowerCase(Locale.ROOT); // DNS imena ne razlikuju velika slova
             if (!t.isEmpty() && !out.contains(t)) out.add(t);
         }
         return List.copyOf(out);

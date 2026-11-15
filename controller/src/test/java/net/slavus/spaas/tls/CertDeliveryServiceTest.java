@@ -107,12 +107,28 @@ class CertDeliveryServiceTest {
                 return Optional.ofNullable(onNode.get(((Fake) node).name + "|" + CertDelivery.certDir(serviceDir, r)));
             }
         };
-        svc = new CertDeliveryService(store, Fake::new, nodeOps, applyStatus, loader, source, delivery,
+        svc = new CertDeliveryService(store, this::executor, nodeOps, applyStatus, loader, source, delivery,
                 d -> {
                     sleeps++;
                     clock.now = clock.now.plus(d);
                 }, clock);
         svc.async = (service, work) -> jobs.add(work::get);
+    }
+
+    /** Kašnjenje otvaranja sesije prema edgeu (ms) i greška otvaranja noda (I3). */
+    long edgeOpenDelayMs;
+    RuntimeException nodeOpenError;
+
+    NodeExecutor executor(String node) {
+        if (node.equals("edge1") && edgeOpenDelayMs > 0) {
+            try {
+                Thread.sleep(edgeOpenDelayMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (!node.equals("edge1") && nodeOpenError != null) throw nodeOpenError;
+        return new Fake(node);
     }
 
     final class Fake implements NodeExecutor {
@@ -509,5 +525,116 @@ class CertDeliveryServiceTest {
         Duration t = timeouts.get("edge1|read " + NAME);
         assertTrue(t != null && t.compareTo(CertDeliveryService.HOOK_EDGE_TIMEOUT) <= 0
                 && CertDeliveryService.HOOK_EDGE_TIMEOUT.toSeconds() <= 10, "čitanje edgea pod RepoLockom: " + t);
+    }
+
+    // ---------------------------------------------------------------- završni pregled plana 12
+
+    @Test
+    void edgeSessionOpenIsBoundedUnderRepoLock() {
+        caddy.put(NAME, pair("h1", 30));
+        target("ldap", "node1", compose(NAME, null));
+        svc.hookEdgeTimeout = Duration.ofMillis(200);
+        edgeOpenDelayMs = 3000;
+        long t0 = System.nanoTime();
+        Set<String> deferred = RepoLock.run(() -> {
+            try (NodeExecutor ex = new Fake("node1")) {
+                return svc.beforeStart(ex, BASE, spec("ldap", "node1"), compose(NAME, null), null,
+                        new StringBuilder());
+            }
+        });
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue(ms < 1500, "otvaranje sesije prema edgeu pod RepoLockom traje " + ms + " ms");
+        assertEquals(Set.of("ldap"), deferred, "spor edge: odgoda, posao čekanja čita izvan RepoLocka");
+    }
+
+    @Test
+    void edgeFileReadsInHookGoThroughBoundedExec() {
+        target("ldap", "node1", compose(NAME, null));
+        sourceOverride = (ex, e, name) -> {
+            ex.read("/srv/caddy/" + name + ".crt");
+            return Optional.of(pair("h1", 30));
+        };
+        try (NodeExecutor ex = new Fake("node1")) {
+            svc.beforeStart(ex, BASE, spec("ldap", "node1"), compose(NAME, null), null, new StringBuilder());
+        }
+        String cat = cmds("edge1").stream().filter(c -> c.contains("cat -- ")).findFirst()
+                .orElseThrow(() -> new AssertionError("čitanje mimo roka: " + cmds("edge1")));
+        Duration t = timeouts.get("edge1|" + cat);
+        assertTrue(t.compareTo(CertDeliveryService.HOOK_EDGE_TIMEOUT) <= 0, t.toString());
+    }
+
+    static byte[] withApp(String name) {
+        return (new String(compose(name, null), StandardCharsets.UTF_8) + """
+                  app:
+                    image: y:1
+                    depends_on: [ldap]
+                """).getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void redeployDuringWaitUpdatesPendingTargetAndContainers() {
+        start("ldap", "node1", compose(NAME, null));
+        assertEquals(Set.of("ldap", "app"), start("ldap", "node1", withApp(NAME)));
+        assertEquals(1, jobs.size(), "isti posao čekanja");
+        assertEquals(List.of("ldap", "app"), store.waits().get(0).containers(), "red cert_wait dopunjen");
+        caddy.put(NAME, pair("h1", 90));
+        jobs.get(0).run();
+        assertTrue(ran("node1", "up -d ldap app"), cmds("node1").toString());
+        assertTrue(store.waits().isEmpty());
+    }
+
+    @Test
+    void unexpectedErrorInWaitFailsApplyAndCleansUp() {
+        start("ldap", "node1", compose(NAME, null));
+        nodeOpenError = new java.io.UncheckedIOException(new java.io.IOException("veza pukla"));
+        jobs.get(0).run();
+        assertTrue(applyStatus.failed("ldap"));
+        assertTrue(store.waits().isEmpty());
+        assertTrue(svc.issues("ldap").stream().anyMatch(a -> a.message().contains("veza pukla")),
+                svc.issues("ldap").toString());
+    }
+
+    @Test
+    void checkResumesWaitThatHasNoJob() {
+        start("ldap", "node1", compose(NAME, null));
+        jobs.clear();
+        newService(); // posao nestao, red ostao; provjera ga nastavlja (ne samo start)
+        svc.check();
+        assertEquals(1, jobs.size());
+        svc.check();
+        assertEquals(1, jobs.size(), "aktivno čekanje se ne pokreće dvaput");
+    }
+
+    @Test
+    void deployFailureCancelsWait() {
+        start("ldap", "node1", compose(NAME, null));
+        svc.deployFailed("ldap");
+        caddy.put(NAME, pair("h1", 90));
+        jobs.get(0).run();
+        assertFalse(ran("node1", " up -d"), cmds("node1").toString());
+        assertTrue(store.waits().isEmpty());
+    }
+
+    @Test
+    void validDeliveredCertIsNotDeferredWhenEdgeIsDown() {
+        caddy.put(NAME, pair("h1", 30));
+        assertEquals(Set.of(), start("ldap", "node1", compose(NAME, null)));
+        sourceOverride = (ex, e, name) -> {
+            throw new IllegalStateException("edge nedostupan");
+        };
+        assertEquals(Set.of(), start("ldap", "node1", compose(NAME, null)), "važeći par je već na nodeu");
+        assertTrue(jobs.isEmpty());
+    }
+
+    @Test
+    void pkcs12WithoutPasswordFailsDeployAtOnce() {
+        byte[] c = new String(compose(NAME, null), StandardCharsets.UTF_8)
+                .replace("      spaas.tls.dir: /certs\n", "      spaas.tls.dir: /certs\n      spaas.tls.format: pkcs12\n")
+                .getBytes(StandardCharsets.UTF_8);
+        assertTrue(new String(c, StandardCharsets.UTF_8).contains("pkcs12"));
+        IllegalStateException e = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> start("ldap", "node1", c));
+        assertTrue(e.getMessage().contains("TLS_P12_PASSWORD"), e.getMessage());
+        assertTrue(jobs.isEmpty());
     }
 }

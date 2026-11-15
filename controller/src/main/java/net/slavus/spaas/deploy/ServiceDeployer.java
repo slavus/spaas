@@ -76,6 +76,9 @@ public final class ServiceDeployer {
     public interface CertGate {
         Set<String> beforeStart(NodeExecutor ex, String basePath, ServiceSpec spec, byte[] compose, EnvFile env,
                 StringBuilder log);
+
+        /** Deploy nakon kuke nije uspio: čekanje koje je kuka pokrenula se otkazuje. */
+        default void deployFailed(String service) {}
     }
 
     /** Postavlja je {@code CertDeliveryService} pri startu aplikacije; bez nje (testovi) nema odgode. */
@@ -122,6 +125,16 @@ public final class ServiceDeployer {
             return new DeployResult(false, log.toString(), "Isporuka certifikata nije uspjela: " + e.getMessage());
         }
 
+        DeployResult res = startAfterGate(ex, spec, cf, cmd, deferred, log);
+        if (!res.ok() && !deferred.isEmpty()) {
+            CertGate g = certGate;
+            if (g != null) g.deployFailed(svc);
+        }
+        return res;
+    }
+
+    private DeployResult startAfterGate(NodeExecutor ex, ServiceSpec spec, ComposeFile cf, String cmd,
+            Set<String> deferred, StringBuilder log) {
         // 3. edge mreža (samo kad je compose koristi: na ne-edge nodeu servis objavljuje port na wg IP-u)
         ExecResult r;
         if (spec.domain() != null && cf.definitions("networks").containsKey("edge")) {
