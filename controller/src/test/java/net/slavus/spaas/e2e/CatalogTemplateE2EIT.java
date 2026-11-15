@@ -74,7 +74,7 @@ class CatalogTemplateE2EIT {
     static final String REPO = "ssh://root@10.251.80.10/srv/spaas.git";
     static final String BASE_DOMAIN = "northwind.example";
     static final String NODE = "node-1";
-    static final String BASE_PATH = "/services";
+    static final String BASE_PATH = "/apps";
     static final String EDGE_IP = "10.251.80.10";
 
     private static final ObjectMapper JSON = new ObjectMapper();

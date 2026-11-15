@@ -171,8 +171,8 @@ public final class DemoCluster {
 
         say("zaustavljen servis (docs) i drift (api)");
         post("/api/services/docs/actions/stop", null);
-        docker("exec", container("node-1"), "sh", "-c", "grep -q 'manual edit' /services/api/compose.yml"
-                + " || printf '# manual edit on the server (Marko, hotfix)\\n' >> /services/api/compose.yml");
+        docker("exec", container("node-1"), "sh", "-c", "grep -q 'manual edit' /apps/api/compose.yml"
+                + " || printf '# manual edit on the server (Marko, hotfix)\\n' >> /apps/api/compose.yml");
 
         if (swarm) {
             say("mreža: Swarm");
