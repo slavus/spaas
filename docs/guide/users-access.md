@@ -23,9 +23,23 @@ Local users can change their own password from the user menu (**change password*
 
 ## The breakglass account
 
+"Break glass" is the emergency access you use when the normal way in is broken, like the hammer behind the glass of a
+fire alarm. You should not need it in day-to-day work; it is there so a mistake or an outage never locks you out of
+your own cluster.
+
 Besides the `admin` account from the setup wizard, every cluster has a local account called `breakglass`. It is always
 a cluster admin, whatever `cluster/rbac.yml` or LDAP say, and it cannot be given assignments. When LDAP is down or
 `rbac.yml` is broken, it still works.
+
+Use it when:
+
+- LDAP is unreachable and there is no other local admin account;
+- a bad push left `cluster/rbac.yml` invalid, so nobody else has permissions (log in, fix or revert the file);
+- every admin has lost their TOTP device or password.
+
+Every login with `breakglass` is recorded in the audit log and raises a warning under **needs attention** until an
+admin marks it as reviewed, so its use is never silent. A password set through `SPAAS_BREAKGLASS_PASSWORD` that was never
+changed also shows a warning.
 
 Its first password is in `/apps/spaas/_data/keys/breakglass-initial.txt` on the gateway (mode 0600), unless you set
 `SPAAS_BREAKGLASS_PASSWORD`. The file is deleted as soon as the password is changed. Log in once, set a long password,
