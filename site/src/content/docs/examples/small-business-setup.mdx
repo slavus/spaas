@@ -39,7 +39,7 @@ A dedicated gateway and two workers, the cluster from the front page:
        restart: unless-stopped
        volumes:
          - ./_data/site:/usr/share/nginx/html:ro
-       networks: [internal, edge]
+       networks: [internal, spaas-network]
        labels:
          spaas.backup: files
        deploy:
@@ -47,7 +47,7 @@ A dedicated gateway and two workers, the cluster from the front page:
            limits: {cpus: "0.5", memory: 128M}
    networks:
      internal: {}
-     edge:
+     spaas-network:
        external: true
    ```
 

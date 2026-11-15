@@ -35,12 +35,12 @@ A small app fits on the gateway next to Caddy and the controller. It can also go
    ```
 
 2. **New service** → **Own compose.yml**, paste it and click **Review the import**. spaas adapts it to its rules:
-   data under `./_data`, no published ports, the `internal` and `edge` networks, `env_file: .env`, a restart policy,
+   data under `./_data`, no published ports, the `internal` and `spaas-network` networks, `env_file: .env`, a restart policy,
    resource limits and a backup label. **what was changed** lists every change, and `environment` moves to the
    encrypted `.env`. Nothing is saved yet.
 3. **Next**. Name the service `shop` and keep **Expose** on. In **Subdomain**, `shop` becomes `shop.<base domain>`
    under the wildcard certificate; `shop.example.org` (with a dot) is a domain of its own. Point its DNS record to
-   the edge first, because Caddy asks for the certificate right away.
+   the gateway first, because Caddy asks for the certificate right away.
 4. **Next**, pick the **Node**, then check the review and click **Create, commit and start**.
 
 ## What you get

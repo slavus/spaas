@@ -17,7 +17,7 @@ Profiles for a new node are chosen in the second step of the add node wizard (No
 For each node:
 
 1. `base` (always first);
-2. `edge` on the edge node (`edgeNode` in `cluster.yml`);
+2. `edge` on the gateway (`edgeNode` in `cluster.yml`);
 3. the profiles listed in `profiles:` of `nodes/<node>.yml`, in order, without repeats;
 4. the node's own `extraPackages` and `hook`.
 

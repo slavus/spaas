@@ -1,12 +1,12 @@
 ---
 title: Environment
-description: The variables in /opt/spaas/.env that configure the spaas controller, and the DNS credentials in Caddy's .env.
+description: The variables in /apps/spaas/.env that configure the spaas controller, and the DNS credentials in Caddy's .env.
 ---
 
-## Controller: `/opt/spaas/.env`
+## Controller: `/apps/spaas/.env`
 
 `install.sh` writes this file with mode 0600. The controller compose reads it, so a change takes effect after
-`docker compose up -d` in `/opt/spaas`.
+`docker compose up -d` in `/apps/spaas`.
 
 | Variable | Meaning |
 |---|---|
@@ -14,14 +14,14 @@ description: The variables in /opt/spaas/.env that configure the spaas controlle
 | `SPAAS_IMAGES_PREFIX` | Registry prefix of `spaas-node` and `spaas-caddy`, for example `ghcr.io/slavus`. A fork sets its own |
 | `SPAAS_GUI_PORT` | Host port of the GUI on `127.0.0.1`. Default `8080` (`--gui-port`) |
 | `SPAAS_AGENT_PORT` | Host port of the agent listener. Default `7080` (`--agent-port`). The controller also uses it in the address it gives nodes |
-| `SPAAS_AGENT_BIND` | Address the agent port is published on. Default `0.0.0.0`. Set it to the edge's wg IP on an adopted edge whose firewall spaas does not manage; `wg0` must then be up before Docker |
+| `SPAAS_AGENT_BIND` | Address the agent port is published on. Default `0.0.0.0`. Set it to the gateway's wg IP on an adopted gateway whose firewall spaas does not manage; `wg0` must then be up before Docker |
 | `SPAAS_REPO_URL` | Repository of the cluster, for an install without the wizard |
 | `SPAAS_ADMIN_PASSWORD` | Initial password of the local `admin` account, for an install without the wizard. Remove it after the first login |
 
 While setup mode runs, the file also holds `SPAAS_SETUP_TOKEN`, `SPAAS_SETUP_BASE_PATH`, `SPAAS_SETUP_EDGE_HOSTKEYS`,
 `SPAAS_SETUP_PUBLIC_ADDRESS` and `SPAAS_SETUP_EDGE_PORT`. They are removed once setup is finished.
 
-Your own changes to the controller compose go to `/opt/spaas/compose.override.yml`; install and self-upgrade overwrite
+Your own changes to the controller compose go to `/apps/spaas/compose.override.yml`; install and self-upgrade overwrite
 `compose.yml`.
 
 ## Caddy: `<base path>/caddy/.env`

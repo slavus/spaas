@@ -8,7 +8,7 @@ Prometheus or Grafana to run.
 
 Every node runs a small collector, `spaas-metrics`, next to `spaas-node`. By default the controller reads its samples
 over SSH once a minute. In [agent mode](agent.md) the node pushes them every 5 seconds over WireGuard instead.
-Requests per second and latency come from Caddy's own metrics on the edge. Directory sizes are measured with `du`
+Requests per second and latency come from Caddy's own metrics on the gateway. Directory sizes are measured with `du`
 every 30 minutes.
 
 ## Nodes

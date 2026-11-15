@@ -27,7 +27,7 @@ Besides the `admin` account from the setup wizard, every cluster has a local acc
 a cluster admin, whatever `cluster/rbac.yml` or LDAP say, and it cannot be given assignments. When LDAP is down or
 `rbac.yml` is broken, it still works.
 
-Its first password is in `/opt/spaas/_data/keys/breakglass-initial.txt` on the edge (mode 0600), unless you set
+Its first password is in `/apps/spaas/_data/keys/breakglass-initial.txt` on the gateway (mode 0600), unless you set
 `SPAAS_BREAKGLASS_PASSWORD`. The file is deleted as soon as the password is changed. Log in once, set a long password,
 enrol TOTP, and keep both somewhere safe. A run of failed logins as `breakglass` shows up under **needs attention**.
 
