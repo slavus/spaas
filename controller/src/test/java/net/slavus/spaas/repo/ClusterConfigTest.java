@@ -61,6 +61,11 @@ class ClusterConfigTest {
         assertEquals("spaas-network", legacy.withGatewayNetwork("spaas-network").gatewayNetworkName());
         assertThrows(RuntimeException.class, () -> read(BASE + "gatewayNetwork: internal\n"));
         assertThrows(RuntimeException.class, () -> read(BASE + "gatewayNetwork: \"a b\"\n"));
+        // samo poznate mreže gatewaya: host, bridge, none, default i ostale ne
+        for (String n : java.util.List.of("host", "bridge", "none", "default", "moja-mreza")) {
+            assertThrows(RuntimeException.class, () -> read(BASE + "gatewayNetwork: " + n + "\n"), n);
+        }
+        assertEquals("edge", read(BASE + "gatewayNetwork: edge\n").gatewayNetworkName());
         // overlay ne smije uzeti ime nijedne mreže gatewaya
         assertThrows(IllegalArgumentException.class,
                 () -> new ClusterConfig.Swarm(null, null, null, "spaas-network"));

@@ -29,7 +29,9 @@ public final class GatewayNetwork {
         String[] lines = text.split("\n", -1);
         List<String> out = new ArrayList<>(lines.length);
         int blockIndent = -1;
-        Pattern item = Pattern.compile("^(\\s*-\\s*)" + Pattern.quote(other) + "(\\s*(#.*)?)$");
+        Pattern item = Pattern.compile("^(\\s*-\\s*[\"']?)" + Pattern.quote(other) + "([\"']?\\s*(#.*)?)$");
+        // vanjsko ime mreže ({@code name: edge} pod ključem u gornjem bloku networks:)
+        Pattern name = Pattern.compile("^(\\s+name:\\s*[\"']?)" + Pattern.quote(other) + "([\"']?\\s*(#.*)?)$");
         Pattern key = Pattern.compile("^(\\s*)" + Pattern.quote(other) + "(:.*)$");
         boolean changed = false;
         for (String line : lines) {
@@ -42,7 +44,10 @@ public final class GatewayNetwork {
             if (flow.matches()) {
                 List<String> parts = new ArrayList<>();
                 for (String p : flow.group(2).split(",", -1)) {
-                    parts.add(p.strip().equals(other) ? p.replace(other, gw) : p);
+                    String v = p.strip();
+                    boolean quoted = v.length() > 2 && (v.charAt(0) == '"' || v.charAt(0) == '\'')
+                            && v.charAt(v.length() - 1) == v.charAt(0);
+                    parts.add((quoted ? v.substring(1, v.length() - 1) : v).equals(other) ? p.replace(other, gw) : p);
                 }
                 l = flow.group(1) + String.join(",", parts) + flow.group(3);
             } else if (block.matches()) {
@@ -50,8 +55,11 @@ public final class GatewayNetwork {
             } else if (blockIndent >= 0 && !blank) {
                 Matcher m = item.matcher(line);
                 Matcher k = key.matcher(line);
+                Matcher n = name.matcher(line);
                 if (m.matches()) {
                     l = m.group(1) + gw + m.group(2);
+                } else if (blockIndent == 0 && n.matches()) {
+                    l = n.group(1) + gw + n.group(2);
                 } else if (k.matches() && isDirectChild(lines, out.size(), indent, blockIndent)) {
                     l = k.group(1) + gw + k.group(2);
                 }

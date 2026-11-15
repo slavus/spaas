@@ -247,9 +247,9 @@ public record ClusterConfig(
         if (tlsMode == null) tlsMode = TlsMode.DNS;
         if (network == null) network = Network.WIREGUARD;
         if (basePath == null) basePath = LEGACY_BASE_PATH;
-        if (gatewayNetwork != null && (!GATEWAY_NETWORK_NAME.matcher(gatewayNetwork).matches()
-                || gatewayNetwork.equals("internal"))) {
-            throw new IllegalArgumentException("gatewayNetwork: neispravno ime mreže: " + gatewayNetwork);
+        if (gatewayNetwork != null && !GATEWAY_NETWORKS.contains(gatewayNetwork)) {
+            throw new IllegalArgumentException("gatewayNetwork: dopuštene su samo mreže " + LEGACY_GATEWAY_NETWORK
+                    + " i " + DEFAULT_GATEWAY_NETWORK + ", ne " + gatewayNetwork);
         }
         if (defaultLanguage == null) defaultLanguage = Languages.DEFAULT;
         if (!Languages.isSupported(defaultLanguage)) {
@@ -277,10 +277,6 @@ public record ClusterConfig(
         registries = registries == null ? List.of()
                 : registries.stream().filter(r -> r != null && r.host() != null).toList();
     }
-
-    /** Ime Docker mreže (ide u compose i u naredbe {@code docker network}). */
-    private static final java.util.regex.Pattern GATEWAY_NETWORK_NAME =
-            java.util.regex.Pattern.compile("^[a-z0-9][a-z0-9_.-]{0,62}$");
 
     /** Nepoznati {@code defaultLanguage} za koje je upozorenje već zapisano. */
     private static final java.util.Set<String> UNKNOWN_LANGS_WARNED = java.util.concurrent.ConcurrentHashMap.newKeySet();

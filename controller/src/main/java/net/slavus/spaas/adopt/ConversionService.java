@@ -181,6 +181,7 @@ public class ConversionService {
             throw new jakarta.ws.rs.NotFoundException();
         }
         ClusterConfig c = state.cluster();
+        net.slavus.spaas.change.ReservedNames.check(svc, c);
         if (!ComposeCmd.isAdopted(spec)) {
             throw violation("SERVICE_NOT_UNMANAGED", "Servis " + svc + " nije preuzet ili je već usklađen");
         }

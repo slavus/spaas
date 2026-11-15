@@ -250,6 +250,20 @@ class AdoptImportTest {
     }
 
     @Test
+    void reservedNamesRejectedExplicitAndDerived() {
+        for (String name : List.of("spaas", "caddy")) {
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> service().importProject("edge", "My_App", name, "ana"));
+            assertEquals("SERVICE_NAME_RESERVED", e.violations().get(0).code());
+        }
+        lsProject("spaas_", "/apps/my_app/compose.yml");
+        ValidationException derived = assertThrows(ValidationException.class,
+                () -> service().importProject("edge", "spaas_", null, "ana"));
+        assertEquals("SERVICE_NAME_RESERVED", derived.violations().get(0).code());
+        assertTrue(remote().read("services/spaas/app.yml").isEmpty());
+    }
+
+    @Test
     void explicitServiceNameIsUsed() {
         service().importProject("edge", "My_App", "moja-app", "ana");
 
