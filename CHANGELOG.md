@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Controller (Java 25, Quarkus) that keeps the desired state of the cluster in a git repository and applies every
+  commit, from the GUI or pushed from outside, to the servers over SSH with pinned host keys.
+- One-command installer `install.sh` with a setup wizard over an SSH tunnel, installation on existing servers and a
+  manual install path; self-upgrade of the controller with rollback.
+- Gateway with Caddy: HTTPS for every service, custom domains with DNS warnings, wildcard and DNS-01 certificates,
+  external routes, L4 ports, and adoption of an existing Caddy configuration.
+- Worker servers prepared from YAML node profiles (Docker, firewall, hardened sshd, fail2ban), WireGuard between the
+  servers, an optional Docker Swarm overlay, drift detection and OS updates.
+- Services from templates or your own compose file: settings (domain, exposed container, limits), encrypted `.env`
+  files (age), upgrades with a return to the previous state from History, moves between servers, placement
+  (cordon) and adoption of existing compose projects.
+- Template catalogue in `catalog/` with open source apps, pinned image tags, checksums and end-to-end tested
+  `stable` entries.
+- Backups with restic to S3, SFTP or rest-server targets, run on each server by the `spaas-node` container, with
+  restore, verification by restore and notifications.
+- Metrics from the `spaas-metrics` collector (CPU, memory, disk, network, containers, Caddy traffic per domain),
+  read over SSH or pushed in agent mode; service logs in the GUI.
+- Users, roles and permissions in git, local accounts with TOTP, an optional external LDAP or AD directory, an
+  audit log and a read-only view-as mode.
+- Web GUI (SvelteKit, Svelte 5) in 12 languages, with an overview of the cluster topology. No telemetry.
+- Documentation site and guides at <https://slavus.github.io/spaas/>, with a press kit and `llms.txt`.
+- New installations use `/apps` and the Docker network `spaas-network`; older installations keep `/opt/spaas`,
+  `/services` and the network `edge`.
+
+[Unreleased]: https://github.com/slavus/spaas/commits/main
