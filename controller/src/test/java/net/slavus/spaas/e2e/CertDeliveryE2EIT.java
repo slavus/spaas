@@ -53,7 +53,7 @@ class CertDeliveryE2EIT {
     static final String HTTPS_PORT = System.getenv().getOrDefault("SPAAS_DEMO_HTTPS_PORT", "18443");
     static final String SVC = "tlsdemo";
     static final String NAME = SVC + ".northwind.example";
-    static final String BASE = "/services";
+    static final String BASE = "/apps";
     static final String DIR = BASE + "/" + SVC + "/_data/certs/" + NAME;
     static final String CADDY_CERTS = BASE + "/caddy/_data/data/caddy/certificates/local/" + NAME + "/" + NAME;
 
@@ -63,7 +63,7 @@ class CertDeliveryE2EIT {
                 image: nginx:1.27.3-alpine
                 restart: unless-stopped
                 env_file: [.env]
-                networks: [internal, edge]
+                networks: [internal, spaas-network]
                 command:
                   - sh
                   - -c
@@ -84,7 +84,7 @@ class CertDeliveryE2EIT {
                     limits: {cpus: "0.5", memory: 64M}
             networks:
               internal: {}
-              edge:
+              spaas-network:
                 external: true
             """.formatted(NAME);
 
@@ -191,7 +191,7 @@ class CertDeliveryE2EIT {
         }
     }
 
-    /** Otisak certifikata koji Caddy poslužuje na 443 edgea (null dok ga nema). */
+    /** Otisak certifikata koji Caddy poslužuje na 443 gatewaya (null dok ga nema). */
     static String caddyFingerprint() {
         try {
             String f = fingerprint(exec(List.of("sh", "-c", "echo | openssl s_client -connect 127.0.0.1:" + HTTPS_PORT

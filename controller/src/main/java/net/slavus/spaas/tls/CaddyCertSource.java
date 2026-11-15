@@ -32,8 +32,8 @@ public class CaddyCertSource {
     static final String INTERNAL_ISSUER = "local";
     static final Duration TIMEOUT = Duration.ofSeconds(30);
     static final int NO_ACCESS = 3;
-    static final String ACCESS_HINT = "SSH korisnik edgea ne može čitati Caddyjev storage "
-            + "(ključevi su root 0600): isporuka certifikata traži root na edgeu";
+    static final String ACCESS_HINT = "SSH korisnik gatewaya ne može čitati Caddyjev storage "
+            + "(ključevi su root 0600): isporuka certifikata traži root na gatewayu";
     private static final Pattern STORAGE_KEY = Pattern.compile("[a-z0-9][a-z0-9._-]*");
     private static final Pattern ISSUER = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
 
@@ -75,7 +75,7 @@ public class CaddyCertSource {
             throw new IllegalStateException(ACCESS_HINT);
         }
         if (!r.ok()) {
-            throw new IllegalStateException("Popis certifikata na edgeu nije uspio: " + r.stderr().strip());
+            throw new IllegalStateException("Popis certifikata na gatewayu nije uspio: " + r.stderr().strip());
         }
         Instant now = clock.instant();
         List<Candidate> found = new ArrayList<>();
