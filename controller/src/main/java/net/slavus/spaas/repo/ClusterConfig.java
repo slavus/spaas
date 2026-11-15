@@ -32,7 +32,45 @@ public record ClusterConfig(
         @JsonInclude(JsonInclude.Include.NON_NULL) GitSettings git,
         @JsonInclude(JsonInclude.Include.NON_NULL) Swarm swarm,
         @JsonInclude(JsonInclude.Include.NON_NULL) NetworkMigration networkMigration,
-        @JsonInclude(JsonInclude.Include.NON_NULL) Integer formatVersion) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer formatVersion,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String gatewayNetwork) {
+
+    /**
+     * Docker mreža gatewaya na koju se spajaju Caddy, kontroler i izloženi kontejneri ({@code gatewayNetwork} u
+     * cluster.yml). Klaster bez zapisa (postavljen prije plana 13) ostaje na mreži {@value #LEGACY_GATEWAY_NETWORK};
+     * nova instalacija zapisuje {@value #DEFAULT_GATEWAY_NETWORK}. Ime se ne mijenja na živom klasteru (Docker mrežu ne
+     * zna preimenovati bez prekida), pa nema ni migracije repoa.
+     */
+    public static final String LEGACY_GATEWAY_NETWORK = "edge";
+    public static final String DEFAULT_GATEWAY_NETWORK = "spaas-network";
+    /** Obje mreže gatewaya: ne smiju biti overlay ni postojati na radnom serveru. */
+    public static final java.util.Set<String> GATEWAY_NETWORKS = java.util.Set.of(LEGACY_GATEWAY_NETWORK,
+            DEFAULT_GATEWAY_NETWORK);
+    /** Bazna putanja servisa nove instalacije; klaster bez {@code basePath} ostaje na {@value #LEGACY_BASE_PATH}. */
+    public static final String DEFAULT_BASE_PATH = "/apps";
+    public static final String LEGACY_BASE_PATH = "/services";
+
+    public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
+            Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
+            String wgSubnet, int hostPortStart, CaddyState caddy, BackupTarget backup, List<String> adminIps,
+            List<CatalogSource> catalogs, List<Registry> registries, GitSettings git, Swarm swarm,
+            NetworkMigration networkMigration, Integer formatVersion) {
+        this(name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath, allowServicesOnEdge,
+                defaultLanguage, wgSubnet, hostPortStart, caddy, backup, adminIps, catalogs, registries, git, swarm,
+                networkMigration, formatVersion, null);
+    }
+
+    /** Ime Docker mreže gatewaya ({@link #LEGACY_GATEWAY_NETWORK} kad ga cluster.yml ne navodi). */
+    public String gatewayNetworkName() {
+        return gatewayNetwork == null ? LEGACY_GATEWAY_NETWORK : gatewayNetwork;
+    }
+
+    /** Isti klaster s mrežom gatewaya {@code name} (nova instalacija). */
+    public ClusterConfig withGatewayNetwork(String name) {
+        return new ClusterConfig(this.name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath,
+                allowServicesOnEdge, defaultLanguage, wgSubnet, hostPortStart, caddy, backup, adminIps, catalogs,
+                registries, git, swarm, networkMigration, formatVersion, name);
+    }
 
     public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
             Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
@@ -78,7 +116,7 @@ public record ClusterConfig(
             if (mtu < 576 || mtu > 9000) {
                 throw new IllegalArgumentException("swarm.mtu mora biti od 576 do 9000: " + mtu);
             }
-            if (!NAME.matcher(overlay).matches() || overlay.equals("edge") || overlay.equals("internal")) {
+            if (!NAME.matcher(overlay).matches() || GATEWAY_NETWORKS.contains(overlay) || overlay.equals("internal")) {
                 throw new IllegalArgumentException("swarm.overlay: neispravno ime mreže: " + overlay);
             }
             if (clusterId != null && !ID.matcher(clusterId).matches()) {
@@ -112,7 +150,7 @@ public record ClusterConfig(
     public ClusterConfig withFormatVersion(int version) {
         return new ClusterConfig(name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath,
                 allowServicesOnEdge, defaultLanguage, wgSubnet, hostPortStart, caddy, backup, adminIps, catalogs,
-                registries, git, swarm, networkMigration, version);
+                registries, git, swarm, networkMigration, version, gatewayNetwork);
     }
 
     /** {@code swarm} iz cluster.yml ili zadane postavke ({@link Swarm#DEFAULTS}). */
@@ -208,7 +246,11 @@ public record ClusterConfig(
     public ClusterConfig {
         if (tlsMode == null) tlsMode = TlsMode.DNS;
         if (network == null) network = Network.WIREGUARD;
-        if (basePath == null) basePath = "/services";
+        if (basePath == null) basePath = LEGACY_BASE_PATH;
+        if (gatewayNetwork != null && !GATEWAY_NETWORKS.contains(gatewayNetwork)) {
+            throw new IllegalArgumentException("gatewayNetwork: dopuštene su samo mreže " + LEGACY_GATEWAY_NETWORK
+                    + " i " + DEFAULT_GATEWAY_NETWORK + ", ne " + gatewayNetwork);
+        }
         if (defaultLanguage == null) defaultLanguage = Languages.DEFAULT;
         if (!Languages.isSupported(defaultLanguage)) {
             // ručno upisan cluster.yml: nepoznat jezik ne ruši učitavanje klastera

@@ -6,15 +6,15 @@ manually.
 
 ## Where things are
 
-### Edge
+### Gateway
 
 | Path | Content |
 |---|---|
-| `/opt/spaas/` | Controller (see [Install](install.md#files-on-the-edge)) |
+| `/apps/spaas/` | Controller (see [Install](install.md#files-on-the-gateway)) |
 | `<base>/caddy/` (or `<base>/spaas-caddy/`) | spaas Caddy: `compose.yml`, `.env`, `conf/Caddyfile` |
 | `/etc/wireguard/wg0.conf`, `wg0.key` | WireGuard hub (one peer per node) |
 
-### Every node (including the edge)
+### Every node (including the gateway)
 
 | Path | Content |
 |---|---|
@@ -29,7 +29,7 @@ manually.
 | `/etc/spaas/bootstrap.sh` | Last applied preparation script |
 | `/etc/wireguard/wg0.conf`, `wg0.key` | WireGuard (the private key never leaves the node) |
 
-`<base>` is the node's base path (`basePath`, default `/services`).
+`<base>` is the node's base path (`basePath`, default `/apps`).
 
 ## Services with `docker compose`
 
@@ -51,7 +51,7 @@ An adopted service that is not converted yet runs from its original directory wi
 ## Caddy
 
 The Caddyfile in git (`caddy/Caddyfile`) has a generated part and a manual part below the line `# --- ručno ---`.
-Edit only below that line; the controller keeps it. On the edge it is `<base>/<caddy dir>/conf/Caddyfile`. By hand:
+Edit only below that line; the controller keeps it. On the gateway it is `<base>/<caddy dir>/conf/Caddyfile`. By hand:
 
 ```sh
 cd <base>/caddy
@@ -59,11 +59,11 @@ docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adap
 docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
 
-A Caddyfile edited only on the edge is overwritten by the next apply; put lasting changes into git.
+A Caddyfile edited only on the gateway is overwritten by the next apply; put lasting changes into git.
 
 ## WireGuard
 
-The interface is `wg0`, managed by `wg-quick@wg0` (enabled at boot). spaas changes peers on the edge only with
+The interface is `wg0`, managed by `wg-quick@wg0` (enabled at boot). spaas changes peers on the gateway only with
 `wg syncconf` and never restarts the interface. By hand:
 
 ```sh
@@ -76,22 +76,22 @@ bash -c 'wg syncconf wg0 <(wg-quick strip /etc/wireguard/wg0.conf | awk -v f=/et
 
 ## Swarm
 
-In Swarm mode (see [Network](network.md)) the edge is the manager and other nodes are workers. To leave by hand, for
+In Swarm mode (see [Network](network.md)) the gateway is the swarm manager and the workers join as swarm workers. To leave by hand, for
 example a node that was skipped as unreachable during a revert:
 
 ```sh
 docker swarm leave --force                    # on the node
-docker node rm --force <node id>              # on the edge, if the node is still listed in docker node ls
+docker node rm --force <node id>              # on the gateway, if the node is still listed in docker node ls
 ```
 
 Then apply the node's services again (their compose in git no longer has the overlay after a revert). Only leave the
-swarm spaas created (`swarm.clusterId` in `cluster.yml`); `leave --force` on the edge also removes swarm services
+swarm spaas created (`swarm.clusterId` in `cluster.yml`); `leave --force` on the gateway also removes swarm services
 created there.
 
 ## Recovery without the controller
 
 Everything needed to rebuild is in the git repository plus a *recovery key*. All `*.age` files are encrypted for the
-cluster key (`/opt/spaas/_data/keys/age.key`) and for every recovery key listed in `cluster/recipients.txt`
+cluster key (`/apps/spaas/_data/keys/age.key`) and for every recovery key listed in `cluster/recipients.txt`
 (`# recovery: <label>`). Add recovery keys in Settings → Secrets; they are plain age X25519 recipients (`age1…`) whose
 private key you keep offline. Plugin recipients (e.g. `age1yubikey1…`) are not supported.
 
@@ -104,9 +104,9 @@ age -d -i recovery.key secrets/restic/<svc>.age > restic.pass  # restic password
 age -d -i recovery.key secrets/backup-admin.age > target.env   # backup target credentials (KEY=VALUE lines)
 ```
 
-The cluster key on the edge works the same way (`age -d -i /opt/spaas/_data/keys/age.key …`).
+The cluster key on the gateway works the same way (`age -d -i /apps/spaas/_data/keys/age.key …`).
 
-To rebuild a controller, install a new edge ([Install](install.md#manual-install-without-the-script)) pointing at the
+To rebuild a controller, install a new gateway ([Install](install.md#manual-install-without-the-script)) pointing at the
 same repository with a copy of the old `age.key`, or add the new controller's key as a recipient and re-encrypt.
 
 ## Restoring a backup by hand
@@ -133,7 +133,7 @@ service. Prefer the restore in the GUI whenever the controller runs: it makes a 
 
 ## Metrics database
 
-Metrics are in `metrics.db` next to `spaas.db` in `/opt/spaas/_data/state/`. It can be deleted without losing cluster
+Metrics are in `metrics.db` next to `spaas.db` in `/apps/spaas/_data/state/`. It can be deleted without losing cluster
 state (only graph history is lost); the controller creates it again at startup. Roughly 0.3 MB per series (node,
 container or domain) for 24 hours at full resolution and 1.5 MB per series for 90 days of 5-minute averages; limits
 are 5000 container series and 2000 domain series (`spaas.metrics.max-series`, `spaas.metrics.max-host-series`). Below
@@ -143,7 +143,7 @@ old file after checking it.
 
 ## Limitations
 
-- Traffic series per domain (Traffic page) assume a single edge node.
+- Traffic series per domain (Traffic page) assume a single gateway.
 - Commands to nodes always go over SSH; a node unreachable over SSH cannot be managed, even in agent mode.
 - While the controller is down, nothing is applied from git, and backups keep running on the nodes (`spaas-node`) on
   their last installed schedule.

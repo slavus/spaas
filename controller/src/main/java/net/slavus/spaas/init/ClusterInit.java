@@ -44,7 +44,8 @@ import org.eclipse.jgit.transport.URIish;
  */
 public final class ClusterInit {
 
-    static final String EDGE = "edge";
+    /** Ime prvog noda (gatewaya) nove instalacije; postojeći klasteri zadržavaju svoje ({@code edgeNode}). */
+    public static final String EDGE = "gateway";
     static final String COMMIT_MESSAGE = "spaas: init klastera";
     private static final String AUTHOR = "spaas";
 
@@ -115,9 +116,9 @@ public final class ClusterInit {
                 edgeHostKey = SshNodeExecutor.fingerprint(probe.probe(o.edgeAddress(), o.edgePort()));
                 if (o.edgeHostKeysAllowed().isEmpty()) {
                     // bez TOFU-a: otisak se ispiše, a prihvaća se tek kad ga operater potvrdi zastavicom
-                    String why = "host ključ edge noda " + o.edgeAddress() + ":" + o.edgePort() + " nije potvrđen";
-                    out.println("Greška: " + why + ". Edge je ponudio ključ s otiskom " + edgeHostKey + ".");
-                    out.println("Na edge nodeu usporedi ga s otiscima ključeva hosta:");
+                    String why = "host ključ gatewaya " + o.edgeAddress() + ":" + o.edgePort() + " nije potvrđen";
+                    out.println("Greška: " + why + ". Gateway je ponudio ključ s otiskom " + edgeHostKey + ".");
+                    out.println("Na gatewayu usporedi ga s otiscima ključeva hosta:");
                     out.println("  for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf \"$f\"; done");
                     out.println("i ponovi init s --edge-host-keys " + edgeHostKey + " (više otisaka odvoji zarezom)."
                             + " Ništa nije promijenjeno.");
@@ -126,7 +127,7 @@ public final class ClusterInit {
             }
             if (!o.edgeHostKeysAllowed().isEmpty() && !o.edgeHostKeysAllowed().contains(edgeHostKey)) {
                 // bez TOFU-a: ključ koji je edge ponudio nije nijedan od ključeva iz /etc/ssh hosta
-                String why = "host ključ edge noda " + o.edgeAddress() + ":" + o.edgePort() + " (" + edgeHostKey
+                String why = "host ključ gatewaya " + o.edgeAddress() + ":" + o.edgePort() + " (" + edgeHostKey
                         + ") nije među ključevima hosta (" + String.join(", ", o.edgeHostKeysAllowed()) + ")";
                 out.println("Greška: " + why + ". Ništa nije promijenjeno.");
                 return new Result(EXIT_ERROR, null, publicKey, why, null);
@@ -139,8 +140,9 @@ public final class ClusterInit {
                     o.acmeEmail(),
                     o.dnsProvider(),
                     o.tlsInternal() ? ClusterConfig.TlsMode.INTERNAL : ClusterConfig.TlsMode.DNS,
-                    null, EDGE, null, true, o.language(), null, 0)
-                    .withFormatVersion(RepoFormat.CURRENT);
+                    null, EDGE, ClusterConfig.DEFAULT_BASE_PATH, true, o.language(), null, 0)
+                    .withFormatVersion(RepoFormat.CURRENT)
+                    .withGatewayNetwork(ClusterConfig.DEFAULT_GATEWAY_NETWORK);
             NodeConfig edge = new NodeConfig(EDGE, o.edgeAddress(), o.edgePort(), "root", edgeHostKey, null, null,
                     null, NodeConfig.Mode.SSH, o.basePath(), null, null, null, null, null, null, null, null, null, null,
                     null, null, null, null, null, null, o.publicAddress());
@@ -168,7 +170,7 @@ public final class ClusterInit {
             writePushedMarker(stateDir, repo, commit, age.recipient());
             out.println("Klaster " + cluster.baseDomain() + " je inicijaliziran i pushan u " + repo + ".");
             printKeyInstructions(out, sshKey, o.edgeAddress());
-            out.println("Otisak host ključa edge noda (" + o.edgeAddress() + ":" + o.edgePort() + "): " + edgeHostKey);
+            out.println("Otisak host ključa gatewaya (" + o.edgeAddress() + ":" + o.edgePort() + "): " + edgeHostKey);
             return new Result(EXIT_OK, commit, publicKey, null, new String(caddyfile, StandardCharsets.UTF_8));
         } catch (IOException e) {
             out.println("Greška: " + e.getMessage());
@@ -295,7 +297,7 @@ public final class ClusterInit {
         out.println("Javni SSH ključ kontrolera:");
         out.println("  " + publicKey + " spaas");
         out.println("Dodaj ga:");
-        out.println("  1. u ~/.ssh/authorized_keys korisnika root na edge nodeu"
+        out.println("  1. u ~/.ssh/authorized_keys korisnika root na gatewayu"
                 + (edgeAddress == null ? "" : " (" + edgeAddress + ")") + " i na svakom sljedećem nodeu,");
         out.println("  2. u git repo kao deploy key s pravom pisanja.");
     }

@@ -67,8 +67,8 @@ public final class CaddyDrift {
     public static final String GENERATED = "generirani dio se iscrtava iz app.yml i ruta; premjesti izmjenu u ručni dio"
             + " ili pregazi";
     static final String UNKNOWN_BASELINE = "! osnovica nepoznata: kontroler nema sažetak zadnje primjene Caddyfilea, pa"
-            + " se edge uspoređuje s iscrtavanjem iz gita";
-    static final String MISSING = "datoteka nedostaje na edgeu";
+            + " se gateway uspoređuje s iscrtavanjem iz gita";
+    static final String MISSING = "datoteka nedostaje na gatewayu";
     static final String AUDIT_OVERWRITE = "drift Caddyfilea pregažen";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
@@ -139,7 +139,7 @@ public final class CaddyDrift {
         String conf = root + "/conf";
         ExecResult r = edge.exec(listCommand(conf), TIMEOUT);
         if (!r.ok()) {
-            throw new IllegalStateException("Popis " + conf + " na edgeu nije uspio: "
+            throw new IllegalStateException("Popis " + conf + " na gatewayu nije uspio: "
                     + (r.stderr().isBlank() ? "izlaz " + r.exitCode() : r.stderr().strip()));
         }
         Map<String, String> sums = new LinkedHashMap<>();
@@ -271,7 +271,7 @@ public final class CaddyDrift {
     }
 
     static final String SECRET = " (tajna)";
-    static final String EXTRA = "datoteka postoji samo na edgeu (nije u gitu); Caddyfile je može uvoziti";
+    static final String EXTRA = "datoteka postoji samo na gatewayu (nije u gitu); Caddyfile je može uvoziti";
 
     // ---------------------------------------------------------------- prihvaćanje
 
@@ -296,7 +296,7 @@ public final class CaddyDrift {
         }
         if (applyState.caddyPending() && !revertUnapplied) {
             throw new ValidationException(List.of(new Violation(NOT_APPLIED_CODE, null, "Caddyfile iz gita (noviji"
-                    + " commit) još nije primijenjen na edgeu " + edgeName + "; prihvaćanje stanja edgea poništilo bi"
+                    + " commit) još nije primijenjen na gatewayu " + edgeName + "; prihvaćanje stanja gatewaya poništilo bi"
                     + " ručni dio i conf datoteke iz tog commita. Pričekaj primjenu ili izričito potvrdi"
                     + " poništavanje.")));
         }
@@ -309,7 +309,7 @@ public final class CaddyDrift {
         if (!r.manualOnly()) {
             // ni conf datoteke same: sljedeća primjena iz gita bi tiho pregazila izmjenu generiranog dijela
             throw new ValidationException(List.of(new Violation(GENERATED_CODE, null,
-                    "Caddyfile na edgeu " + edgeName + " se ne može prihvatiti u git: " + GENERATED)));
+                    "Caddyfile na gatewayu " + edgeName + " se ne može prihvatiti u git: " + GENERATED)));
         }
         Set<String> selected = files;
         if (files == null || files.isEmpty()) {
@@ -321,7 +321,7 @@ public final class CaddyDrift {
                 }
             }
             if (selected.isEmpty()) {
-                throw new ValidationException(List.of(new Violation(ConfSecrets.CODE, null, "Na edgeu " + edgeName
+                throw new ValidationException(List.of(new Violation(ConfSecrets.CODE, null, "Na gatewayu " + edgeName
                         + " odstupaju samo datoteke koje ne idu u git (privatni ključ ili nije Caddy konfiguracija);"
                         + " samo pregazi")));
             }
@@ -342,12 +342,12 @@ public final class CaddyDrift {
             }
             String secret = secretReason(f, actual, r.expected().containsKey(f));
             if (secret != null) {
-                throw new ValidationException(List.of(new Violation(ConfSecrets.CODE, null, f + " na edgeu " + secret
+                throw new ValidationException(List.of(new Violation(ConfSecrets.CODE, null, f + " na gatewayu " + secret
                         + ". Odznači je ili pregazi.")));
             }
             if (actual == null) {
                 throw new ValidationException(List.of(new Violation("CADDY_CONF_MISSING_ON_EDGE", null, f
-                        + " nedostaje na edgeu; brisanje datoteke iz gita se ne prihvaća odavde (pregazi ili je obriši"
+                        + " nedostaje na gatewayu; brisanje datoteke iz gita se ne prihvaća odavde (pregazi ili je obriši"
                         + " u gitu)")));
             }
             text(f, null, actual);
@@ -375,7 +375,7 @@ public final class CaddyDrift {
                     .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes));
         } catch (CharacterCodingException e) {
             throw new ValidationException(List.of(new Violation("CADDY_DRIFT_NOT_TEXT", null, name
-                    + " na edgeu nije tekst (UTF-8), pa se ne prihvaća u git")));
+                    + " na gatewayu nije tekst (UTF-8), pa se ne prihvaća u git")));
         }
         return value;
     }
@@ -428,7 +428,7 @@ public final class CaddyDrift {
         String fw = applyState.edgeFirewallReady()
                 ? EdgeFirewall.applyPendingHeld(git, executors, nodeOps, applyState, edgeName) : null;
         if (kept.isEmpty()) return fw;
-        String note = "Na edgeu ostaju datoteke s imenom koje kontroler ne briše (obriši ih ručno): "
+        String note = "Na gatewayu ostaju datoteke s imenom koje kontroler ne briše (obriši ih ručno): "
                 + String.join(", ", kept);
         return fw == null ? note : fw + "; " + note;
     }
@@ -451,7 +451,7 @@ public final class CaddyDrift {
 
     private static void requireEdge(ClusterState state, String edgeName) {
         if (!state.cluster().edgeNode().equals(edgeName) || state.nodes().get(edgeName) == null) {
-            throw new IllegalArgumentException("Node " + edgeName + " nije edge klastera ("
+            throw new IllegalArgumentException("Node " + edgeName + " nije gateway klastera ("
                     + state.cluster().edgeNode() + ")");
         }
     }

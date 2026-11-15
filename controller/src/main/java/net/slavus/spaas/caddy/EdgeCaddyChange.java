@@ -143,7 +143,7 @@ public final class EdgeCaddyChange {
         String[] notice = {null};
         String err = applyCaddy(state, r, conf, notice);
         if (err != null) {
-            return applyState.edgeFirewallPending() ? err + "; vatrozid edgea čeka primjenu nakon Caddyja" : err;
+            return applyState.edgeFirewallPending() ? err + "; vatrozid gatewaya čeka primjenu nakon Caddyja" : err;
         }
         String skipped = l4Required ? notice[0] : null;
         if (!applyState.edgeFirewallPending()) return skipped;
@@ -153,7 +153,7 @@ public final class EdgeCaddyChange {
             if (fwErr == null) applyState.setEdgeFirewallPending(false);
             return fwErr == null ? skipped : fwErr;
         } catch (RuntimeException e) {
-            return "Vatrozid edgea nije primijenjen: " + e.getMessage();
+            return "Vatrozid gatewaya nije primijenjen: " + e.getMessage();
         }
     }
 
@@ -166,7 +166,7 @@ public final class EdgeCaddyChange {
         NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
         if (edge == null) {
             applyState.setCaddyPending(true);
-            return "Edge node ne postoji u nodes/: " + state.cluster().edgeNode();
+            return "Gateway ne postoji u nodes/: " + state.cluster().edgeNode();
         }
         DeployResult d;
         try (NodeExecutor ex = executors.forNode(edge.name())) {

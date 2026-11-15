@@ -55,7 +55,8 @@ public class CaddyTakeover {
     static final String FALLBACK_DIR = "spaas-caddy";
     /** Opcije koje spaas sam generira u globalnom bloku; stare vrijednosti se ne prenose ni kao komentar. */
     private static final Set<String> GENERATED_OPTIONS = Set.of("admin", "metrics");
-    private static final Set<String> SKIPPED_NETWORKS = Set.of("edge", "bridge", "host", "none");
+    private static final Set<String> SKIPPED_NETWORKS = Set.of(ClusterConfig.LEGACY_GATEWAY_NETWORK,
+            ClusterConfig.DEFAULT_GATEWAY_NETWORK, "bridge", "host", "none");
     private static final Set<String> SECRET_DIRECTIVES = Set.of("token", "password", "secret", "key");
     /** Portovi koje spaas Caddy uvijek objavljuje. */
     private static final Set<String> DEFAULT_PORTS = Set.of("80:80", "443:443", "443:443/udp");
@@ -181,7 +182,7 @@ public class CaddyTakeover {
         ClusterState state = RepoLock.run(() -> ClusterState.load(git));
         requireEdge(state, node);
         if (state.cluster().caddy() != null && state.cluster().caddy().takenOver()) {
-            throw violation("CADDY_ALREADY_TAKEN_OVER", "Caddy na edge nodeu je već preuzet; nema što prekinuti");
+            throw violation("CADDY_ALREADY_TAKEN_OVER", "Caddy na gatewayu je već preuzet; nema što prekinuti");
         }
         String base = edgeNode(state).basePath();
         String[] saved;
@@ -253,7 +254,7 @@ public class CaddyTakeover {
         ClusterState state = RepoLock.run(() -> ClusterState.load(git));
         ClusterConfig c = state.cluster();
         if (c.caddy() != null && c.caddy().takenOver()) {
-            throw violation("CADDY_ALREADY_TAKEN_OVER", "Caddy na edge nodeu je već preuzet");
+            throw violation("CADDY_ALREADY_TAKEN_OVER", "Caddy na gatewayu je već preuzet");
         }
         NodeConfig edge = edgeNode(state);
         List<ProxyInfo> candidates = r.proxies().stream()
@@ -540,7 +541,7 @@ public class CaddyTakeover {
          * prekida prije zaustavljanja.
          */
         private boolean ensureImage() {
-            JobStep s = job.step("Image " + net.slavus.spaas.SpaasImages.caddy() + " na edgeu");
+            JobStep s = job.step("Image " + net.slavus.spaas.SpaasImages.caddy() + " na gatewayu");
             try {
                 s.ok(net.slavus.spaas.caddy.CaddyImageUpgrade.ensureImage(ex, job::log));
                 return true;
@@ -558,7 +559,8 @@ public class CaddyTakeover {
                 Set<String> dirs = new LinkedHashSet<>(List.of(conf, data, root + "/_data/config"));
                 p.importFiles().keySet().forEach(rel -> dirs.add(parent(conf + "/" + rel)));
                 must(s, "mkdir -p " + String.join(" ", dirs.stream().map(d -> quote(d)).toList()), TIMEOUT);
-                must(s, "docker network inspect edge >/dev/null 2>&1 || docker network create edge", TIMEOUT);
+                String gw = state.cluster().gatewayNetworkName();
+                must(s, "docker network inspect " + gw + " >/dev/null 2>&1 || docker network create " + gw, TIMEOUT);
 
                 copyOldData(s, data);
                 writeEnv(root + "/.env");
@@ -566,7 +568,7 @@ public class CaddyTakeover {
                     put(conf + "/" + e.getKey(), e.getValue(), "0644");
                 }
                 put(conf + "/Caddyfile", caddyfile, "0644");
-                byte[] compose = caddyCompose(p.dir(), p.networks(), p.extraPorts(), p.extraMounts());
+                byte[] compose = caddyCompose(p.dir(), gw, p.networks(), p.extraPorts(), p.extraMounts());
                 if (net.slavus.spaas.caddy.CaddyCompose.onOverlay(state.cluster())) {
                     // Swarm: upstreami ne-edge nodeova su na overlayu (kao dodatna mreža starog Caddyja)
                     compose = net.slavus.spaas.caddy.CaddyCompose.withNetwork(
@@ -574,7 +576,7 @@ public class CaddyTakeover {
                             true).getBytes(StandardCharsets.UTF_8);
                 }
                 put(composePath, compose, "0644");
-                s.ok(composePath + " (mreže: " + String.join(", ", networksOf(p)) + ")");
+                s.ok(composePath + " (mreže: " + String.join(", ", networksOf(gw, p)) + ")");
                 return true;
             } catch (StepFailed e) {
                 restoreFiles();
@@ -901,7 +903,7 @@ public class CaddyTakeover {
      * uz mrežu {@code edge} i dodatne vanjske mreže starog Caddyja.
      */
     static byte[] caddyCompose(String dir, List<String> extraNetworks) {
-        return caddyCompose(dir, extraNetworks, List.of(), List.of());
+        return caddyCompose(dir, ClusterConfig.LEGACY_GATEWAY_NETWORK, extraNetworks, List.of(), List.of());
     }
 
     /**
@@ -910,8 +912,14 @@ public class CaddyTakeover {
      */
     static byte[] caddyCompose(String dir, List<String> extraNetworks, List<String> extraPorts,
             List<String> extraMounts) {
+        return caddyCompose(dir, ClusterConfig.LEGACY_GATEWAY_NETWORK, extraNetworks, extraPorts, extraMounts);
+    }
+
+    /** Kao gore, s mrežom gatewaya klastera {@code gw} ({@code spaas-network} ili stara {@code edge}). */
+    static byte[] caddyCompose(String dir, String gw, List<String> extraNetworks, List<String> extraPorts,
+            List<String> extraMounts) {
         StringBuilder sb = new StringBuilder();
-        sb.append("# Caddy na edge nodeu. Caddyfile generira kontroler u ./conf/Caddyfile.\n");
+        sb.append("# Caddy na gatewayu. Caddyfile generira kontroler u ./conf/Caddyfile.\n");
         sb.append("# Admin API sluša samo na localhost:2019 unutar kontejnera; port 2019 se namjerno ne objavljuje.\n");
         sb.append("name: ").append(dir).append("\n\n");
         sb.append("services:\n  caddy:\n    image: ").append(net.slavus.spaas.SpaasImages.caddy())
@@ -931,11 +939,11 @@ public class CaddyTakeover {
             String source = m.substring(0, m.indexOf(':'));
             if (!source.startsWith("/")) volumes.add(source);
         }
-        sb.append("    networks:\n      - edge\n");
+        sb.append("    networks:\n      - ").append(gw).append("\n");
         for (String n : extraNetworks) {
             sb.append("      - \"").append(n).append("\"\n");
         }
-        sb.append("\nnetworks:\n  edge:\n    external: true\n");
+        sb.append("\nnetworks:\n  ").append(gw).append(":\n    external: true\n");
         for (String n : extraNetworks) {
             sb.append("  \"").append(n).append("\":\n    external: true\n");
         }
@@ -950,8 +958,8 @@ public class CaddyTakeover {
 
     // ---- statičke pomoćne ----
 
-    private static List<String> networksOf(TakeoverPlan p) {
-        List<String> all = new ArrayList<>(List.of("edge"));
+    private static List<String> networksOf(String gw, TakeoverPlan p) {
+        List<String> all = new ArrayList<>(List.of(gw));
         all.addAll(p.networks());
         return all;
     }
@@ -1092,7 +1100,7 @@ public class CaddyTakeover {
             throw new jakarta.ws.rs.NotFoundException();
         }
         if (!node.equals(state.cluster().edgeNode())) {
-            throw violation("NOT_EDGE_NODE", "Caddy se preuzima samo na edge nodeu (" + state.cluster().edgeNode()
+            throw violation("NOT_EDGE_NODE", "Caddy se preuzima samo na gatewayu (" + state.cluster().edgeNode()
                     + "), ne na " + node);
         }
     }
@@ -1100,7 +1108,7 @@ public class CaddyTakeover {
     private static NodeConfig edgeNode(ClusterState state) {
         NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
         if (edge == null) {
-            throw new IllegalStateException("Edge node ne postoji u nodes/: " + state.cluster().edgeNode());
+            throw new IllegalStateException("Gateway ne postoji u nodes/: " + state.cluster().edgeNode());
         }
         return edge;
     }

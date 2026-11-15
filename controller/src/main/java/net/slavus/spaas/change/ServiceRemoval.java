@@ -318,9 +318,9 @@ public class ServiceRemoval {
 
                 // vatrozid edgea (L4 portovi servisa), nakon Caddyja; neuspjeh ostaje na čekanju za watcher
                 if (applyState.edgeFirewallPending() && !applyState.caddyPending()) {
-                    afterCommit(job, "Vatrozid edgea (L4 portovi)", remaining, "vatrozid edgea (čeka)", () -> {
+                    afterCommit(job, "Vatrozid gatewaya (L4 portovi)", remaining, "vatrozid gatewaya (čeka)", () -> {
                         String edgeName = removal.state().cluster().edgeNode();
-                        String err = nodeOps.hold(edgeName, "vatrozid edgea (L4 portovi)", () -> {
+                        String err = nodeOps.hold(edgeName, "vatrozid gatewaya (L4 portovi)", () -> {
                             try (NodeExecutor edgeEx = executors.forNode(edgeName)) {
                                 return net.slavus.spaas.caddy.EdgeFirewall.applyPending(git, edgeEx, edgeName);
                             }
@@ -505,7 +505,7 @@ public class ServiceRemoval {
         ClusterConfig c = r.state().cluster();
         NodeConfig edge = r.state().nodes().get(c.edgeNode());
         if (edge == null) {
-            return "Edge node ne postoji u nodes/: " + c.edgeNode();
+            return "Gateway ne postoji u nodes/: " + c.edgeNode();
         }
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
             DeployResult d = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyDir(), r.caddyfile(),

@@ -224,7 +224,7 @@
 			<div class="rd">
 				<small>{t('node.diskNaslov')}</small>
 				<span class="v">{node.hw?.diskGb ?? '?'}<em>G</em></span>
-				<small class="sub">{node.basePath ?? '/services'}</small>
+				<small class="sub">{node.basePath ?? session.status?.basePath ?? '/apps'}</small>
 			</div>
 		{/if}
 		<div class="ear"></div>
@@ -241,7 +241,7 @@
 			<dt>{t('node.wgIp')}</dt>
 			<dd>{node.wgIp ?? t('node.nema')}</dd>
 			<dt>{t('node.putanja')}</dt>
-			<dd>{node.basePath ?? '/services'}</dd>
+			<dd>{node.basePath ?? session.status?.basePath ?? '/apps'}</dd>
 			<dt>{t('node.oznake')}</dt>
 			<dd class="chips">{#each labelChips(node.labels) as l (l)}<Chip variant="ghost">{l}</Chip>{:else}<span class="mu">{t('node.nema')}</span>{/each}</dd>
 			{#if metrics && (metrics.rxBps != null || metrics.txBps != null)}

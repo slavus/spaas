@@ -1,20 +1,22 @@
 ---
-title: Add a second node
-description: Add a fresh VPS to a spaas cluster. spaas installs Docker, hardens SSH, sets up the firewall and WireGuard, then runs services on it.
+title: Add a worker
+description: Add a fresh VPS to a one-server spaas setup as a worker. spaas installs Docker, hardens SSH, sets up the firewall and WireGuard, then runs services on it.
+sidebar:
+  order: 2
 ---
-import Cost from '../../../components/Cost.astro';
+import Servers from '../../../components/Servers.astro';
 import Screen from '../../../components/Screen.astro';
 
 ## Goal
 
-The first node is getting full. You rent a second VPS and want it to run services, prepared the same way as the
-first, without a checklist.
+You started on [one server](/spaas/examples/one-server/) and it is getting full. You rent a second VPS and want it to
+run services as a worker, prepared by spaas, without a checklist.
 
-## Cost
+## Servers
 
-The edge and two nodes, the cluster from the front page:
+The gateway you started with, plus one worker:
 
-<Cost nodes={['edge', 'node-1', 'node-2']} />
+<Servers servers={['gateway', 'worker-1']} />
 
 ## Steps
 
@@ -27,7 +29,7 @@ The edge and two nodes, the cluster from the front page:
    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
    ```
 
-3. **Next**. Pick the profiles. `base` is always first; add `small` for a node with 16 GB of RAM or less and
+3. **Next**. Pick the profiles. `base` is always first; add `small` for a server with 16 GB of RAM or less and
    `db` for one that runs databases. The right side shows the generated `bootstrap/<node>.sh`.
 
    <Screen id="node-profiles" />
@@ -36,11 +38,14 @@ The edge and two nodes, the cluster from the front page:
    hardens sshd, sets up fail2ban, the firewall and WireGuard, then `spaas-node`. If a step fails,
    **Resume provisioning** continues from that step.
 
+5. New services can now go to the worker in **3. Placement**. To move one that already runs on the gateway, open it,
+   then **Move** in its **Settings** tab. Moving copies the data through the offsite backup target, so set one first.
+
 ## What you get
 
 - `nodes/<node>.yml` and `bootstrap/<node>.sh` in git; the script can also be run by hand;
 - password login off, only the controller's key and the cluster's keys work, and the host key pinned in git;
 - the firewall policy `deny`: SSH and WireGuard open, everything else only over `wg0`;
-- the node on the overview with its front panel and charts, ready to take services.
+- the worker on the overview with its front panel and charts, ready to take services.
 
-More in [Nodes](/spaas/docs/guide/nodes/) and [Node profiles](/spaas/docs/guide/profiles/).
+Next: [a dedicated gateway](/spaas/examples/dedicated-gateway/). More in [Nodes](/spaas/docs/guide/nodes/) and [Node profiles](/spaas/docs/guide/profiles/).

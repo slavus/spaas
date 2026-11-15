@@ -348,7 +348,7 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
                 }
                 if (!clock.instant().isBefore(p.deadline())) {
                     String reason = failAll(t, requests, missing, "Certifikat nije stigao u " + WAIT.toMinutes()
-                            + " min; servis nije pokrenut. Provjeri da DNS imena pokazuje na edge (HTTP-01), postavke"
+                            + " min; servis nije pokrenut. Provjeri da DNS imena pokazuje na gateway (HTTP-01), postavke"
                             + " DNS providera i ACME ograničenja (rate limit)");
                     finish(service, node);
                     return reason;
@@ -470,7 +470,7 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
                 pair = source.read(edge, e, name);
             } catch (RuntimeException err) {
                 if (!mayReload && deliveredValid(node, t, r)) continue; // važeći par već na nodeu: bez odgode
-                error(t, name, row, "Čitanje certifikata s edgea nije uspjelo: " + err.getMessage());
+                error(t, name, row, "Čitanje certifikata s gatewaya nije uspjelo: " + err.getMessage());
                 missing.add(r.container());
                 continue;
             }
@@ -676,14 +676,14 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
             return bounded(f.get(max.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS), deadline);
         } catch (java.util.concurrent.TimeoutException e) {
             f.thenAccept(NodeExecutor::close);
-            throw new IllegalStateException("Edge " + node + " nije odgovorio u " + max.toSeconds() + " s");
+            throw new IllegalStateException("Gateway " + node + " nije odgovorio u " + max.toSeconds() + " s");
         } catch (java.util.concurrent.ExecutionException e) {
             throw e.getCause() instanceof RuntimeException re ? re
-                    : new IllegalStateException("Spajanje na edge " + node + " nije uspjelo", e.getCause());
+                    : new IllegalStateException("Spajanje na gateway " + node + " nije uspjelo", e.getCause());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             f.thenAccept(NodeExecutor::close);
-            throw new IllegalStateException("Spajanje na edge prekinuto", e);
+            throw new IllegalStateException("Spajanje na gateway prekinuto", e);
         }
     }
 
@@ -695,7 +695,7 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
         return new NodeExecutor() {
             private Duration left(Duration timeout) {
                 long rest = deadline - System.nanoTime();
-                if (rest <= 0) throw new IllegalStateException("Rok za čitanje s edgea je istekao");
+                if (rest <= 0) throw new IllegalStateException("Rok za čitanje s gatewaya je istekao");
                 return min(timeout, Duration.ofNanos(Math.max(1, rest / 2)));
             }
 
@@ -711,7 +711,7 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
 
             @Override
             public void write(String path, byte[] content, String mode) {
-                throw new UnsupportedOperationException("edge se u kuki samo čita");
+                throw new UnsupportedOperationException("gateway se u kuki samo čita");
             }
 
             @Override
@@ -823,7 +823,7 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
         private static Edge edge(ClusterState st) {
             ClusterConfig c = st.cluster();
             NodeConfig e = st.nodes().get(c.edgeNode());
-            if (e == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + c.edgeNode());
+            if (e == null) throw new IllegalStateException("Gateway node ne postoji u nodes/: " + c.edgeNode());
             return new Edge(e.name(), CaddyCertSource.certificatesDir(basePath(e, c), c.caddyDir()),
                     c.tlsMode() == ClusterConfig.TlsMode.INTERNAL);
         }

@@ -7,7 +7,7 @@ services:
       - source: nginx_conf
         target: /etc/nginx/nginx.conf
     depends_on: [lemmy, lemmy-ui]
-    networks: [internal, edge]
+    networks: [internal, spaas-network]
     labels:
       spaas.backup: none
     deploy:
@@ -141,5 +141,5 @@ configs:
       }
 networks:
   internal: {}
-  edge:
+  spaas-network:
     external: true

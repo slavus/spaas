@@ -18,13 +18,13 @@ From left to right:
 
 ## The overview
 
-![The overview page with the cluster topology: Caddy on the edge routing to two nodes over WireGuard.](screen:topology)
+![The overview page with the cluster topology: Caddy on the gateway routing to two nodes over WireGuard.](screen:topology)
 
 The top of the overview is **needs attention**: drift, failed applies, nodes over a threshold, late backups, expiring
 certificates. When it is empty it says so. Below are the topology, the busiest nodes, the top routes by traffic and
 the latest commits.
 
-The topology draws the edge with Caddy, every node and every service. A yellow frame is drift, orange needs attention,
+The topology draws the gateway with Caddy, every node and every service. A yellow frame is drift, orange needs attention,
 a dashed frame is an adopted service that is not converted yet, and a red node frame means the node is unreachable or
 over a threshold. Filter it to **exposed** services or to those that need attention.
 

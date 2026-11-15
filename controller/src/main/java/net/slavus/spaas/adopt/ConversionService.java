@@ -181,11 +181,12 @@ public class ConversionService {
             throw new jakarta.ws.rs.NotFoundException();
         }
         ClusterConfig c = state.cluster();
+        net.slavus.spaas.change.ReservedNames.check(svc, c);
         if (!ComposeCmd.isAdopted(spec)) {
             throw violation("SERVICE_NOT_UNMANAGED", "Servis " + svc + " nije preuzet ili je već usklađen");
         }
         if (c.caddy() == null || !c.caddy().takenOver()) {
-            throw violation("CADDY_NOT_TAKEN_OVER", "Caddy na edge nodeu nije preuzet; najprije ga preuzmi");
+            throw violation("CADDY_NOT_TAKEN_OVER", "Caddy na gatewayu nije preuzet; najprije ga preuzmi");
         }
         NodeConfig node = state.nodes().get(spec.node());
         ServiceSpec.Adoption a = spec.adoption();
@@ -222,7 +223,7 @@ public class ConversionService {
         }
         ImportResult imp;
         try {
-            imp = ComposeImporter.importCompose(n.compose(), svc);
+            imp = ComposeImporter.importCompose(n.compose(), svc, null, c.gatewayNetworkName());
         } catch (RuntimeException e) {
             throw violation("COMPOSE_INVALID", "Spojeni compose nije moguće uvesti: " + e.getMessage());
         }
@@ -263,11 +264,11 @@ public class ConversionService {
         n.ports().values().forEach(ports -> ports.forEach(entry -> ownPorts.addAll(HostPorts.hostPorts(entry))));
         Integer hostPort = remote && dom != null && expose != null && node.wgIp() != null
                 ? Integer.valueOf(HostPorts.allocate(state, node.name(), ownPorts)) : null;
-        setNetworks(root, exposedName, !remote);
+        setNetworks(root, exposedName, !remote, c.gatewayNetworkName());
         if (hostPort != null) {
             publishOnWg(root, exposedName, node.wgIp() + ":" + hostPort + ":" + expose.port());
             notes.add("Kontejner " + exposedName + " objavljuje " + node.wgIp() + ":" + hostPort + ":" + expose.port()
-                    + " (samo na wg IP-u noda " + node.name() + "); Caddy na edge nodeu dolazi na tu adresu.");
+                    + " (samo na wg IP-u noda " + node.name() + "); Caddy na gatewayu dolazi na tu adresu.");
         }
         byte[] managed = writeYaml(root);
         List<String> originalPorts = exposedName == null ? List.of()
@@ -298,7 +299,7 @@ public class ConversionService {
             managed = net.slavus.spaas.change.ChangeService.withOverlay(net.slavus.spaas.compose.ComposeFile.parse(managed),
                     c.swarmSettings().overlay(), exposedName).toYaml();
             notes.add("Kontejner " + exposedName + " je na mreži " + c.swarmSettings().overlay() + " (Swarm); Caddy na"
-                    + " edgeu do njega dolazi preko overlaya, a objava na wg IP-u ostaje.");
+                    + " gatewayu do njega dolazi preko overlaya, a objava na wg IP-u ostaje.");
             ChangeChecks.requireSwarmMember(managedSpec, state, node);
         }
         ChangeChecks.validateCompose(managed, managedSpec, state, node);
@@ -370,7 +371,7 @@ public class ConversionService {
             if (!c.equals(exposed)) {
                 internal.putIfAbsent(u.site() + "|" + u.host(), new Violation("MANUAL_ROUTE_TO_INTERNAL", null,
                         "Ručna ruta " + u.site() + " vodi na kontejner " + u.host() + ", koji nakon usklađivanja"
-                                + " nije na mreži edge (samo internal); izloži taj kontejner ili ukloni rutu"));
+                                + " nije na mreži gatewaya (samo internal); izloži taj kontejner ili ukloni rutu"));
             } else {
                 String fresh = svc + "-" + c + "-1";
                 if (!u.host().equals(fresh)) renames.put(u.host(), fresh);
@@ -380,9 +381,9 @@ public class ConversionService {
         if (dom == null) {
             notes.add("Servis se usklađuje bez domene, pa nema generiranu rutu; njegova ručna ruta u Caddyfileu ga i"
                     + " dalje poslužuje. Domena može biti poddomena od " + baseDomain + " ili vlastita domena (vlastiti"
-                    + " blok u Caddyfileu i certifikat; DNS mora pokazivati na edge).");
+                    + " blok u Caddyfileu i certifikat; DNS mora pokazivati na gateway).");
             served.forEach((site, container) -> notes.add("Ručna ruta " + site + " i nakon usklađivanja poslužuje"
-                    + " servis (kontejner " + container + " na mreži edge)."));
+                    + " servis (kontejner " + container + " na mreži gatewaya)."));
         }
         if (!internal.isEmpty()) {
             throw new ValidationException(List.copyOf(internal.values()));
@@ -560,7 +561,7 @@ public class ConversionService {
         static EdgeNode of(ClusterState state) {
             NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
             if (edge == null) {
-                throw new IllegalStateException("Edge node ne postoji u nodes/: " + state.cluster().edgeNode());
+                throw new IllegalStateException("Gateway ne postoji u nodes/: " + state.cluster().edgeNode());
             }
             return new EdgeNode(edge.name(), edge.basePath());
         }
@@ -1823,18 +1824,18 @@ public class ConversionService {
     }
 
     /**
-     * Samo izloženi kontejner je na mreži {@code edge} (kad je {@code edge} true); ostali samo na {@code internal}.
+     * Samo izloženi kontejner je na mreži gatewaya {@code gw} (kad je {@code edge} true); ostali samo na {@code internal}.
      * Na ne-edge nodeu ({@code edge} false) mreže edge nema.
      */
     @SuppressWarnings("unchecked")
-    private static void setNetworks(Map<String, Object> root, String exposed, boolean edge) {
+    private static void setNetworks(Map<String, Object> root, String exposed, boolean edge, String gw) {
         Map<String, Object> services = (Map<String, Object>) root.get("services");
         services.forEach((c, v) -> ((Map<String, Object>) v).put("networks",
-                edge && c.equals(exposed) ? List.of("internal", "edge") : List.of("internal")));
+                edge && c.equals(exposed) ? List.of("internal", gw) : List.of("internal")));
         Map<String, Object> nets = new LinkedHashMap<>();
         nets.put("internal", new LinkedHashMap<>());
         if (exposed != null && edge) {
-            nets.put("edge", new LinkedHashMap<>(Map.of("external", true)));
+            nets.put(gw, new LinkedHashMap<>(Map.of("external", true)));
         }
         root.put("networks", nets);
     }

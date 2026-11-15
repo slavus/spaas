@@ -2,7 +2,7 @@
 
 spaas upgrades itself from the GUI: Settings → Cluster → **spaas version** (permission `cluster.settings`). The
 controller lists newer release tags of `<prefix>/spaas-controller` from the registry (stable `x.y.z` releases only;
-checked every 6 hours and on **Refresh**). Self-upgrade needs `SPAAS_CONTROLLER_IMAGE` in `/opt/spaas/.env`, which
+checked every 6 hours and on **Refresh**). Self-upgrade needs `SPAAS_CONTROLLER_IMAGE` in `/apps/spaas/.env`, which
 `install.sh` writes; a controller installed another way shows that it cannot upgrade itself.
 
 ![The spaas version panel in cluster settings with the current version, the controller image and a newer release.](screen:self-upgrade)
@@ -20,29 +20,30 @@ Service upgrades are a different flow, described in [Service upgrades](service-u
 - the disk of the state directory has less than twice the size of `spaas.db` plus 200 MB free (`DISK_LOW`);
 - the tag is not newer (`NOT_NEWER`) or the controller image is unknown (`SELF_IMAGE_UNKNOWN`).
 
-The job then runs on the edge:
+The job then runs on the gateway:
 
 1. `docker pull` of the new controller image and a check of its label `net.slavus.spaas.repo-format`. An image whose
    repository format is older than the repository's fails with `REPO_FORMAT_OLDER`.
-2. `spaas-node` is pulled or built on the edge (the helper runs from it).
+2. `spaas-node` is pulled or built on the gateway (the helper runs from it).
 3. Port check: the ports from `SPAAS_GUI_PORT` and `SPAAS_AGENT_PORT` (default 8080 and 7080) must be free or used by
-   the current controller; otherwise `PORT_IN_USE` and nothing changes. Needs `ss` on the edge.
+   the current controller; otherwise `PORT_IN_USE` and nothing changes. Needs `ss` on the gateway.
 4. *Freeze*: from here until the controller restarts, every change request and every new job gets
    409 `RESTART_PENDING`, and the repository watcher fetches but applies nothing.
-5. Backup to `/opt/spaas/_data/state/upgrade/<id>/` (directory 0700): `spaas.db` (`VACUUM INTO`), a copy of the keys
+5. Backup to `/apps/spaas/_data/state/upgrade/<id>/` (directory 0700): `spaas.db` (`VACUUM INTO`), a copy of the keys
    directory (`keys/`) and small state files (`state/`: `setup.done`, `repo-url`, `init-pushed`,
    `remote-push-failed`, when present).
-6. The record `/opt/spaas/_data/state/self-upgrade.json` with status `pending`.
+6. The record `/apps/spaas/_data/state/self-upgrade.json` with status `pending`.
 7. The helper container is started next to the controller:
 
    ```sh
-   docker run -d --rm --name spaas-self-upgrade --network edge \
-     -v /var/run/docker.sock:/var/run/docker.sock -v /opt/spaas:/opt/spaas \
-     <prefix>/spaas-node:<NODE_TAG> spaas-self-upgrade /opt/spaas <id> <new image> <image id>
+   docker run -d --rm --name spaas-self-upgrade --network spaas-network \
+     -v /var/run/docker.sock:/var/run/docker.sock -v /apps/spaas:/apps/spaas \
+     <prefix>/spaas-node:<NODE_TAG> spaas-self-upgrade /apps/spaas <id> <new image> <image id>
    ```
 
    `<prefix>/spaas-node:<NODE_TAG>` is the node image of the running controller (`SpaasImages.node()`); the job step
-   "Image … na edgeu" names it.
+   "Image … na edgeu" names it. The network is the cluster's gateway network (`gatewayNetwork` in `cluster.yml`;
+   `edge` on clusters set up before it was renamed), and the directory is `/opt/spaas` on such older installations.
 
 Nothing changes before step 6; a failure before the helper starts lifts the freeze.
 
@@ -118,7 +119,7 @@ The last 3 directories `upgrade/<id>/` are kept (the current one is never delete
 | File | Content |
 |---|---|
 | `spaas.db` | Database before the upgrade |
-| `keys/` | Copy of `/opt/spaas/_data/keys` (incl. `known_hosts`) |
+| `keys/` | Copy of `/apps/spaas/_data/keys` (incl. `known_hosts`) |
 | `state/` | `setup.done`, `repo-url`, `init-pushed`, `remote-push-failed` (when present) |
 | `env.old`, `compose.yml.old` | Previous `.env` and `compose.yml` (root, 0600) |
 | `compose.yml.new` | Compose from the new image |
@@ -137,26 +138,26 @@ upgrade.
 ## Manual recovery
 
 Use this when the helper disappeared during an upgrade, the controller could not be stopped, or `rollbackReady` is
-false. On the edge as root:
+false. On the gateway as root:
 
-1. Read `/opt/spaas/_data/state/self-upgrade.json` (`id`, `fromImage`, `toImage`, `status`, `reason`) and
-   `/opt/spaas/_data/state/upgrade/<id>/helper.log`.
+1. Read `/apps/spaas/_data/state/self-upgrade.json` (`id`, `fromImage`, `toImage`, `status`, `reason`) and
+   `/apps/spaas/_data/state/upgrade/<id>/helper.log`.
 2. Simplest: start the helper again with the same arguments. It continues from `up -d` when `.env` already points to
    the new image and `env.old` has `fromImage`; otherwise it refuses without changing anything. The record must be
    `pending` (set it with `jq '.status="pending"'` if the controller marked it `failed`). Use the node image the
-   upgrade job used (step "Image … na edgeu"); `docker image ls '*/spaas-node'` on the edge lists it:
+   upgrade job used (step "Image … na edgeu"); `docker image ls '*/spaas-node'` on the gateway lists it:
 
    ```sh
-   docker run -d --rm --name spaas-self-upgrade --network edge \
-     -v /var/run/docker.sock:/var/run/docker.sock -v /opt/spaas:/opt/spaas \
-     <prefix>/spaas-node:<NODE_TAG> spaas-self-upgrade /opt/spaas <id> <toImage> \
+   docker run -d --rm --name spaas-self-upgrade --network spaas-network \
+     -v /var/run/docker.sock:/var/run/docker.sock -v /apps/spaas:/apps/spaas \
+     <prefix>/spaas-node:<NODE_TAG> spaas-self-upgrade /apps/spaas <id> <toImage> \
      "$(docker image inspect --format '{{.Id}}' <toImage>)"
    ```
 
 3. Or roll back by hand:
 
    ```sh
-   cd /opt/spaas
+   cd /apps/spaas
    docker compose -p spaas stop controller
    docker ps --filter label=com.docker.compose.project=spaas   # must list nothing running
    cp _data/state/upgrade/<id>/env.old .env                   # then make sure SPAAS_CONTROLLER_IMAGE=<fromImage>

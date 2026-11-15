@@ -78,9 +78,9 @@ public class ProvisionService {
         SPAAS_DIRS(BootstrapStep.SPAAS_DIRS, "Mape"),
         FULL_RUN("Cijela skripta (provjera i sažetak skripte)"),
         WIREGUARD("WireGuard"),
-        EDGE_NETWORK("Mreža edge"),
+        EDGE_NETWORK("Mreža gatewaya"),
         BACKUP("spaas-node i backup"),
-        HANDSHAKE("WireGuard handshake s edgeom"),
+        HANDSHAKE("WireGuard handshake s gatewayem"),
         SWARM("Swarm (član overlaya)"),
         FINISH("Commit: node pripremljen");
 

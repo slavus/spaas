@@ -3,7 +3,7 @@ title: spaas init
 description: Options and exit codes of spaas init, keygen and breakglass-reset, the commands of the spaas controller image.
 ---
 
-The controller image has three commands besides the server itself. Run them in `/opt/spaas` on the edge with
+The controller image has three commands besides the server itself. Run them in `/apps/spaas` on the gateway with
 `docker compose run --rm controller <command>`. `install.sh` and the setup wizard run `init` for you; you need it only for a
 [manual install](/spaas/docs/guide/install/#manual-install-without-the-script).
 
@@ -28,11 +28,11 @@ docker compose run --rm controller init \
 | `--dns-provider <id>` | `hetzner`, `cloudflare` or `route53`. Required unless `--tls internal` |
 | `--tls internal` | Certificates from Caddy's internal CA, for testing without DNS |
 | `--repo-host-key "<type> <base64>"` | The git server's SSH host key, checked by you. Required for SSH repositories |
-| `--edge-host-keys "SHA256:…,SHA256:…"` | Fingerprints the edge's SSH host key must match. Required |
-| `--edge-address <host>` | Where the controller reaches the edge over SSH. Default `host.docker.internal`, the container's host |
-| `--public-address <host>` | Public address of the edge, the WireGuard endpoint of the other nodes. Required with the default edge address |
-| `--edge-port <port>` | SSH port of the edge. Default `22` |
-| `--base-path <dir>` | Base path for services on the edge. Default `/services` |
+| `--edge-host-keys "SHA256:…,SHA256:…"` | Fingerprints the gateway's SSH host key must match. Required |
+| `--edge-address <host>` | Where the controller reaches the gateway over SSH. Default `host.docker.internal`, the container's host |
+| `--public-address <host>` | Public address of the gateway, the WireGuard endpoint of the workers. Required with the default gateway address |
+| `--edge-port <port>` | SSH port of the gateway. Default `22` |
+| `--base-path <dir>` | Base path for services on the gateway. Default `/apps` |
 | `--write-caddyfile <file>` | Also write the initial Caddyfile to this file. `install.sh` uses it to start Caddy |
 
 | Exit | Meaning |
@@ -60,5 +60,5 @@ the reset. Exit `0` on success, `1` when the database does not exist or the rese
 ## Directories
 
 The commands read the keys from `SPAAS_KEYS_DIR` (default `/data/keys`) and the state from `SPAAS_STATE_DIR`
-(default `/data/state`). In the controller compose these are `/opt/spaas/_data/keys` and `/opt/spaas/_data/state`
-on the edge.
+(default `/data/state`). In the controller compose these are `/apps/spaas/_data/keys` and `/apps/spaas/_data/state`
+on the gateway.

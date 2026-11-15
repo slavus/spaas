@@ -384,7 +384,7 @@ class NodeResourceTest {
             try (var c = ds.getConnection(); var st = c.createStatement();
                     var rs = st.executeQuery("SELECT action, object FROM audit ORDER BY rowid DESC LIMIT 1")) {
                 assertTrue(rs.next());
-                assertEquals("WireGuard edge nije sinkroniziran", rs.getString(1));
+                assertEquals("WireGuard gateway nije sinkroniziran", rs.getString(1));
                 assertTrue(rs.getString(2).startsWith("w-warn: "), rs.getString(2));
             }
         } finally {
@@ -646,6 +646,10 @@ class NodeResourceTest {
     void statusTellsGuiEdgeAndPlacementPolicy() {
         api().get("/api/status").then().statusCode(200)
                 .body("edgeNode", equalTo("edge"))
+                .body("gatewayNode", equalTo("edge"))
+                // klaster bez zapisa: stara zadana bazna putanja i mreža gatewaya
+                .body("basePath", equalTo("/services"))
+                .body("gatewayNetwork", equalTo("edge"))
                 .body("allowServicesOnEdge", equalTo(true));
     }
 

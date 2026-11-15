@@ -1,6 +1,6 @@
 # TLS certificate delivery
 
-Caddy on the edge is the only place in a cluster that obtains and renews certificates (ACME). Most services never
+Caddy on the gateway is the only place in a cluster that obtains and renews certificates (ACME). Most services never
 touch a certificate: Caddy terminates HTTPS for them, or terminates TLS on an L4 route. Some applications have to hold
 the certificate themselves. For those, spaas copies the certificate Caddy obtained to the service's node, into the
 service directory, and reloads or restarts the application after each renewal.
@@ -97,7 +97,7 @@ Nothing is reloaded or restarted when the content is the same (also not after a 
 the files on the node were changed by hand, they are delivered again, without a restart when the content matches.
 
 On the first deploy the service waits up to 10 minutes for the certificate (job step "Waiting for certificate").
-Without it the job fails with the reason (DNS does not point to the edge, DNS provider, rate limit) and the
+Without it the job fails with the reason (DNS does not point to the gateway, DNS provider, rate limit) and the
 containers that need it are not started.
 
 ![The web service page; the TLS tab is one of the tabs next to Settings.](screen:service-detail)

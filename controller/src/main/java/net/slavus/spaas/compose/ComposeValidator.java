@@ -35,7 +35,7 @@ public final class ComposeValidator {
         }
         return List.of(new Violation("DOMAIN_OUTSIDE_BASE", null, "Domena " + domain + " nije pod *."
                 + c.baseDomain() + ": Caddy za nju traži vlastiti certifikat (HTTP-01/TLS-ALPN), pa DNS za " + domain
-                + " mora pokazivati na edge node (" + c.edgeNode() + "). Dok ne pokazuje, certifikat neće biti izdan."));
+                + " mora pokazivati na gateway (" + c.edgeNode() + "). Dok ne pokazuje, certifikat neće biti izdan."));
     }
 
     /** Domena s rutom u wildcard bloku {@code *.<bazna>}: točno jedna oznaka ispod bazne domene. */
@@ -81,10 +81,11 @@ public final class ComposeValidator {
             // Jackson ne primjenjuje '<<', a docker compose da: provjera bi gledala drugi compose od pokrenutog
             out.add(new Violation("COMPOSE_MERGE_KEY", null, "YAML ključ za spajanje '<<' nije dopušten"));
         }
-        if (f.root().get("networks") instanceof Map<?, ?> nets && nets.containsKey("edge")
-                && !(nets.get("edge") instanceof Map<?, ?> edge && isTrue(edge.get("external")))) {
+        String gw = c.gatewayNetworkName();
+        if (f.root().get("networks") instanceof Map<?, ?> nets && nets.containsKey(gw)
+                && !(nets.get(gw) instanceof Map<?, ?> edge && isTrue(edge.get("external")))) {
             out.add(new Violation("EDGE_NOT_EXTERNAL", null,
-                    "Mreža edge mora biti vanjska (external: true), inače compose stvara vlastitu mrežu"));
+                    "Mreža " + gw + " mora biti vanjska (external: true), inače compose stvara vlastitu mrežu"));
         }
         String exposed = spec.expose() == null ? null : spec.expose().container();
         boolean isEdge = node.name().equals(c.edgeNode());
@@ -140,19 +141,19 @@ public final class ComposeValidator {
             if (nets.contains(overlay) && !overlayWanted) {
                 // overlay je zajednička mreža (Caddy po imenu kontejnera): samo izloženi kontejner ne-edge noda u Swarmu
                 out.add(new Violation("OVERLAY_NOT_ALLOWED", name, "Mreža " + overlay + " je samo za izloženi kontejner"
-                        + " servisa s domenom na ne-edge nodeu u Swarm načinu"));
+                        + " servisa s domenom na radnom serveru u Swarm načinu"));
             }
             if (remote) {
                 // spec 8: na ne-edge nodeu Caddy dolazi preko wg0 (WireGuard) ili overlaya (Swarm), a mreža edge
                 // tamo ne postoji
-                if (nets.contains("edge")) {
+                if (nets.stream().anyMatch(n -> n.equals(gw) || ClusterConfig.GATEWAY_NETWORKS.contains(n))) {
                     out.add(new Violation("EDGE_NETWORK_ON_REMOTE_NODE", name,
-                            "Mreža edge postoji samo na edge nodeu (" + c.edgeNode() + "); na nodeu " + node.name()
+                            "Mreža " + gw + " postoji samo na gatewayu (" + c.edgeNode() + "); na nodeu " + node.name()
                                     + " izloženi kontejner objavljuje port na wg IP-u"));
                 }
                 if (overlayWanted && !nets.contains(overlay)) {
                     out.add(new Violation("EXPOSED_NOT_ON_OVERLAY", name, "Izloženi kontejner mora biti na mreži "
-                            + overlay + " da bi ga Caddy na edge nodeu dosegao u Swarm načinu"));
+                            + overlay + " da bi ga Caddy na gatewayu dosegao u Swarm načinu"));
                 }
                 if (isExposed && spec.domain() != null && !overlayWanted) {
                     if (node.wgIp() == null || spec.hostPort() == null) {
@@ -160,19 +161,19 @@ public final class ComposeValidator {
                                 + node.name() + " treba wg IP noda i hostPort u app.yml"));
                     } else if (!f.ports(name).contains(wgPublish(spec, node))) {
                         out.add(new Violation("EXPOSED_NOT_PUBLISHED_ON_WG", name, "Izloženi kontejner mora objaviti "
-                                + wgPublish(spec, node) + " da bi ga Caddy na edge nodeu dosegao"));
+                                + wgPublish(spec, node) + " da bi ga Caddy na gatewayu dosegao"));
                     }
                 }
             } else {
-                if (!isExposed && !isL4 && nets.contains("edge")) {
+                if (!isExposed && !isL4 && nets.contains(gw)) {
                     out.add(new Violation("EDGE_ON_NON_EXPOSED", name,
-                            "Samo izloženi kontejner i kontejneri L4 ruta smiju biti na mreži edge"));
+                            "Samo izloženi kontejner i kontejneri L4 ruta smiju biti na mreži " + gw));
                 }
-                if (isL4 && !nets.contains("edge")) {
-                    out.add(new Violation("L4_NOT_ON_EDGE", name, "Kontejner L4 rute nije na mreži edge"));
+                if (isL4 && !nets.contains(gw)) {
+                    out.add(new Violation("L4_NOT_ON_EDGE", name, "Kontejner L4 rute nije na mreži " + gw));
                 }
-                if (isExposed && spec.domain() != null && !nets.contains("edge")) {
-                    out.add(new Violation("EXPOSED_NOT_ON_EDGE", name, "Izloženi kontejner nije na mreži edge"));
+                if (isExposed && spec.domain() != null && !nets.contains(gw)) {
+                    out.add(new Violation("EXPOSED_NOT_ON_EDGE", name, "Izloženi kontejner nije na mreži " + gw));
                 }
             }
 
@@ -235,11 +236,14 @@ public final class ComposeValidator {
     }
 
     /** Mreže na kojima ime kontejnera određuje kamo ide Caddy: tu nitko ne smije preuzeti tuđe ime. */
-    static final java.util.Set<String> SHARED_NETWORKS = java.util.Set.of("edge");
+    static final java.util.Set<String> SHARED_NETWORKS = ClusterConfig.GATEWAY_NETWORKS;
 
     /** {@link #SHARED_NETWORKS} i overlay klastera ({@code swarm.overlay}): Caddy i na njemu ide po imenu kontejnera. */
     static java.util.Set<String> sharedNetworks(ClusterConfig c) {
-        return java.util.Set.of("edge", c.swarmSettings().overlay());
+        java.util.Set<String> all = new java.util.HashSet<>(SHARED_NETWORKS);
+        all.add(c.gatewayNetworkName());
+        all.add(c.swarmSettings().overlay());
+        return all;
     }
 
     /**
@@ -265,14 +269,14 @@ public final class ComposeValidator {
             if (shared && reservedServiceKey(name)) {
                 // ključ servisa je DNS alias kontejnera na svakoj njegovoj mreži: ime oblika <servis>-<kontejner>-<n>
                 // (kontroler, Caddy, upstreami drugih servisa) preuzelo bi tuđi promet
-                out.add(new Violation("SERVICE_KEY_RESERVED", name, "Ime kontejnera " + name + " na mreži edge nije"
+                out.add(new Violation("SERVICE_KEY_RESERVED", name, "Ime kontejnera " + name + " na mreži gatewaya nije"
                         + " dopušteno: oblik <servis>-<kontejner>-<broj>, caddy i spaas su imena drugih kontejnera"));
             }
             if (shared) {
                 for (String key : List.of("hostname", "domainname", "links", "external_links")) {
                     if (svc.containsKey(key)) {
                         out.add(new Violation("NETWORK_IDENTITY_FORBIDDEN", name, key + " nije dopušten na kontejneru"
-                                + " na mreži edge"));
+                                + " na mreži gatewaya"));
                     }
                 }
             }
@@ -320,7 +324,7 @@ public final class ComposeValidator {
                             + " treba wg IP noda i hostPort u app.yml"));
                 } else if (!f.ports(l.container()).contains(l4WgPublish(node, l))) {
                     out.add(new Violation("L4_NOT_PUBLISHED_ON_WG", l.container(), "Kontejner mora objaviti "
-                            + l4WgPublish(node, l) + " da bi ga Caddy na edge nodeu dosegao"));
+                            + l4WgPublish(node, l) + " da bi ga Caddy na gatewayu dosegao"));
                 }
             }
         }

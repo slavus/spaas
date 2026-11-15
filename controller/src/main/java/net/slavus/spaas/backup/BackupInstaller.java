@@ -385,7 +385,7 @@ public class BackupInstaller {
         byte[] key = git.read(RepoPaths.agentKey(node.name())).orElse(null);
         if (node.name().equals(state.cluster().edgeNode()) || node.wgIp() == null || edge == null
                 || edge.wgIp() == null || !IPV4.matcher(edge.wgIp()).matches() || key == null) {
-            LOG.warnf("Node %s je u agent načinu, ali agent se ne može postaviti (edge, wg IP ili ključ "
+            LOG.warnf("Node %s je u agent načinu, ali agent se ne može postaviti (gateway, wg IP ili ključ "
                     + "secrets/agent/%s.age): kolektor radi bez slanja", node.name(), node.name());
             return null;
         }

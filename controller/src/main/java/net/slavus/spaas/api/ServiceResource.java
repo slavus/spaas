@@ -233,8 +233,12 @@ public class ServiceResource {
             out.put("cluster", state.cluster().name());
             out.put("baseDomain", state.cluster().baseDomain());
             out.put("nodes", nodeView ? state.nodes().keySet().stream().sorted().toList() : List.of());
-            // smještaj novog servisa: edge se nudi samo uz allowServicesOnEdge
+            // smještaj novog servisa: gateway se nudi samo uz allowServicesOnEdge
             out.put("edgeNode", nodeView ? state.cluster().edgeNode() : null);
+            // novi naziv (gateway) uz stari ključ edgeNode, koji ostaje zbog kompatibilnosti API-ja
+            out.put("gatewayNode", nodeView ? state.cluster().edgeNode() : null);
+            out.put("basePath", nodeView ? state.cluster().basePath() : null);
+            out.put("gatewayNetwork", nodeView ? state.cluster().gatewayNetworkName() : null);
             out.put("allowServicesOnEdge", state.cluster().allowServicesOnEdge());
             out.put("network", state.cluster().network().yamlValue());
         } catch (RuntimeException e) {
@@ -242,6 +246,9 @@ public class ServiceResource {
             out.put("baseDomain", null);
             out.put("nodes", List.of());
             out.put("edgeNode", null);
+            out.put("gatewayNode", null);
+            out.put("basePath", null);
+            out.put("gatewayNetwork", null);
             out.put("allowServicesOnEdge", false);
             out.put("network", null);
         }

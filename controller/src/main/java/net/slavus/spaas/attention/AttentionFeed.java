@@ -339,7 +339,7 @@ public class AttentionFeed {
             String message = switch (d.kind()) {
                 case Drift.SERVICE -> "servis " + d.subject() + (d.node() == null ? "" : " na nodeu " + d.node())
                         + " se razlikuje od gita";
-                case Drift.CADDY -> "Caddyfile na edgeu " + subject + " se razlikuje od gita";
+                case Drift.CADDY -> "Caddyfile na gatewayu " + subject + " se razlikuje od gita";
                 default -> "node " + d.subject() + " odstupa od profila";
             };
             out.add(item(AttentionItem.DRIFT, "drift", "warn", subject, d.node(), d.kind(), null, message));

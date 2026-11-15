@@ -7,7 +7,7 @@ const features = [
 	{
 		id: 'topology',
 		title: 'See the whole cluster on one page',
-		text: 'The edge, every node and every service, with what routes where. A service that no longer matches git gets a yellow frame, so you notice before your users do.',
+		text: 'The gateway, every server and every service, with what routes where. A service that no longer matches git gets a yellow frame, so you notice before your users do.',
 	},
 	{
 		id: 'deploy-diff',
@@ -32,12 +32,12 @@ const features = [
 	{
 		id: 'metrics-node',
 		title: 'Metrics without another stack',
-		text: 'CPU, RAM, disk and requests per node and per service, kept on the edge. No Prometheus to babysit, and alerts when a threshold is crossed.',
+		text: 'CPU, RAM, disk and requests per server and per service, kept on the gateway. No Prometheus to babysit, and alerts when a threshold is crossed.',
 	},
 	{
 		id: 'network-swarm',
 		title: 'WireGuard by default, Swarm if you want it',
-		text: 'Nodes talk to the edge over WireGuard. Switch on a Swarm overlay when you need it; services stay plain docker compose projects either way.',
+		text: 'Workers talk to the gateway over WireGuard. Switch on a Swarm overlay when you need it; services stay plain docker compose projects either way.',
 	},
 ];
 ---

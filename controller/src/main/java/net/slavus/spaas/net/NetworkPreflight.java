@@ -180,7 +180,7 @@ public class NetworkPreflight {
                 String compose = node.basePath() + "/" + state.cluster().caddyDir() + "/compose.yml";
                 if (!net.slavus.spaas.caddy.CaddyApplier.isSpaasCaddy(ex.read(compose).orElse(null))) {
                     blockers.add(new Problem("CADDY_NOT_TAKEN_OVER", name, compose + " ne pokreće spaas Caddy: Swarm"
-                            + " traži preuzet Caddy na edgeu"));
+                            + " traži preuzet Caddy na gatewayu"));
                 }
             }
             int major = major(v.stdout().strip());

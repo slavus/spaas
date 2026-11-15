@@ -18,7 +18,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 /**
  * Način postavljanja (install.sh bez zastavica init-a): kontroler nema repo ni u {@code spaas.repo-url} ni u
  * {@code <state-dir>/repo-url} i nema {@code <state-dir>/setup.done}. Token postavljanja ({@code SPAAS_SETUP_TOKEN} u
- * {@code /opt/spaas/.env}, 0600) vrijedi samo dok je postavljanje potrebno; nakon uspjeha prestaje odmah (i prije
+ * {@code /apps/spaas/.env}, 0600) vrijedi samo dok je postavljanje potrebno; nakon uspjeha prestaje odmah (i prije
  * restarta), a nakon restarta ga {@code setup.done} trajno gasi.
  *
  * <p>{@code SPAAS_SETUP_BASE_PATH} i {@code SPAAS_SETUP_EDGE_PORT} upisuje install.sh (bazna putanja servisa i SSH port
@@ -28,7 +28,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 public class SetupState {
 
     public static final String DONE_FILE = "setup.done";
-    static final String DEFAULT_BASE_PATH = "/services";
+    static final String DEFAULT_BASE_PATH = net.slavus.spaas.repo.ClusterConfig.DEFAULT_BASE_PATH;
     static final String EDGE_ADDRESS = "host.docker.internal";
 
     private final Optional<String> repoUrl;

@@ -67,7 +67,8 @@ public class ImportResource {
                 ? new ComposeImporter.WgPublish(node.wgIp(), HostPorts.allocate(s, node.name())) : null;
         ImportResult r;
         try {
-            r = ComposeImporter.importCompose(req.compose().getBytes(StandardCharsets.UTF_8), req.name(), wg);
+            r = ComposeImporter.importCompose(req.compose().getBytes(StandardCharsets.UTF_8), req.name(), wg,
+                    (s != null ? s : state.get()).cluster().gatewayNetworkName());
             if (remote && wg == null) {
                 r = new ImportResult(ComposeFile.parse(r.compose()).withoutEdgeNetwork().toYaml(), r.env(),
                         r.exposedContainer(), r.exposedPort(), r.notes());

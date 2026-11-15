@@ -29,6 +29,11 @@ public final class ComposeImporter {
      * nijedan kontejner nije na mreži {@code edge}, a izloženi objavljuje svoj port na wg IP-u noda.
      */
     public static ImportResult importCompose(byte[] yaml, String serviceName, WgPublish wg) {
+        return importCompose(yaml, serviceName, wg, net.slavus.spaas.repo.ClusterConfig.LEGACY_GATEWAY_NETWORK);
+    }
+
+    /** Kao {@link #importCompose(byte[], String, WgPublish)}, s mrežom gatewaya klastera {@code gw}. */
+    public static ImportResult importCompose(byte[] yaml, String serviceName, WgPublish wg, String gw) {
         ServiceName.validate(serviceName);
         ComposeFile f = ComposeFile.parse(yaml);
         List<String> notes = new ArrayList<>();
@@ -84,11 +89,11 @@ public final class ComposeImporter {
 
             List<String> nets = new ArrayList<>(List.of("internal"));
             if (c.equals(exposed) && wg == null) {
-                nets.add("edge");
+                nets.add(gw);
             }
             if (!nets.equals(f.networks(c))) {
                 List<String> dropped = f.networks(c).stream()
-                        .filter(n -> !n.equals("internal") && !n.equals("edge")).toList();
+                        .filter(n -> !n.equals("internal") && !n.equals(gw)).toList();
                 if (!dropped.isEmpty()) {
                     notes.add("Kontejner " + c + ": uklonjeno: vlastite mreže " + String.join(", ", dropped) + ".");
                 }
@@ -133,7 +138,7 @@ public final class ComposeImporter {
         Map<String, Object> nets = new LinkedHashMap<>();
         nets.put("internal", new LinkedHashMap<>());
         if (exposed != null && wg == null) {
-            nets.put("edge", new LinkedHashMap<>(Map.of("external", true)));
+            nets.put(gw, new LinkedHashMap<>(Map.of("external", true)));
         }
         root.put("networks", nets);
 
@@ -141,7 +146,7 @@ public final class ComposeImporter {
         if (exposed != null && wg != null) {
             out = f.publishOnWg(exposed, wg.wgIp(), wg.hostPort(), exposedPort);
             notes.add("Kontejner " + exposed + " objavljuje " + out.ports(exposed).get(0)
-                    + " (samo na wg IP-u noda); Caddy na edge nodeu dolazi na tu adresu.");
+                    + " (samo na wg IP-u noda); Caddy na gatewayu dolazi na tu adresu.");
         }
         return new ImportResult(out.toYaml(), env, exposed, exposedPort, List.copyOf(notes));
     }

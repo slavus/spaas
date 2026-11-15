@@ -308,11 +308,11 @@ public class RestoreService {
         List<String> w = new ArrayList<>();
         if (copy) {
             w.add(hostPort
-                    ? "Original " + svc + " se ne dira. Kopija " + targetSvc + " nema domenu ni mrežu edge; ako snimka"
+                    ? "Original " + svc + " se ne dira. Kopija " + targetSvc + " nema domenu ni mrežu gatewaya; ako snimka"
                             + " ima izloženi kontejner, on dobiva vlastiti host port na nodeu " + node
                             + ", objavljen samo na wg IP-u."
                     : "Original " + svc + " se ne dira. Kopija " + targetSvc + " nema domenu, objavljene portove ni"
-                            + " mrežu edge.");
+                            + " mrežu gatewaya.");
             w.add("Kopija radi s produkcijskim .env iz snimke: e-pošta, webhookovi, plaćanja i druge vanjske"
                     + " integracije djeluju stvarno. Po potrebi ih isključi u kopiji odmah nakon vraćanja.");
             w.add("Kopija je zaseban servis u gitu s vlastitim backupom; obriši je kad više ne treba.");

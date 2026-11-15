@@ -14,7 +14,7 @@
 	import { codeText } from '../errorInfo';
 	import { t } from '../i18n/t';
 	import SaveFeedback from '../SaveFeedback.svelte';
-	import { refreshStatus } from '../session.svelte';
+	import { refreshStatus, session } from '../session.svelte';
 	import Btn from '../ui/Btn.svelte';
 	import Chip from '../ui/Chip.svelte';
 	import Code from '../ui/Code.svelte';
@@ -38,7 +38,8 @@
 	let port = $state(22);
 	let user = $state('root');
 	let labels = $state('');
-	let basePath = $state('/services');
+	// zadana bazna putanja klastera (nova instalacija /apps, stariji klaster /services)
+	let basePath = $state(session.status?.basePath ?? '/apps');
 	let password = $state('');
 	/** način rada novog noda; postojeći server ga dobiva naknadno na nodeu (treba mu wg IP) */
 	let nodeMode = $state<NodeMode>('ssh');
