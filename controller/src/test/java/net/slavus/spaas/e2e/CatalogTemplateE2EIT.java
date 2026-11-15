@@ -122,10 +122,12 @@ class CatalogTemplateE2EIT {
      * Servis kao vanjski LDAP spaasa (Postavke → LDAP): nakon {@code setup} L4 ruta {@code 636 → container:port}
      * ({@code tls terminate}, SNI = domena servisa), CA Caddyja ({@code tls internal}) u {@code caCertPem}, LDAP
      * postavke kroz API, test veze i prijava LDAP korisnika {@code user} (član {@code group}, mapirane na ulogu
-     * {@code viewer}). Prijava se ponavlja nakon povratka backupa; na kraju se LDAP isključuje.
+     * {@code viewer}). Prijava se ponavlja nakon povratka backupa; na kraju se LDAP isključuje. {@code tls}:
+     * {@code terminate} (zadano, Caddy radi TLS) ili {@code passthrough} (TLS radi aplikacija s certifikatom koji
+     * isporučuje spaas, {@code spaas.tls.*}).
      */
     record Ldap(String container, Integer port, String bindDn, String bindPassword, String userBase,
-            String groupBase, String group, String user, String password) {}
+            String groupBase, String group, String user, String password, String tls) {}
 
     /** Točno jedno od {@code http} (kroz Caddy, https://domena) ili {@code exec} (docker compose exec na nodeu). */
     record Step(Http http, Exec exec) {}
@@ -558,7 +560,7 @@ class CatalogTemplateE2EIT {
         l4.put("protocol", "tcp");
         l4.put("container", l.container());
         l4.put("containerPort", l.port());
-        l4.put("tls", "terminate");
+        l4.put("tls", l.tls() == null ? "terminate" : l.tls());
         l4.put("sni", domain);
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("l4", List.of(l4));

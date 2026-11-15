@@ -135,6 +135,10 @@ slapd reads the certificate only at start, so there is no reload label: the cont
 Add L4 routes for 389 (`tls: none`, StartTLS in slapd) and 636 (`tls: passthrough`, `sni: ldap.example.com`) so the
 name belongs to the service.
 
+The `lldap` catalogue template works the same way: LDAPS on 6360 with the delivered certificate for the service
+domain (`LLDAP_LDAPS_OPTIONS__*` in its `compose.yml`), restarted after a renewal. Publish it with an L4 route on 636,
+`tls: passthrough`, to port 6360, or keep TLS in Caddy with `tls: terminate` to the plain LDAP port 3890.
+
 ## Example: Postfix and Dovecot
 
 ```yaml
