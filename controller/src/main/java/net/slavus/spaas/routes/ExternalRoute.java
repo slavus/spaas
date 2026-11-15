@@ -308,7 +308,7 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
         }
         if (u != null && u.hostname() && !isIpLiteral(resolved)) {
             v.add(new Violation("UPSTREAM_NOT_PINNED", null, "Upstream " + upstream + " nema adresu provjerenu na"
-                    + " edgeu (resolved); spremi rutu iz GUI-ja da se ime razriješi i provjeri"));
+                    + " gatewayu (resolved); spremi rutu iz GUI-ja da se ime razriješi i provjeri"));
         }
         if (via == null) {
             v.add(new Violation("VIA_INVALID", null, "Način pristupa mora biti direct ili wg"));
@@ -360,7 +360,7 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
                     "Zaglavlja, basic auth i preskakanje provjere TLS-a vrijede samo za HTTP rute"));
         }
         if (listen == null) {
-            v.add(new Violation("L4_PORT_INVALID", null, "Nedostaje port na edgeu (listen)"));
+            v.add(new Violation("L4_PORT_INVALID", null, "Nedostaje port na gatewayu (listen)"));
         } else {
             v.addAll(net.slavus.spaas.caddy.L4Ports.entryViolations(listen, kind, tls, sni, null));
         }
@@ -377,7 +377,7 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
         }
         if (u != null && u.hostname() && !isIpLiteral(resolved)) {
             v.add(new Violation("UPSTREAM_NOT_PINNED", null, "Upstream " + upstream + " nema adresu provjerenu na"
-                    + " edgeu (resolved); spremi rutu iz GUI-ja da se ime razriješi i provjeri"));
+                    + " gatewayu (resolved); spremi rutu iz GUI-ja da se ime razriješi i provjeri"));
         }
         if (via == null) {
             v.add(new Violation("VIA_INVALID", null, "Način pristupa mora biti direct ili wg"));

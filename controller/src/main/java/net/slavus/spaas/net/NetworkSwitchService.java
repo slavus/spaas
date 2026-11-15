@@ -267,7 +267,7 @@ public class NetworkSwitchService {
         String token = tokenWarning;
         if (token != null) {
             out.add(new Attention(KIND_TOKEN, "warn", "Prebacivanje na Swarm je dovršeno, ali worker join token"
-                    + " nije rotiran (" + token + "); na edgeu pokreni docker swarm join-token --rotate worker."));
+                    + " nije rotiran (" + token + "); na gatewayu pokreni docker swarm join-token --rotate worker."));
         }
         NetworkMigration m = RepoLock.run(() -> ClusterState.load(git).cluster().networkMigration());
         if (m == null) return out;
@@ -383,7 +383,7 @@ public class NetworkSwitchService {
         String edge = s.cluster().edgeNode();
         NodeConfig edgeNode = s.nodes().get(edge);
         ClusterConfig.Swarm swarm = s.cluster().swarmSettings();
-        JobStep st = job.step("Swarm na edgeu " + edge);
+        JobStep st = job.step("Swarm na gatewayu " + edge);
         claim(edge);
         try (NodeExecutor ex = executors.forNode(edge)) {
             SwarmOps.SwarmInfo info = SwarmOps.info(ex);
@@ -402,9 +402,9 @@ public class NetworkSwitchService {
                     String left;
                     try {
                         SwarmOps.leave(ex, true);
-                        left = "swarm na edgeu je ugašen";
+                        left = "swarm na gatewayu je ugašen";
                     } catch (RuntimeException le) {
-                        left = "ni swarm na edgeu nije ugašen (" + le.getMessage() + "): ručno docker swarm leave"
+                        left = "ni swarm na gatewayu nije ugašen (" + le.getMessage() + "): ručno docker swarm leave"
                                 + " --force na " + edge;
                     }
                     throw new StepFailed(edge, "ID swarma nije zapisan u git (" + e.getMessage() + "); " + left);
@@ -412,7 +412,7 @@ public class NetworkSwitchService {
             } else if (known != null && known.equals(info.clusterId()) && info.manager()) {
                 // već postoji (nastavak): ništa
             } else {
-                throw new StepFailed(edge, "Edge je u drugom swarmu (" + info.clusterId() + "); spaas ga ne mijenja");
+                throw new StepFailed(edge, "Gateway je u drugom swarmu (" + info.clusterId() + "); spaas ga ne mijenja");
             }
             SwarmOps.ensureOverlay(ex, swarm);
             DeployResult d = caddy.setOverlay(ex, edgeNode.basePath(), s.cluster().caddyDir(), swarm.overlay(), true);
@@ -445,7 +445,7 @@ public class NetworkSwitchService {
         }
         NodeConfig edgeNode = s.nodes().get(edge);
         ClusterConfig.Swarm swarm = s.cluster().swarmSettings();
-        JobStep st = job.step("Swarm na edgeu " + edge + " se gasi");
+        JobStep st = job.step("Swarm na gatewayu " + edge + " se gasi");
         claim(edge);
         try (NodeExecutor ex = executors.forNode(edge)) {
             DeployResult d = caddy.setOverlay(ex, edgeNode.basePath(), s.cluster().caddyDir(), swarm.overlay(), false);
@@ -467,9 +467,9 @@ public class NetworkSwitchService {
                     notes.add("overlay nije obrisan prije gašenja swarma (" + e.getMessage() + ")");
                 }
                 SwarmOps.leave(ex, true);
-                st.ok("edge napustio swarm" + (notes.isEmpty() ? ", overlay obrisan" : "; " + String.join("; ", notes)));
+                st.ok("gateway napustio swarm" + (notes.isEmpty() ? ", overlay obrisan" : "; " + String.join("; ", notes)));
             } else {
-                st.ok(info.inactive() ? "edge nije u swarmu" : "edge je u swarmu koji nije spaasov; ne dira se");
+                st.ok(info.inactive() ? "gateway nije u swarmu" : "gateway je u swarmu koji nije spaasov; ne dira se");
             }
         } catch (StepFailed e) {
             st.fail(e.getMessage());
@@ -654,7 +654,7 @@ public class NetworkSwitchService {
 
     /** Caddyfile iz HEAD-a na edge; neuspjeh zaustavlja posao (Caddy mora pratiti stanje prije idućeg noda). */
     private void applyCaddy(Job job, String node) {
-        JobStep st = job.step("Caddy na edgeu");
+        JobStep st = job.step("Caddy na gatewayu");
         record Snap(ClusterState state, EdgeCaddyChange.Rendered r) {}
         try {
             Snap snap = RepoLock.run(() -> {

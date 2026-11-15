@@ -397,7 +397,7 @@ public class DriftService {
         try (NodeExecutor ex = executors.forNode(edge)) {
             return new CaddyCheck(false, CaddyDrift.detect(state, gitCaddyfile, ex, applyState), null);
         } catch (RuntimeException e) {
-            return new CaddyCheck(true, Optional.empty(), "Provjera Caddyfilea na edgeu " + edge
+            return new CaddyCheck(true, Optional.empty(), "Provjera Caddyfilea na gatewayu " + edge
                     + " nije uspjela: " + e.getMessage());
         }
     }
@@ -630,7 +630,7 @@ public class DriftService {
         if (a.saved() == null) {
             // edge više ne odstupa od gita
             delete(Drift.CADDY, edge);
-            return new AcceptOutcome(null, null, List.of("Caddyfile na edgeu više ne odstupa od gita; ništa nije"
+            return new AcceptOutcome(null, null, List.of("Caddyfile na gatewayu više ne odstupa od gita; ništa nije"
                     + " commitano"));
         }
         if (a.saved().commit() == null) {

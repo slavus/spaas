@@ -32,10 +32,15 @@ import org.jboss.logging.Logger;
  */
 final class ProvisionSteps {
 
-    static final String EDGE_NETWORK = "docker network inspect edge >/dev/null 2>&1 || docker network create edge";
+    static final String EDGE_NETWORK = networkCommand(net.slavus.spaas.repo.ClusterConfig.LEGACY_GATEWAY_NETWORK);
+
+    /** Stvaranje mreže gatewaya {@code gw} (konstanta ili provjereno ime iz cluster.yml) ako ne postoji. */
+    static String networkCommand(String gw) {
+        return "docker network inspect " + gw + " >/dev/null 2>&1 || docker network create " + gw;
+    }
     static final Duration HANDSHAKE_MAX_AGE = Duration.ofMinutes(3);
     /** Naslov koraka WireGuard kad se uz node prvi put postavlja i edge (mijenja se i edge). */
-    static final String WIREGUARD_WITH_EDGE = "WireGuard (mijenja se i edge: prvo postavljanje WireGuarda na edgeu)";
+    static final String WIREGUARD_WITH_EDGE = "WireGuard (mijenja se i gateway: prvo postavljanje WireGuarda na gatewayu)";
     static final String EDGE_WG_TOOL = "command -v wg";
     static final String EDGE_ROUTES = "ip -4 route show";
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
@@ -136,13 +141,13 @@ final class ProvisionSteps {
         String subnet = RepoLock.run(() -> ClusterState.load(git).cluster().wgSubnet());
         try (NodeExecutor ex = executors.forNode(edge)) {
             if (!ex.exec(EDGE_WG_TOOL, TIMEOUT).ok()) {
-                throw new IllegalStateException("Na edgeu " + edge + " nema naredbe wg (paket wireguard-tools). Uz "
-                        + "prvi node edge se postavlja za WireGuard (mijenja se edge); instaliraj wireguard-tools na "
-                        + "edgeu (dnf ili apt) pa ponovi pripremu");
+                throw new IllegalStateException("Na gatewayu " + edge + " nema naredbe wg (paket wireguard-tools). Uz "
+                        + "prvi node gateway se postavlja za WireGuard (mijenja se gateway); instaliraj wireguard-tools na "
+                        + "gatewayu (dnf ili apt) pa ponovi pripremu");
             }
             ExecResult routes = ex.exec(EDGE_ROUTES, TIMEOUT);
             if (!routes.ok()) {
-                throw new IllegalStateException("Rute na edgeu " + edge + " nisu pročitane: " + routes.stderr().strip());
+                throw new IllegalStateException("Rute na gatewayu " + edge + " nisu pročitane: " + routes.stderr().strip());
             }
             for (String line : routes.stdout().split("\n")) {
                 String[] t = line.strip().split("\\s+");
@@ -152,12 +157,12 @@ final class ProvisionSteps {
                 if (dest.equals("default")) continue;
                 if (Cidr.overlaps(dest, subnet)) {
                     throw new IllegalStateException("WireGuard podmreža " + subnet + " (cluster.yml wgSubnet) "
-                            + "preklapa se s rutom " + dest + " na edgeu " + edge + " (" + line.strip()
-                            + "); promijeni wgSubnet u cluster.yml ili tu mrežu na edgeu");
+                            + "preklapa se s rutom " + dest + " na gatewayu " + edge + " (" + line.strip()
+                            + "); promijeni wgSubnet u cluster.yml ili tu mrežu na gatewayu");
                 }
             }
         }
-        return "edge " + edge + ": wg postoji, podmreža " + subnet + " je slobodna";
+        return "gateway " + edge + ": wg postoji, podmreža " + subnet + " je slobodna";
     }
 
     /** {@code nodes/<n>.yml} ({@code provisioning: running}) i {@code bootstrap/<n>.sh} jednim commitom. */
@@ -266,18 +271,19 @@ final class ProvisionSteps {
     String wireguard(ProvisionRun run) {
         String edge = edgeNeedingWireguard(run);
         if (edge != null) {
-            run.job.log("edge " + edge + " još nema WireGuard; postavlja se prvi (mijenja se edge)");
+            run.job.log("gateway " + edge + " još nema WireGuard; postavlja se prvi (mijenja se gateway)");
             String edgeIp = wireguard.setupNode(edge, null, run.user);
-            run.job.log("edge " + edge + ": wg IP " + edgeIp);
+            run.job.log("gateway " + edge + ": wg IP " + edgeIp);
         }
         return "wg IP " + wireguard.setupNode(run.name, null, run.user);
     }
 
     String edgeNetwork(ProvisionRun run) {
+        String gw = RepoLock.run(() -> ClusterState.load(git).cluster().gatewayNetworkName());
         try (NodeExecutor ex = executors.forNode(run.name)) {
-            must(ex, EDGE_NETWORK, TIMEOUT);
+            must(ex, networkCommand(gw), TIMEOUT);
         }
-        return "mreža edge postoji";
+        return "mreža " + gw + " postoji";
     }
 
     String handshake(ProvisionRun run) {
@@ -288,9 +294,9 @@ final class ProvisionSteps {
                 return "zadnji handshake prije " + age.get().toSeconds() + " s";
             }
             if (System.nanoTime() >= deadline) {
-                throw new IllegalStateException("Nema WireGuard handshakea noda " + run.name + " s edgeom u "
-                        + handshakeTimeout.toMinutes() + " min; provjeri 'wg show' na nodeu i edgeu i je li UDP "
-                        + BootstrapRenderer.WG_PORT + " na edgeu dostupan");
+                throw new IllegalStateException("Nema WireGuard handshakea noda " + run.name + " s gatewayem u "
+                        + handshakeTimeout.toMinutes() + " min; provjeri 'wg show' na nodeu i gatewayu i je li UDP "
+                        + BootstrapRenderer.WG_PORT + " na gatewayu dostupan");
             }
             try {
                 Thread.sleep(handshakePoll.toMillis());
@@ -324,7 +330,7 @@ final class ProvisionSteps {
     String swarm(ProvisionRun run) {
         ClusterState s = RepoLock.run(() -> ClusterState.load(git));
         if (s.cluster().swarmSettings().clusterId() == null) {
-            throw new IllegalStateException("Swarm klastera još nije stvoren (prebacivanje mreže nije došlo do edgea);"
+            throw new IllegalStateException("Swarm klastera još nije stvoren (prebacivanje mreže nije došlo do gatewaya);"
                     + " nastavi pripremu kad prebacivanje stvori swarm");
         }
         String what = net.slavus.spaas.net.SwarmMembership.join(executors, s, run.name);

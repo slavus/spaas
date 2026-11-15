@@ -68,7 +68,7 @@ public class CaddyImageUpgrade {
         return RepoLock.run(() -> {
             ClusterState s = ClusterState.load(git);
             NodeConfig n = s.nodes().get(s.cluster().edgeNode());
-            if (n == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + s.cluster().edgeNode());
+            if (n == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + s.cluster().edgeNode());
             return new Edge(n.name(), n.basePath() + "/" + s.cluster().caddyDir() + "/compose.yml");
         });
     }
@@ -128,11 +128,11 @@ public class CaddyImageUpgrade {
             if (applyState != null) ops.asOwner(e.name(), () -> applyFromGit(job, ex, e));
             if (applyState != null && applyState.edgeFirewallReady()) {
                 // vatrozid koji je čekao Caddy (L4 portovi): posao već drži edge
-                JobStep fw = job.step("Vatrozid edgea (L4 portovi)");
+                JobStep fw = job.step("Vatrozid gatewaya (L4 portovi)");
                 String err = EdgeFirewall.applyPending(git, ex, e.name());
                 if (err == null) {
                     applyState.setEdgeFirewallPending(false);
-                    fw.ok("skripta edgea iz gita primijenjena (--step firewall)");
+                    fw.ok("skripta gatewaya iz gita primijenjena (--step firewall)");
                 } else {
                     fw.fail(err);
                 }
@@ -156,7 +156,7 @@ public class CaddyImageUpgrade {
                         git.read(net.slavus.spaas.repo.RepoPaths.caddyfile()).orElse(null), new java.util.HashMap<>()));
             });
             NodeConfig edge = snap.state().nodes().get(e.name());
-            if (edge == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + e.name());
+            if (edge == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + e.name());
             net.slavus.spaas.deploy.DeployResult d = applier.apply(ex, edge.name(), edge.basePath(),
                     snap.state().cluster().caddyDir(), snap.rendered().caddyfile(), snap.state().caddyConfFiles(), true);
             job.log(d.log());
@@ -200,7 +200,7 @@ public class CaddyImageUpgrade {
             read.fail(err.getMessage());
             return false;
         }
-        JobStep build = job.step("Image " + SpaasImages.caddy() + " na edgeu");
+        JobStep build = job.step("Image " + SpaasImages.caddy() + " na gatewayu");
         try {
             build.ok(ensureImage(ex, job::log));
         } catch (RuntimeException err) {
@@ -248,7 +248,7 @@ public class CaddyImageUpgrade {
                     job.rolledBack();
                 } else {
                     EdgeCaddyState.markDown(root, "nadogradnja vraćena, ali stari Caddy se nije pokrenuo: " + output(r));
-                    back.fail("stari Caddy se nije pokrenuo: " + output(r) + " (provjeri na edgeu: docker compose -f "
+                    back.fail("stari Caddy se nije pokrenuo: " + output(r) + " (provjeri na gatewayu: docker compose -f "
                             + composeFile + " ps)");
                 }
             } catch (RuntimeException err) {

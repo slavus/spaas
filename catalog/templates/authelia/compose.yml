@@ -16,7 +16,7 @@ services:
         target: /etc/authelia/configuration.yml
       - source: first_run_sh
         target: /etc/authelia/first-run.sh
-    networks: [internal, edge]
+    networks: [internal, spaas-network]
     labels:
       spaas.backup: sqlite
       spaas.backup.sqlite: /config/db.sqlite3
@@ -80,5 +80,5 @@ configs:
               authorization_policy: one_factor
 networks:
   internal: {}
-  edge:
+  spaas-network:
     external: true

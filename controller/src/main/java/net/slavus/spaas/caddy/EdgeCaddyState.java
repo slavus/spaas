@@ -161,10 +161,10 @@ public final class EdgeCaddyState {
         DOWN_BY_ROOT.forEach((root, d) -> out.put(DOWN, "Caddy ne radi (" + root + "): " + d.message()
                 + "; kontroler ga ponovno pokreće (pokušaj " + d.attempts() + ")"));
         UNBINDABLE_KEYS.forEach((k, r) -> out.put(UNBINDABLE + k, "L4 port " + k + " nije objavljen (" + r
-                + "), pa nije u Caddyfileu; oslobodi port na edgeu i ponovno spremi rutu"));
+                + "), pa nije u Caddyfileu; oslobodi port na gatewayu i ponovno spremi rutu"));
         NO_L4.forEach((root, n) -> {
             if (!n.keys().isEmpty()) {
-                out.put(NO_L4_KEY, "Caddy na edgeu (" + n.image() + ") nema L4 modul: L4 slušatelji "
+                out.put(NO_L4_KEY, "Caddy na gatewayu (" + n.image() + ") nema L4 modul: L4 slušatelji "
                         + String.join(", ", new java.util.TreeSet<>(n.keys())) + " nisu primijenjeni (HTTP rute "
                         + "jesu); pokreni nadogradnju Caddyja na stranici Rute");
             }

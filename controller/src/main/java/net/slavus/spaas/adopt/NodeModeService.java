@@ -170,7 +170,7 @@ public class NodeModeService {
             NodeConfig edge = state.nodes().get(edgeName);
             // wg IP edgea ide u naredbu provjere na nodeu (i u .env kolektora): samo IPv4
             if (node.wgIp() == null || edge == null || edge.wgIp() == null || !IPV4.matcher(edge.wgIp()).matches()) {
-                String which = node.wgIp() == null ? "node " + name : "edge " + edgeName;
+                String which = node.wgIp() == null ? "node " + name : "gateway " + edgeName;
                 throw new ValidationException(List.of(new Violation("NO_WG_IP", null, which + " nema wg IP; agent "
                         + "šalje metrike preko wg0, pa najprije treba WireGuard")));
             }
@@ -214,7 +214,7 @@ public class NodeModeService {
         String edgeName = state.cluster().edgeNode();
         NodeConfig edge = edgeName == null ? null : state.nodes().get(edgeName);
         if (edge == null || NodeConfig.FIREWALL_DENY.equals(edge.effectiveFirewallPolicy())) return List.of();
-        return List.of(new Warning("AGENT_PORT_PUBLIC", "Vatrozid edgea " + edgeName + " ne odbija nove veze ("
+        return List.of(new Warning("AGENT_PORT_PUBLIC", "Vatrozid gatewaya " + edgeName + " ne odbija nove veze ("
                 + edge.effectiveFirewallPolicy() + "), pa je port agenta dostupan i izvana; zahtjeve agenta i dalje "
                 + "štite provjera wg adrese i ključ noda"));
     }
@@ -226,7 +226,7 @@ public class NodeModeService {
      * kod {@value #AGENT_UNREACHABLE}, a node radi dalje uz SSH čitanje metrika.
      */
     boolean probe(Job j, String name, String url) {
-        JobStep step = j.step("Veza noda sa slušateljem agenata na edgeu (" + url + ")");
+        JobStep step = j.step("Veza noda sa slušateljem agenata na gatewayu (" + url + ")");
         String reason = "nema odgovora";
         for (int attempt = 1; attempt <= PROBE_ATTEMPTS; attempt++) {
             try (NodeExecutor ex = executors.forNode(name)) {
@@ -295,7 +295,7 @@ public class NodeModeService {
 
     /** 422: edge ne može u agent način (na njemu radi kontroler, kojem agent šalje). */
     public static ValidationException agentNotOnEdge(String node) {
-        return new ValidationException(List.of(new Violation("AGENT_NOT_ON_EDGE", null, "Edge " + node
+        return new ValidationException(List.of(new Violation("AGENT_NOT_ON_EDGE", null, "Gateway " + node
                 + " ne može u agent način: na njemu je kontroler")));
     }
 }

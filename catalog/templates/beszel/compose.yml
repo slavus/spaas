@@ -4,7 +4,7 @@ services:
     env_file: .env
     restart: unless-stopped
     volumes: ["./_data/data:/beszel_data"]
-    networks: [internal, edge]
+    networks: [internal, spaas-network]
     labels:
       spaas.backup: files
     healthcheck:
@@ -18,5 +18,5 @@ services:
         limits: {cpus: "1.0", memory: 256M}
 networks:
   internal: {}
-  edge:
+  spaas-network:
     external: true

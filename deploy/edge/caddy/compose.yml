@@ -1,4 +1,4 @@
-# Caddy na edge nodeu (/services/caddy). Caddyfile generira kontroler u ./conf/Caddyfile.
+# Caddy na gatewayu (<bazna putanja>/caddy, zadano /apps/caddy). Caddyfile generira kontroler u ./conf/Caddyfile.
 # Admin API sluša samo na localhost:2019 unutar kontejnera; port 2019 se namjerno ne objavljuje.
 # Portove L4 ruta (TCP/UDP) kontroler upisuje u označeni blok ispod; promjena tog skupa rekreira kontejner.
 name: caddy
@@ -20,8 +20,8 @@ services:
       - ./_data/data:/data
       - ./_data/config:/config
     networks:
-      - edge
+      - spaas-network
 
 networks:
-  edge:
+  spaas-network:
     external: true

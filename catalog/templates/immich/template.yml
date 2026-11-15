@@ -31,4 +31,4 @@ notes: >-
   runs online: the database dump and the files are taken at different moments, so an upload during the backup can
   leave a database entry without its file or the other way round; after a restore check the library (Administration
   → Jobs, missing assets). Thumbnails and encoded videos in /data (thumbs, encoded-video) can be regenerated and add
-  to the backup size. Uploads go through Caddy, so very large videos depend on the edge's request limits.
+  to the backup size. Uploads go through Caddy, so very large videos depend on the gateway's request limits.

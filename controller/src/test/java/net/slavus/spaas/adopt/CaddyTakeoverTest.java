@@ -639,7 +639,7 @@ class CaddyTakeoverTest {
         JsonNode expected = yaml.readTree(Files.readString(Path.of("../deploy/edge/caddy/compose.yml"))
                 .replace("${SPAAS_IMAGES_PREFIX:-" + net.slavus.spaas.SpaasImages.DEFAULT_PREFIX + "}",
                         net.slavus.spaas.SpaasImages.prefix()));
-        assertEquals(expected, yaml.readTree(CaddyTakeover.caddyCompose("caddy", List.of())));
+        assertEquals(expected, yaml.readTree(CaddyTakeover.caddyCompose("caddy", "spaas-network", List.of(), List.of(), List.of())));
         // L4 portove kontroler upisuje u označeni blok (CaddyApplier), uz isti image kao deploy compose
         String text = str(CaddyTakeover.caddyCompose("caddy", List.of(), List.of("8080:8080"), List.of()));
         assertTrue(text.contains("image: " + net.slavus.spaas.SpaasImages.caddy() + "\n"), text);

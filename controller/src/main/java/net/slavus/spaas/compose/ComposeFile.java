@@ -19,7 +19,9 @@ public final class ComposeFile {
                     .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
                     .enable(YAMLGenerator.Feature.ALWAYS_QUOTE_NUMBERS_AS_STRINGS));
 
-    private static final String EDGE = "edge";
+    /** Obje mreže gatewaya (stara {@code edge} i {@code spaas-network}): na radnom serveru ne postoji nijedna. */
+    private static final java.util.Set<String> GATEWAY_NETWORKS =
+            net.slavus.spaas.repo.ClusterConfig.GATEWAY_NETWORKS;
 
     private final Map<String, Object> root;
 
@@ -69,7 +71,7 @@ public final class ComposeFile {
             c.removeEdge(c.service(name));
         }
         if (c.root.get("networks") instanceof Map<?, ?> top) {
-            top.remove(EDGE);
+            top.keySet().removeAll(GATEWAY_NETWORKS);
         }
         return c;
     }
@@ -110,9 +112,10 @@ public final class ComposeFile {
         Map<String, Object> s = c.service(container);
         c.removeEdge(s);
         s.put("ports", new ArrayList<>(List.of(wgIp + ":" + hostPort + ":" + port)));
-        if (c.root.get("networks") instanceof Map<?, ?> top
-                && c.containers().stream().noneMatch(n -> c.networks(n).contains(EDGE))) {
-            top.remove(EDGE);
+        if (c.root.get("networks") instanceof Map<?, ?> top) {
+            for (String gw : GATEWAY_NETWORKS) {
+                if (c.containers().stream().noneMatch(n -> c.networks(n).contains(gw))) top.remove(gw);
+            }
         }
         return c;
     }
@@ -137,9 +140,9 @@ public final class ComposeFile {
         return c;
     }
 
-    /** Kopija u kojoj su kontejneri {@code containers} na vanjskoj mreži {@code edge} (L4 na edge nodeu). */
-    public ComposeFile withEdgeNetwork(java.util.Collection<String> containers) {
-        return withExternalNetwork(EDGE, containers);
+    /** Kopija u kojoj su kontejneri {@code containers} na vanjskoj mreži gatewaya {@code network}. */
+    public ComposeFile withGatewayNetwork(String network, java.util.Collection<String> containers) {
+        return withExternalNetwork(network, containers);
     }
 
     /** Kopija u kojoj su kontejneri {@code containers} na vanjskoj mreži {@code network} (dodaje je na vrh). */
@@ -174,7 +177,7 @@ public final class ComposeFile {
     }
 
     private void removeEdge(Map<String, Object> s) {
-        removeNetwork(s, EDGE);
+        for (String gw : GATEWAY_NETWORKS) removeNetwork(s, gw);
     }
 
     private void removeNetwork(Map<String, Object> s, String network) {

@@ -72,7 +72,7 @@ public class CertExpiry {
         try {
             refresh();
         } catch (RuntimeException e) {
-            LOG.warn("Čitanje certifikata s edgea nije uspjelo", e);
+            LOG.warn("Čitanje certifikata s gatewaya nije uspjelo", e);
         }
     }
 
@@ -108,19 +108,19 @@ public class CertExpiry {
             edge = state.cluster().edgeNode();
             NodeConfig node = edge == null ? null : state.nodes().get(edge);
             if (node == null) {
-                error = "edge node nije u repou";
+                error = "gateway nije u repou";
                 return;
             }
             String compose = node.basePath() + "/" + state.cluster().caddyDir() + "/compose.yml";
             try (NodeExecutor ex = executors.forNode(edge)) {
                 if (!CaddyApplier.isSpaasCaddy(ex.read(compose).orElse(null))) {
-                    error = "Caddy na edgeu nije spaas Caddy (" + compose + ")";
+                    error = "Caddy na gatewayu nije spaas Caddy (" + compose + ")";
                     return;
                 }
                 ExecResult r = ex.exec(command(compose), TIMEOUT, MAX_OUTPUT);
                 if (!r.ok()) {
                     String err = r.stderr().strip();
-                    error = "certifikati s edgea: " + (err.isEmpty() ? "izlaz " + r.exitCode()
+                    error = "certifikati s gatewaya: " + (err.isEmpty() ? "izlaz " + r.exitCode()
                             : err.substring(0, Math.min(200, err.length())));
                     return;
                 }
@@ -128,7 +128,7 @@ public class CertExpiry {
                 error = null;
             }
         } catch (RuntimeException e) {
-            error = "certifikati s edgea " + edge + ": " + e.getMessage();
+            error = "certifikati s gatewaya " + edge + ": " + e.getMessage();
             LOG.debug(error, e);
         }
     }
@@ -176,7 +176,7 @@ public class CertExpiry {
                 m.merge(name, at, (a, b) -> a.isAfter(b) ? a : b);
             }
         } catch (CertificateException | RuntimeException e) {
-            LOG.debugf("Certifikat na edgeu se ne može pročitati: %s", e.getMessage());
+            LOG.debugf("Certifikat na gatewayu se ne može pročitati: %s", e.getMessage());
         }
     }
 

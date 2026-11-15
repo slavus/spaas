@@ -431,6 +431,19 @@ class ChangeServiceTest {
         assertEquals(first.commit(), remote().head());
     }
 
+    /** Nova instalacija drži kontroler u /apps/spaas i Caddy u /apps/caddy, uz servise: ta imena su rezervirana. */
+    @Test
+    void createRejectsControllerAndCaddyDirNames() {
+        ChangeService svc = service(store);
+        for (String name : List.of("spaas", "caddy")) {
+            ServiceSpec s = new ServiceSpec(name, "edge", null, null, null, null, null, null);
+            ValidationException e = assertThrows(ValidationException.class, () -> svc.save(new ChangeRequest(
+                    name, COMPOSE.getBytes(StandardCharsets.UTF_8), s, env("x"), name + ": novi", false,
+                    store.head(), "ana", true)));
+            assertEquals(List.of("SERVICE_NAME_RESERVED"), e.violations().stream().map(Violation::code).toList());
+        }
+    }
+
     @Test
     void divergedLocalCommitIsDiscardedAuditedAndSaveContinues() throws Exception {
         String stray = store.commit(Map.of("lokalno.txt", "x".getBytes(StandardCharsets.UTF_8)), java.util.Set.of(),

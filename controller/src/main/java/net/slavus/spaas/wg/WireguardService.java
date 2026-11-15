@@ -172,7 +172,7 @@ public class WireguardService {
             if (isEdge) {
                 ip = WgAddressing.edgeIp(subnet);
                 if (n.wgIp() != null && !n.wgIp().equals(ip)) {
-                    throw new IllegalStateException("Edge " + node + " ima wgIp " + n.wgIp()
+                    throw new IllegalStateException("Gateway " + node + " ima wgIp " + n.wgIp()
                             + ", a mora imati prvu adresu podmreže " + ip);
                 }
             } else {
@@ -232,7 +232,7 @@ public class WireguardService {
             ClusterState state = ClusterState.load(git);
             String edgeName = edgeName(state);
             if (!state.nodes().containsKey(edgeName)) {
-                throw new IllegalStateException("Edge node " + edgeName + " iz cluster.yml ne postoji u nodes/");
+                throw new IllegalStateException("Gateway " + edgeName + " iz cluster.yml ne postoji u nodes/");
             }
             if (peerKey(edgeName).isEmpty()) {
                 return Optional.<Snapshot>empty();
@@ -246,7 +246,7 @@ public class WireguardService {
                 if (n.name().equals(edgeName) || n.wgIp() == null) continue;
                 Optional<String> key = peerKey(n.name());
                 if (key.isEmpty()) {
-                    LOG.warnf("Node %s ima wgIp, ali nema javnog ključa u gitu; nije peer na edgeu", n.name());
+                    LOG.warnf("Node %s ima wgIp, ali nema javnog ključa u gitu; nije peer na gatewayu", n.name());
                     continue;
                 }
                 peers.add(new WgConfig.Peer(n.name(), key.get(), n.wgIp()));
@@ -276,7 +276,7 @@ public class WireguardService {
             }
             problems.clear(PROBLEM_SYNC);
         } catch (RuntimeException e) {
-            problems.set(PROBLEM_SYNC, "WireGuard na edgeu nije sinkroniziran: " + e.getMessage());
+            problems.set(PROBLEM_SYNC, "WireGuard na gatewayu nije sinkroniziran: " + e.getMessage());
             throw e;
         }
     }
@@ -311,7 +311,7 @@ public class WireguardService {
             if (n.address() != null) addresses.put("adresu noda " + n.name(), lookup(n.address()));
             if (n.publicAddress() != null) addresses.put("javnu adresu noda " + n.name(), lookup(n.publicAddress()));
         }
-        if (!knownEdgeResolvers.isEmpty()) addresses.put("DNS resolver edgea", knownEdgeResolvers);
+        if (!knownEdgeResolvers.isEmpty()) addresses.put("DNS resolver gatewaya", knownEdgeResolvers);
         Map<String, List<String>> endpoints = new LinkedHashMap<>();
         for (ExternalPeer p : state.externalPeers().values()) {
             if (p.endpoint() != null && ExternalPeer.isValidEndpoint(p.endpoint())) {
@@ -417,7 +417,7 @@ public class WireguardService {
         for (String w : wanted) {
             WgAddressing.Cidr c = WgAddressing.parseCidr(w, ExternalPeer.MIN_SUBNET_PREFIX);
             String clash = foreign.stream().filter(r -> r.dst().overlaps(c)).findFirst()
-                    .map(r -> "rutom edgea " + r.dst() + (r.dev() == null ? "" : " (" + r.dev() + ")")).orElse(null);
+                    .map(r -> "rutom gatewaya " + r.dst() + (r.dev() == null ? "" : " (" + r.dev() + ")")).orElse(null);
             if (clash == null) {
                 clash = docker.stream().filter(d -> {
                     try {
@@ -425,10 +425,10 @@ public class WireguardService {
                     } catch (IllegalArgumentException e) {
                         return false;
                     }
-                }).findFirst().map(d -> "Docker mrežom edgea " + d).orElse(null);
+                }).findFirst().map(d -> "Docker mrežom gatewaya " + d).orElse(null);
             }
             if (clash != null) {
-                String msg = "Podmreža " + w + " iza vanjskog peera nema rutu na edgeu: preklapa se s " + clash;
+                String msg = "Podmreža " + w + " iza vanjskog peera nema rutu na gatewayu: preklapa se s " + clash;
                 LOG.warn(msg);
                 problems.set(PROBLEM_ROUTE + w, msg);
             } else if (own.contains(w)) {
@@ -455,7 +455,7 @@ public class WireguardService {
             ExecResult r = ex.exec("ip -4 route add " + c + " dev wg0 proto " + WgConfig.ROUTE_PROTO, TIMEOUT);
             if (r.ok()) continue;
             if (r.stderr().contains("File exists")) {
-                String msg = "Podmreža " + c + " iza vanjskog peera nema rutu na edgeu: ruta već postoji";
+                String msg = "Podmreža " + c + " iza vanjskog peera nema rutu na gatewayu: ruta već postoji";
                 LOG.warn(msg);
                 problems.set(PROBLEM_ROUTE + c, msg);
                 skipped.add(c);
@@ -511,7 +511,7 @@ public class WireguardService {
             }
             if (problem != null) {
                 LOG.warnf("Vanjski WireGuard peer %s se preskače: %s", p.name(), problem);
-                problems.set(PROBLEM_PEER + p.name(), "Vanjski WireGuard peer " + p.name() + " nije na edgeu: "
+                problems.set(PROBLEM_PEER + p.name(), "Vanjski WireGuard peer " + p.name() + " nije na gatewayu: "
                         + problem);
                 continue;
             }
@@ -537,7 +537,7 @@ public class WireguardService {
         PeerLookup lookup = RepoLock.run(() -> {
             String edgeName = edgeName(ClusterState.load(git));
             if (node.equals(edgeName)) {
-                throw new IllegalArgumentException("Edge nema handshake sa samim sobom");
+                throw new IllegalArgumentException("Gateway nema handshake sa samim sobom");
             }
             return new PeerLookup(edgeName, peerKey(node).orElse(null));
         });
@@ -562,7 +562,7 @@ public class WireguardService {
             r = ex.exec(HANDSHAKES, TIMEOUT);
         }
         if (!r.ok()) {
-            throw new IllegalStateException("wg show na edgeu nije uspio: " + r.stderr().strip());
+            throw new IllegalStateException("wg show na gatewayu nije uspio: " + r.stderr().strip());
         }
         Map<String, Optional<Duration>> out = new LinkedHashMap<>();
         for (String line : r.stdout().split("\n")) {
@@ -605,7 +605,7 @@ public class WireguardService {
         if (node.equals(edgeName)) return null;
         String edgePub = !state.nodes().containsKey(edgeName) ? null : peerKey(edgeName).orElse(null);
         if (edgePub == null) {
-            throw new IllegalStateException("Edge node " + edgeName + " još nema WireGuard; prvo postavi edge");
+            throw new IllegalStateException("Gateway " + edgeName + " još nema WireGuard; prvo postavi gateway");
         }
         return edgePub;
     }
@@ -613,7 +613,7 @@ public class WireguardService {
     private static String edgeName(ClusterState state) {
         String edge = state.cluster().edgeNode();
         if (edge == null || edge.isBlank()) {
-            throw new IllegalStateException("cluster.yml nema edgeNode; WireGuard zvijezda treba edge");
+            throw new IllegalStateException("cluster.yml nema edgeNode; WireGuard zvijezda treba gateway");
         }
         return edge;
     }

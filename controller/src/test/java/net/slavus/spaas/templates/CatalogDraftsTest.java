@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
@@ -147,6 +148,11 @@ class CatalogDraftsTest {
             List<Violation> v = ComposeValidator.validate(compose, r.appSpec(), TemplateStoreTest.CLUSTER,
                     TemplateStoreTest.EDGE);
             assertTrue(v.isEmpty(), t.id() + ": " + v);
+            // klaster postavljen prije plana 13 (mreža edge): ServiceCreation preimenuje mrežu gatewaya
+            ClusterConfig legacy = TemplateStoreTest.CLUSTER.withGatewayNetwork(null);
+            List<Violation> old = ComposeValidator.validate(ComposeFile.parse(net.slavus.spaas.compose.GatewayNetwork
+                    .rename(r.compose(), legacy.gatewayNetworkName())), r.appSpec(), legacy, TemplateStoreTest.EDGE);
+            assertTrue(old.isEmpty(), t.id() + " (edge): " + old);
             for (String c : compose.containers()) {
                 String image = compose.image(c);
                 assertTrue(TemplateStoreTest.pinned(image.substring(image.lastIndexOf(':') + 1)), t.id() + ": " + image);

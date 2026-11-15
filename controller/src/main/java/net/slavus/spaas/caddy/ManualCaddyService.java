@@ -228,7 +228,7 @@ public class ManualCaddyService {
                 // nova datoteka s edgea koja nije Caddy konfiguracija (ključ, vjerodajnice) ne ide u git kao tekst
                 if (!state.caddyConfFiles().containsKey(p) && !ConfSecrets.caddyLike(p)) {
                     throw new ValidationException(List.of(new Violation(ConfSecrets.CODE, null, "conf/" + p
-                            + " nije Caddy konfiguracija (.caddy, .conf, Caddyfile*); takva datoteka s edgea (npr."
+                            + " nije Caddy konfiguracija (.caddy, .conf, Caddyfile*); takva datoteka s gatewaya (npr."
                             + " ključ ili vjerodajnice) ne ide u git. Premjesti je izvan conf/ ili pregazi.")));
                 }
             });
@@ -298,7 +298,7 @@ public class ManualCaddyService {
                 check = caddy.validate(ex, edge.basePath(), state.cluster().caddyDir(), caddyfile, conf);
             } catch (RuntimeException ex) {
                 check = new CaddyApplier.Validation(CaddyApplier.ValidationKind.UNAVAILABLE,
-                        "Provjera Caddyfilea na edgeu nije uspjela: " + ex.getMessage());
+                        "Provjera Caddyfilea na gatewayu nije uspjela: " + ex.getMessage());
             }
             switch (check.kind()) {
                 case VALID -> { }
@@ -646,7 +646,7 @@ public class ManualCaddyService {
     private static NodeConfig edgeOf(ClusterState state) {
         NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
         if (edge == null) {
-            throw new IllegalStateException("Edge node ne postoji u nodes/: " + state.cluster().edgeNode());
+            throw new IllegalStateException("Gateway ne postoji u nodes/: " + state.cluster().edgeNode());
         }
         return edge;
     }

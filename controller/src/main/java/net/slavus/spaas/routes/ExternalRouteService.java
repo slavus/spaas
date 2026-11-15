@@ -270,12 +270,12 @@ public class ExternalRouteService {
             String edge = RepoLock.run(() -> ClusterState.load(git).cluster().edgeNode());
             if (edge != null && !edge.isBlank()) networks(edge);
         } catch (RuntimeException e) {
-            LOG.infof("Mreža edgea nije pročitana pri startu: %s", e.getMessage());
+            LOG.infof("Mreža gatewaya nije pročitana pri startu: %s", e.getMessage());
         }
     }
 
     private static String dockerReason(String ip, String net) {
-        return "adresa " + ip + " je u Docker mreži edgea " + net + " (kontejneri, uključujući kontroler)";
+        return "adresa " + ip + " je u Docker mreži gatewaya " + net + " (kontejneri, uključujući kontroler)";
     }
 
     /** Razlog zašto adresa ({@code ip}) nije dopuštena kao izravan upstream ili null. */
@@ -325,7 +325,7 @@ public class ExternalRouteService {
         String host = u.host();
         if (edge != null && (host.equalsIgnoreCase(String.valueOf(edge.address()))
                 || host.equalsIgnoreCase(String.valueOf(edge.publicAddress()))) || knownEdgeAddresses.contains(host)) {
-            return "adresa edge noda (kontroler i Caddy)";
+            return "adresa gatewaya (kontroler i Caddy)";
         }
         if (u.ipv4()) {
             int ip = WgAddressing.address(host);
@@ -336,7 +336,7 @@ public class ExternalRouteService {
                 return "adresa iz WireGuard podmreže klastera; za uređaj kroz WireGuard odaberi način wg i peer";
             }
             if (!allowPrivate && PRIVATE_V4.stream().anyMatch(x -> x.contains(ip))) {
-                return "privatna adresa; za LAN dostupan s edgea izričito dopusti privatnu mrežu";
+                return "privatna adresa; za LAN dostupan s gatewaya izričito dopusti privatnu mrežu";
             }
             return null;
         }
@@ -367,12 +367,12 @@ public class ExternalRouteService {
             boolean ula = (b[0] & 0xfe) == 0xfc;
             boolean siteLocal = (b[0] & 0xff) == 0xfe && (b[1] & 0xc0) == 0xc0;
             if (!allowPrivate && (ula || siteLocal)) {
-                return "privatna IPv6 adresa; za LAN dostupan s edgea izričito dopusti privatnu mrežu";
+                return "privatna IPv6 adresa; za LAN dostupan s gatewaya izričito dopusti privatnu mrežu";
             }
             return null;
         }
         if (!host.contains(".")) {
-            return "kratko ime hosta (na edgeu ga razrješava Docker DNS: kontejneri, uključujući kontroler)";
+            return "kratko ime hosta (na gatewayu ga razrješava Docker DNS: kontejneri, uključujući kontroler)";
         }
         if (host.equals("localhost") || host.endsWith(".localhost") || host.endsWith(".internal")) {
             return "localhost ili interno ime (metapodaci)";
@@ -562,8 +562,8 @@ public class ExternalRouteService {
                         List.of(route.listen() + "/" + route.kind())), List.of());
             }
         } catch (RuntimeException ex) {
-            LOG.infof("Portovi edgea nisu pročitani za L4 rutu %s: %s", name, ex.getMessage());
-            return new PortCheck(List.of(), List.of("Portovi edgea nisu pročitani (" + ex.getMessage() + "); ako je port "
+            LOG.infof("Portovi gatewaya nisu pročitani za L4 rutu %s: %s", name, ex.getMessage());
+            return new PortCheck(List.of(), List.of("Portovi gatewaya nisu pročitani (" + ex.getMessage() + "); ako je port "
                     + route.listen() + "/" + route.kind() + " zauzet, Caddy se vraća na prethodno stanje"));
         }
     }
@@ -789,7 +789,7 @@ public class ExternalRouteService {
         Caddy c = RepoLock.run(() -> {
             ClusterState state = ClusterState.load(git);
             NodeConfig edge = state.nodes().get(edgeName);
-            if (edge == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + edgeName);
+            if (edge == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + edgeName);
             return new Caddy(edge.basePath() + "/" + state.cluster().caddyDir());
         });
         String cmd = "docker compose -f " + quote(c.root() + "/compose.yml")
@@ -800,7 +800,7 @@ public class ExternalRouteService {
         }
         String hash = r.stdout().strip();
         if (!r.ok() || !ExternalRoute.isBcrypt(hash)) {
-            throw new IllegalStateException("caddy hash-password na edgeu nije uspio (izlaz " + r.exitCode() + ")");
+            throw new IllegalStateException("caddy hash-password na gatewayu nije uspio (izlaz " + r.exitCode() + ")");
         }
         return hash;
     }
@@ -840,7 +840,7 @@ public class ExternalRouteService {
         List<String> ips = resolveInCaddy(edgeName, u.host());
         if (ips.isEmpty()) {
             out.add(new Violation("UPSTREAM_UNRESOLVED", null, "Ime " + u.host()
-                    + " se ne razrješava u Caddy kontejneru na edgeu"));
+                    + " se ne razrješava u Caddy kontejneru na gatewayu"));
             return route;
         }
         ClusterState state = RepoLock.run(() -> ClusterState.load(git));
@@ -874,7 +874,7 @@ public class ExternalRouteService {
         String root = RepoLock.run(() -> {
             ClusterState state = ClusterState.load(git);
             NodeConfig edge = state.nodes().get(edgeName);
-            if (edge == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + edgeName);
+            if (edge == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + edgeName);
             return edge.basePath() + "/" + state.cluster().caddyDir();
         });
         ExecResult r;
@@ -925,7 +925,7 @@ public class ExternalRouteService {
         try {
             networks(edgeName); // svježe Docker mreže (iz keša dok vrijede)
         } catch (RuntimeException e) {
-            LOG.infof("Mreža edgea nije pročitana za provjeru ruta: %s", e.getMessage());
+            LOG.infof("Mreža gatewaya nije pročitana za provjeru ruta: %s", e.getMessage());
         }
         Set<String> seen = new java.util.HashSet<>();
         for (ExternalRoute r : state.routes().values()) {
@@ -1067,12 +1067,12 @@ public class ExternalRouteService {
                 Optional<String> edgePub = peerKey(edgeName);
                 if (edge == null || edgePub.isEmpty()) {
                     throw new ValidationException(List.of(new Violation("EDGE_NO_WG", null,
-                            "Edge node još nema WireGuard; najprije pripremi edge")));
+                            "Gateway još nema WireGuard; najprije pripremi gateway")));
                 }
                 ExternalPeer existing = state.externalPeers().get(name);
                 Set<String> usedIps = new java.util.HashSet<>();
                 Map<String, String> keys = new HashMap<>();
-                keys.put(edgePub.get(), "edge " + edgeName);
+                keys.put(edgePub.get(), "gateway " + edgeName);
                 for (NodeConfig n : state.nodes().values()) {
                     if (n.wgIp() != null) usedIps.add(n.wgIp());
                     if (!n.name().equals(edgeName)) peerKey(n.name()).ifPresent(k -> keys.put(k, "node " + n.name()));
@@ -1096,19 +1096,19 @@ public class ExternalRouteService {
                 for (WgAddressing.Cidr p : parsed) {
                     if (p.overlaps(wg)) v.add(overlap(p, "WireGuard podmrežom klastera " + wgSubnet));
                     for (String d : edgeNets.docker()) {
-                        if (overlaps(d, p)) v.add(overlap(p, "Docker mrežom edgea " + d));
+                        if (overlaps(d, p)) v.add(overlap(p, "Docker mrežom gatewaya " + d));
                     }
                     for (EdgeRoute r : edgeNets.routes()) {
                         // izuzete su samo rute na wg0: one unutar wgSubnet i vlastite rute ovog peera
                         boolean own = "wg0".equals(r.dev()) && (wg.contains(r.cidr())
                                 || existing != null && existing.subnets().contains(r.cidr().toString()));
                         if (!own && r.cidr().overlaps(p)) {
-                            v.add(overlap(p, "rutom edgea " + r.cidr() + (r.dev() == null ? "" : " (" + r.dev() + ")")));
+                            v.add(overlap(p, "rutom gatewaya " + r.cidr() + (r.dev() == null ? "" : " (" + r.dev() + ")")));
                         }
                     }
-                    infraHit(p, "adresu edgea", edgeNets.addresses()).ifPresent(v::add);
-                    infraHit(p, "gateway edgea", edgeNets.gateways()).ifPresent(v::add);
-                    infraHit(p, "DNS resolver edgea", edgeNets.resolvers()).ifPresent(v::add);
+                    infraHit(p, "adresu gatewaya", edgeNets.addresses()).ifPresent(v::add);
+                    infraHit(p, "zadani izlaz (default gateway) gatewaya", edgeNets.gateways()).ifPresent(v::add);
+                    infraHit(p, "DNS resolver gatewaya", edgeNets.resolvers()).ifPresent(v::add);
                     for (NodeConfig n : state.nodes().values()) {
                         infraHit(p, "adresu noda " + n.name(), resolved.getOrDefault(n.address(), List.of()))
                                 .ifPresent(v::add);
@@ -1241,8 +1241,8 @@ public class ExternalRouteService {
             wireguard.syncEdge();
             return null;
         } catch (RuntimeException e) {
-            LOG.warn("Sinkronizacija WireGuarda na edgeu nije uspjela", e);
-            return "WireGuard na edgeu nije sinkroniziran: " + e.getMessage();
+            LOG.warn("Sinkronizacija WireGuarda na gatewayu nije uspjela", e);
+            return "WireGuard na gatewayu nije sinkroniziran: " + e.getMessage();
         }
     }
 
@@ -1265,7 +1265,7 @@ public class ExternalRouteService {
             resolv = ex.read("/etc/resolv.conf");
         }
         if (!docker.ok() || !routes.ok() || !addrs.ok()) {
-            throw new IllegalStateException("Docker mreže, rute i adrese edgea nisu pročitane: "
+            throw new IllegalStateException("Docker mreže, rute i adrese gatewaya nisu pročitane: "
                     + (!docker.ok() ? docker.stderr() : !routes.ok() ? routes.stderr() : addrs.stderr()).strip());
         }
         List<String> addresses = new ArrayList<>();

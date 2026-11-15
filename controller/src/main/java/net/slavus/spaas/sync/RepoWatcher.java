@@ -401,7 +401,7 @@ public class RepoWatcher {
         } catch (RuntimeException e) {
             return;
         }
-        if (edge == null || !nodeOps.tryClaim(edge, "vatrozid edgea (L4 portovi)")) return;
+        if (edge == null || !nodeOps.tryClaim(edge, "vatrozid gatewaya (L4 portovi)")) return;
         try (NodeExecutor ex = executors.forNode(edge)) {
             String err = net.slavus.spaas.caddy.EdgeFirewall.applyPending(git, ex, edge);
             if (err == null) {
@@ -410,7 +410,7 @@ public class RepoWatcher {
                 lastError = lastError == null ? err : lastError + "; " + err;
             }
         } catch (RuntimeException e) {
-            String err = "Vatrozid edgea nije primijenjen: " + e.getMessage();
+            String err = "Vatrozid gatewaya nije primijenjen: " + e.getMessage();
             lastError = lastError == null ? err : lastError + "; " + err;
         } finally {
             nodeOps.release(edge);
@@ -747,11 +747,11 @@ public class RepoWatcher {
             // push mimo kontrolera ne mijenja l4Allow edgea; nakon primjene ga watcher ispravlja commitom (fixL4Allow)
             var d = net.slavus.spaas.caddy.EdgeFirewall.drift(edge, caddyfile);
             if (!d.missing().isEmpty()) {
-                drift.add("L4 portovi " + String.join(", ", d.missing()) + " nisu u l4Allow edge noda (promjena "
+                drift.add("L4 portovi " + String.join(", ", d.missing()) + " nisu u l4Allow gatewaya (promjena "
                         + "pushom); kontroler ih upisuje nakon primjene Caddyja, ili spremi L4 rutu iz GUI-ja");
             }
             if (!d.extra().isEmpty()) {
-                drift.add("l4Allow edge noda drži portove " + String.join(", ", d.extra()) + " bez L4 rute "
+                drift.add("l4Allow gatewaya drži portove " + String.join(", ", d.extra()) + " bez L4 rute "
                         + "(promjena pushom): vatrozid ih i dalje propušta dok ih kontroler ne makne iz nodes/"
                         + edge.name() + ".yml");
             }
@@ -812,7 +812,7 @@ public class RepoWatcher {
         String edgeName = state.cluster().edgeNode();
         NodeConfig edge = state.nodes().get(edgeName);
         if (edge == null) {
-            return "edge node ne postoji u nodes/: " + edgeName;
+            return "gateway ne postoji u nodes/: " + edgeName;
         }
         Render rr;
         try {
@@ -858,7 +858,7 @@ public class RepoWatcher {
         this.controlKey = key;
     }
 
-    static final String L4_ALLOW_MESSAGE = "edge: l4Allow prema L4 rutama iz pusha";
+    static final String L4_ALLOW_MESSAGE = "gateway: l4Allow prema L4 rutama iz pusha";
 
     /**
      * Push mimo kontrolera promijenio je skup L4 slušatelja, a edge ima {@code firewallPolicy: deny}: kad je
@@ -880,7 +880,7 @@ public class RepoWatcher {
         } catch (RuntimeException e) {
             return;
         }
-        if (edge == null || !nodeOps.tryClaim(edge, "l4Allow edgea nakon pusha")) return;
+        if (edge == null || !nodeOps.tryClaim(edge, "l4Allow gatewaya nakon pusha")) return;
         try {
             boolean committed = RepoLock.run(() -> {
                 SyncResult s = git.fetchAndFastForward();
@@ -899,7 +899,7 @@ public class RepoWatcher {
                 var fw = net.slavus.spaas.caddy.EdgeFirewall.plan(git, state, gitCaddyfile, r.caddyfile(),
                         () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
                 if (!fw.changed()) {
-                    if (fw.note() != null) LOG.warn("l4Allow edgea nije ispravljen: " + fw.note());
+                    if (fw.note() != null) LOG.warn("l4Allow gatewaya nije ispravljen: " + fw.note());
                     return false;
                 }
                 net.slavus.spaas.change.CommitPush.run(net.slavus.spaas.repo.CommitSource.GUI, git, git.head(), writes,
@@ -915,7 +915,7 @@ public class RepoWatcher {
             }
             problemsAt = -1; // l4-drift nestaje idućim krugom
         } catch (RuntimeException e) {
-            String err = "l4Allow edgea nije ispravljen: " + e.getMessage();
+            String err = "l4Allow gatewaya nije ispravljen: " + e.getMessage();
             LOG.warn(err, e);
             lastError = lastError == null ? err : lastError + "; " + err;
         } finally {

@@ -11,7 +11,7 @@ services:
     configs:
       - source: dex_yaml
         target: /etc/dex/config.yaml
-    networks: [internal, edge]
+    networks: [internal, spaas-network]
     labels:
       spaas.backup: sqlite
       spaas.backup.sqlite: /var/dex/dex.db
@@ -40,5 +40,5 @@ configs:
       staticClients: []
 networks:
   internal: {}
-  edge:
+  spaas-network:
     external: true

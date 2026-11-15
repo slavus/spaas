@@ -577,7 +577,7 @@ public class VerifyService {
         if (!w.ok()) {
             RestoreService.fail(s, "Datoteke kopije nisu zapisane: " + w.error());
         }
-        s.ok(dir + ", bez domene, objavljenih portova i mreže edge");
+        s.ok(dir + ", bez domene, objavljenih portova i mreže gatewaya");
 
         // 6. datoteke i baze kao u vraćanju (Task 7), prije prvog pokretanja aplikacije
         String filesShell = steps.filesShell();

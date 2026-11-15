@@ -351,7 +351,7 @@ public class MetricsCollector implements NodeRemoved {
             try {
                 refreshTarget.run();
             } catch (RuntimeException e) {
-                LOG.debugf("Cilj kolektora na edgeu nije osvježen: %s", e.getMessage());
+                LOG.debugf("Cilj kolektora na gatewayu nije osvježen: %s", e.getMessage());
             }
         }
         return due;
@@ -822,7 +822,7 @@ public class MetricsCollector implements NodeRemoved {
                 && (st.lastReinstall == null
                         || Duration.between(st.lastReinstall, now).compareTo(REINSTALL_EVERY) >= 0)) {
             st.lastReinstall = now;
-            LOG.infof("Edge %s ne daje promet Caddyja (%s): spaas-node se ponovno instalira", node,
+            LOG.infof("Gateway %s ne daje promet Caddyja (%s): spaas-node se ponovno instalira", node,
                     err == null ? "kolektor nema putanju Caddyja" : err);
             reinstall.accept(node);
         }

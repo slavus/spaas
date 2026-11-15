@@ -89,10 +89,11 @@ public final class ServiceDeployer {
             return files;
         }
 
-        // 3. edge mreža (samo kad je compose koristi: na ne-edge nodeu servis objavljuje port na wg IP-u)
+        // 3. mreža gatewaya (samo kad je compose koristi: na radnom serveru servis objavljuje port na wg IP-u)
         ExecResult r;
-        if (spec.domain() != null && cf.definitions("networks").containsKey("edge")) {
-            r = run(ex, "docker network inspect edge >/dev/null 2>&1 || docker network create edge", log);
+        String gw = gatewayNetwork(cf);
+        if (spec.domain() != null && gw != null) {
+            r = run(ex, "docker network inspect " + gw + " >/dev/null 2>&1 || docker network create " + gw, log);
             if (!r.ok()) {
                 return fail(log, r);
             }
@@ -171,8 +172,9 @@ public final class ServiceDeployer {
         out.add("mkdir -p " + String.join(" ", d.plain()));
         d.owned().forEach((path, owner) -> out.add("mkdir -p " + path + " && chown " + owner + " " + path));
         out.add("compose.yml, app.yml i .env (0600) u " + quote(dir));
-        if (spec.domain() != null && cf.definitions("networks").containsKey("edge")) {
-            out.add("docker network create edge (ako ne postoji)");
+        String gw = gatewayNetwork(cf);
+        if (spec.domain() != null && gw != null) {
+            out.add("docker network create " + gw + " (ako ne postoji)");
         }
         out.add("docker compose pull");
         List<String> dbs = databases(cf);
@@ -410,5 +412,18 @@ public final class ServiceDeployer {
     private static DeployResult fail(StringBuilder log, ExecResult r) {
         String err = r.stderr().trim();
         return new DeployResult(false, log.toString(), err.isEmpty() ? r.stdout().trim() : err);
+    }
+
+    /**
+     * Mreža gatewaya koju compose navodi ({@code spaas-network} ili stara {@code edge}); null kad nijednu. Ime je
+     * jedna od dviju konstanti, pa smije u naredbu.
+     */
+    static String gatewayNetwork(ComposeFile cf) {
+        var defs = cf.definitions("networks");
+        if (defs.containsKey(net.slavus.spaas.repo.ClusterConfig.DEFAULT_GATEWAY_NETWORK)) {
+            return net.slavus.spaas.repo.ClusterConfig.DEFAULT_GATEWAY_NETWORK;
+        }
+        return defs.containsKey(net.slavus.spaas.repo.ClusterConfig.LEGACY_GATEWAY_NETWORK)
+                ? net.slavus.spaas.repo.ClusterConfig.LEGACY_GATEWAY_NETWORK : null;
     }
 }

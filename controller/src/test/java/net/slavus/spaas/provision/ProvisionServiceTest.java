@@ -436,7 +436,7 @@ class ProvisionServiceTest {
                 "Ojačavanje sshd-a", "fail2ban", "Vatrozid", "WireGuard alati",
                 "sysctl, journald, vrijeme i automatska ažuriranja", "SELinux", "Mape",
                 "Cijela skripta (provjera i sažetak skripte)", "WireGuard", "spaas-node i backup",
-                "WireGuard handshake s edgeom", "Commit: node pripremljen"), steps(job));
+                "WireGuard handshake s gatewayem", "Commit: node pripremljen"), steps(job));
 
         List<String> c = nodes.get("n4").commands();
         List<String> key = c.stream().filter(x -> x.startsWith(SCRIPT) || x.contains("hostnamectl")
@@ -611,7 +611,7 @@ class ProvisionServiceTest {
                 "Skripta pripreme na nodeu (/etc/spaas/bootstrap.sh)", "Vatrozid", "WireGuard alati",
                 "sysctl, journald, vrijeme i automatska ažuriranja", "SELinux", "Mape",
                 "Cijela skripta (provjera i sažetak skripte)", "WireGuard", "spaas-node i backup",
-                "WireGuard handshake s edgeom", "Commit: node pripremljen"), steps(resumed));
+                "WireGuard handshake s gatewayem", "Commit: node pripremljen"), steps(resumed));
         List<String> after = n4.commands().subList(before, n4.commands().size());
         assertTrue(after.stream().noneMatch(x -> x.endsWith("--step sshd") || x.endsWith("--step keys")
                 || x.equals("bash -s")), "nastavak od neuspjelog koraka, bez lozinke: " + after);
@@ -671,15 +671,15 @@ class ProvisionServiceTest {
         Job edge = await(svc.start(request("edge", null, null), "admin"));
         assertEquals(Job.OK, edge.status(), edge.snapshot().log());
         assertTrue(nodes.get("edge").commands().contains(ProvisionService.EDGE_NETWORK));
-        assertTrue(steps(edge).contains("Mreža edge"));
-        assertFalse(steps(edge).contains("WireGuard handshake s edgeom"), "edge nema handshake sa sobom");
+        assertTrue(steps(edge).contains("Mreža gatewaya"));
+        assertFalse(steps(edge).contains("WireGuard handshake s gatewayem"), "edge nema handshake sa sobom");
         assertEquals("10.10.0.1", nodeYml("edge").wgIp());
         assertTrue(repo("bootstrap/edge.sh").contains("443"), "edge profil");
 
         nodes.get("edge").handshakePeer = N4_PUB;
         Job n4 = await(svc.start(request("n4", null, null), "admin"));
         assertEquals(Job.OK, n4.status(), n4.snapshot().log());
-        assertFalse(steps(n4).contains("Mreža edge"));
+        assertFalse(steps(n4).contains("Mreža gatewaya"));
         assertTrue(nodes.get("n4").commands().stream().noneMatch(c -> c.contains("docker network")));
     }
 
@@ -748,7 +748,7 @@ class ProvisionServiceTest {
         edge.routes = "default via 172.31.1.1 dev eth0\n";
         Job ok = await(svc.start(request("n4", null, null), "admin"));
         assertEquals(Job.OK, ok.status(), ok.snapshot().log());
-        assertTrue(steps(ok).contains("WireGuard (mijenja se i edge: prvo postavljanje WireGuarda na edgeu)"),
+        assertTrue(steps(ok).contains("WireGuard (mijenja se i gateway: prvo postavljanje WireGuarda na gatewayu)"),
                 "naslov koraka kaže da se mijenja edge: " + steps(ok));
         assertEquals(EDGE_PUB, repo("wireguard/peers/edge.pub").strip());
     }

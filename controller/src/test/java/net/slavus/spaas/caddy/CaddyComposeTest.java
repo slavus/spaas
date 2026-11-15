@@ -144,8 +144,8 @@ class CaddyComposeTest {
     void overlayNetworkAddedAndRemovedByteForByte() throws Exception {
         String deploy = java.nio.file.Files.readString(java.nio.file.Path.of("../deploy/edge/caddy/compose.yml"));
         String on = CaddyCompose.withNetwork(deploy, "spaas-overlay", true);
-        assertTrue(on.contains("    networks:\n      - edge\n      - \"spaas-overlay\"\n"), on);
-        assertTrue(on.endsWith("  edge:\n    external: true\n  \"spaas-overlay\":\n    external: true\n"), on);
+        assertTrue(on.contains("    networks:\n      - spaas-network\n      - \"spaas-overlay\"\n"), on);
+        assertTrue(on.endsWith("  spaas-network:\n    external: true\n  \"spaas-overlay\":\n    external: true\n"), on);
         assertEquals(on, CaddyCompose.withNetwork(on, "spaas-overlay", true));
         assertEquals(deploy, CaddyCompose.withNetwork(on, "spaas-overlay", false));
         assertEquals(deploy, CaddyCompose.withNetwork(deploy, "spaas-overlay", false));

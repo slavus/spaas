@@ -198,15 +198,16 @@ class ClusterInitTest {
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(ssh)));
 
         String cluster = remoteFile("cluster.yml");
-        assertTrue(cluster.contains("basePath: /services"), cluster);
+        assertTrue(cluster.contains("basePath: /apps\n"), cluster);
+        assertTrue(cluster.contains("gatewayNetwork: spaas-network"), cluster);
         assertTrue(cluster.contains("allowServicesOnEdge: true"), cluster);
-        assertTrue(cluster.contains("edgeNode: edge"), cluster);
+        assertTrue(cluster.contains("edgeNode: gateway"), cluster);
         assertTrue(cluster.contains("baseDomain: apps.example.hr"), cluster);
         assertTrue(cluster.contains("dnsProvider: hetzner"), cluster);
         // novi repo je odmah u trenutnom formatu: bez migracije pri prvom pokretanju kontrolera
         assertTrue(cluster.contains("formatVersion: " + net.slavus.spaas.repo.RepoFormat.CURRENT), cluster);
 
-        String edge = remoteFile("nodes/edge.yml");
+        String edge = remoteFile("nodes/gateway.yml");
         assertTrue(edge.contains("address: host.docker.internal"), edge);
         assertTrue(edge.contains("hostKey: " + SshNodeExecutor.fingerprint(edgeKey)), edge);
         assertEquals(List.of("host.docker.internal:22"), probed);
@@ -255,7 +256,7 @@ class ClusterInitTest {
     void initUsesGivenEdgeAddressAndInternalTls() throws Exception {
         assertEquals(0, runInit("--edge-address", "10.0.0.5", "--tls", "internal").exit(), output());
         assertEquals(List.of("10.0.0.5:22"), probed);
-        assertTrue(remoteFile("nodes/edge.yml").contains("address: 10.0.0.5"));
+        assertTrue(remoteFile("nodes/gateway.yml").contains("address: 10.0.0.5"));
         assertTrue(remoteFile("cluster.yml").contains("tlsMode: internal"));
         assertTrue(remoteFile("caddy/Caddyfile").contains("tls internal"));
     }
@@ -264,14 +265,14 @@ class ClusterInitTest {
     void initUsesGivenEdgePort() throws Exception {
         assertEquals(0, runInit("--edge-address", "10.0.0.5", "--edge-port", "2222").exit(), output());
         assertEquals(List.of("10.0.0.5:2222"), probed);
-        assertTrue(remoteFile("nodes/edge.yml").contains("sshPort: 2222"), remoteFile("nodes/edge.yml"));
+        assertTrue(remoteFile("nodes/gateway.yml").contains("sshPort: 2222"), remoteFile("nodes/gateway.yml"));
         assertTrue(output().contains("10.0.0.5:2222"), output());
     }
 
     @Test
     void initSetsEdgeBasePath() throws Exception {
         assertEquals(0, runInit("--base-path", "/apps/").exit(), output());
-        String edge = remoteFile("nodes/edge.yml");
+        String edge = remoteFile("nodes/gateway.yml");
         assertTrue(edge.contains("basePath: /apps\n"), edge);
     }
 
@@ -325,11 +326,11 @@ class ClusterInitTest {
         assertEquals(0, run(InitOptions.parse(args("--edge-host-keys", "SHA256:drugi," + fp))).exit(), output());
     }
 
-    /** {@code --public-address}: javna adresa edgea u {@code nodes/edge.yml} (wg endpoint), uz SSH adresu. */
+    /** {@code --public-address}: javna adresa edgea u {@code nodes/gateway.yml} (wg endpoint), uz SSH adresu. */
     @Test
     void publicAddressFlag() throws Exception {
         assertEquals(0, run(InitOptions.parse(args("--public-address", "203.0.113.10"))).exit(), output());
-        String edge = remoteFile("nodes/edge.yml");
+        String edge = remoteFile("nodes/gateway.yml");
         assertTrue(edge.contains("address: host.docker.internal"), edge);
         assertTrue(edge.contains("publicAddress: 203.0.113.10"), edge);
         for (String bad : List.of("host.docker.internal", "127.0.0.1", "a b", "edge:51820")) {

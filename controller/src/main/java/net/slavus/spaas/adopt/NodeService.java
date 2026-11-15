@@ -53,7 +53,7 @@ public class NodeService {
     static final String AUDIT_SCHEDULABLE_OFF = "node: smještaj novih servisa isključen";
     static final String AUDIT_SCHEDULABLE_ON = "node: smještaj novih servisa uključen";
     static final String AUDIT_REMOVE ="node uklonjen";
-    static final String AUDIT_EDGE_SYNC_FAILED = "WireGuard edge nije sinkroniziran";
+    static final String AUDIT_EDGE_SYNC_FAILED = "WireGuard gateway nije sinkroniziran";
     private static final Logger LOG = Logger.getLogger(NodeService.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
@@ -410,7 +410,7 @@ public class NodeService {
             if (name.equals(state.cluster().edgeNode()) && state.cluster().caddy() != null
                     && state.cluster().caddy().takenOver()) {
                 throw new ValidationException(List.of(new Violation("CADDY_TAKEN_OVER", null,
-                        "Osnovna putanja edge noda se ne može mijenjati nakon preuzimanja Caddyja")));
+                        "Osnovna putanja gatewaya se ne može mijenjati nakon preuzimanja Caddyja")));
             }
             byte[] raw = git.read(RepoPaths.nodeYml(name)).orElseThrow();
             ObjectNode yml = RepoYaml.read(raw, ObjectNode.class);
@@ -458,7 +458,7 @@ public class NodeService {
             }
             if (name.equals(state.cluster().edgeNode())) {
                 throw new ValidationException(List.of(new Violation("NODE_IS_EDGE", null,
-                        "Edge node " + name + " se ne može ukloniti")));
+                        "Gateway " + name + " se ne može ukloniti")));
             }
             if (state.cluster().networkMigration() != null) {
                 // node je u planu prijelaza (pending/done): uklanjanje usred prijelaza bi zaustavilo i nastavak i povratak
@@ -510,8 +510,8 @@ public class NodeService {
             return new RemoveResult(removed, swarmWarning == null ? null
                     : "Node je uklonjen, ali swarm nije očišćen: " + swarmWarning);
         } catch (RuntimeException e) {
-            LOG.warnf(e, "Uklanjanje peera %s s edgea nije uspjelo", name);
-            String warning = "Node je uklonjen, ali peer nije maknut s edgea: " + e.getMessage();
+            LOG.warnf(e, "Uklanjanje peera %s s gatewaya nije uspjelo", name);
+            String warning = "Node je uklonjen, ali peer nije maknut s gatewaya: " + e.getMessage();
             audit.record(author, AUDIT_EDGE_SYNC_FAILED, name + ": " + e.getMessage());
             return new RemoveResult(removed, warning);
         }
