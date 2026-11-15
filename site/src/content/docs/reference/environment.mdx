@@ -15,6 +15,8 @@ description: The variables in /apps/spaas/.env that configure the spaas controll
 | `SPAAS_GUI_PORT` | Host port of the GUI on `127.0.0.1`. Default `8080` (`--gui-port`) |
 | `SPAAS_AGENT_PORT` | Host port of the agent listener. Default `7080` (`--agent-port`). The controller also uses it in the address it gives nodes |
 | `SPAAS_AGENT_BIND` | Address the agent port is published on. Default `0.0.0.0`. Set it to the gateway's wg IP on an adopted gateway whose firewall spaas does not manage; `wg0` must then be up before Docker |
+| `SPAAS_NETWORK` | Name of the gateway's Docker network that the controller joins. New installs write `spaas-network`; without it the controller compose uses `edge` (installs from before the rename). Keep it equal to `gatewayNetwork` in `cluster.yml` |
+| `SPAAS_SELF_COMPOSE_DIR` | Directory of the controller's own compose project, used by self-upgrade. New installs write `/apps/spaas`; without it the default is `/opt/spaas` |
 | `SPAAS_REPO_URL` | Repository of the cluster, for an install without the wizard |
 | `SPAAS_ADMIN_PASSWORD` | Initial password of the local `admin` account, for an install without the wizard. Remove it after the first login |
 

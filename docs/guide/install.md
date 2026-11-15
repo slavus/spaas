@@ -11,7 +11,12 @@ discovery never offers the controller's own project for adoption.
 
 Installations made before this layout keep the controller in `/opt/spaas`, the services in `/services` and the Docker
 network `edge`. Nothing is moved: running `install.sh` again on such a server only prints the state, and a
-`cluster.yml` without `gatewayNetwork` keeps using `edge`.
+`cluster.yml` without `gatewayNetwork` keeps using `edge`. Such an install has no `SPAAS_NETWORK` and
+`SPAAS_SELF_COMPOSE_DIR` in `/opt/spaas/.env`, so the controller stays on `edge` and self-upgrade keeps using
+`/opt/spaas`; new installs write `SPAAS_NETWORK=spaas-network` and `SPAAS_SELF_COMPOSE_DIR=/apps/spaas`.
+
+`GET /api/status` reports the gateway as `gatewayNode` (the older field `edgeNode` holds the same name), together
+with the cluster's `basePath` and `gatewayNetwork`.
 
 Workers need only a supported operating system (the same list as the gateway) and sshd that lets root in, with a key
 or a one-time password. The controller installs Docker and everything else over SSH (Nodes → Add node, see
