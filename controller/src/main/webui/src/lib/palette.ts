@@ -74,7 +74,7 @@ export function buildItems(me: Me | null, status: Status | null, services: Servi
 				label: n,
 				href: `/nodes/${encodeURIComponent(n)}`,
 				kind: 'node',
-				...(status?.edgeNode === n ? { hint: 'edge' } : {})
+				...(status?.edgeNode === n ? { hint: 'gateway' } : {})
 			});
 		}
 	}

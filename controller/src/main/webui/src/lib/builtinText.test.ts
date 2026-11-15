@@ -24,6 +24,12 @@ describe('opisi ugrađenih profila i predložaka', () => {
 		expect(en.profili.opisi.small).not.toMatch(/[čćšžđ]/);
 	});
 
+	it('legacyEdgeDescriptionStillTranslated: repo postavljen prije preimenovanja (edge → gateway) zadržava stari opis', () => {
+		expect(profileDescription('edge', 'Edge node s Caddyjem (80/tcp, 443/tcp, 443/udp i međuspremnici za HTTP/3)')).toBe(
+			en.profili.opisi.edge
+		);
+	});
+
 	it('croatianKeepsServerText: hrvatski katalog čuva postojeći tekst', () => {
 		for (const [id, text] of Object.entries(BUILTIN_PROFILE_DESCRIPTIONS))
 			expect((hr.profili.opisi as Record<string, string>)[id]).toBe(text);
