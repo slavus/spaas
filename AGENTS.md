@@ -11,7 +11,8 @@ Instructions for coding agents working on this repository. User documentation is
 - `controller/src/main/webui/`: the GUI, SvelteKit + Svelte 5, built into the controller by Quinoa.
   Translations: 12 catalogues in `src/lib/i18n/*.json`.
 - `catalog/`: template catalogue (`index.yml`, `templates/<id>/{template.yml,compose.yml}`).
-- `images/`: `caddy` and `node` images. `deploy/`: edge, node and `install/install.sh`.
+- `images/`: `caddy` and `node` images. `deploy/`: gateway (directory `deploy/edge/`), node and
+  `install/install.sh`.
 - `dev/stack/`: local multi-node development cluster. `dev/demo/`: demo cluster with invented data (screenshots,
   catalogue E2E).
 - `docs/guide/`: user guides (English, Markdown). Published by `site/` (Astro + Starlight), which copies them with
@@ -63,6 +64,14 @@ template).
 - Catalogue templates: open source apps only (no open-core, except Gitea); image tags pinned; `sha256` of the files in
   `catalog/index.yml`; new entries start as `draft` and become `stable` only after `CatalogTemplateE2EIT` passes with
   a `<id>.probe.yml`. Full rules in `docs/guide/templates.md`.
+- Naming: the node with Caddy is the gateway, the others are worker nodes. Stable keys keep the old word `edge`
+  (`cluster.yml` `edgeNode` and `allowServicesOnEdge`, profile `edge`, error codes `EDGE_*`, API field `edgeNode`
+  next to `gatewayNode`); do not rename them. The Docker network of the gateway comes from `cluster.yml`
+  `gatewayNetwork` (`ClusterConfig.gatewayNetworkName()`: `spaas-network` on new clusters, `edge` when the key is
+  absent); never hard-code a network name. New installs use `/apps` (controller `/apps/spaas`, Caddy `/apps/caddy`,
+  services `/apps/<name>`, so the service names `spaas` and `caddy` are reserved); older installs keep `/opt/spaas`,
+  `/services` and network `edge` (`.env` without `SPAAS_NETWORK` and `SPAAS_SELF_COMPOSE_DIR`). `GET /api/status`
+  has `gatewayNode` (and the older `edgeNode`), `basePath` and `gatewayNetwork`.
 - Pinned dependency versions only (no ranges), at least two weeks old.
 - Site copy: no marketing phrases; `site/scripts/copy-lint.mjs` lists the banned words.
 - Tests first: write the failing test, see it fail, then implement.

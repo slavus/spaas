@@ -129,7 +129,13 @@ The manual part cannot declare its own `layer4` listeners, because they belong t
 | Basic auth or extra request headers in front of an outside server | An external route with **Basic auth** or **Headers to the upstream** |
 | Response headers, redirects, static files, rewrites | A block in the manual part, on a domain no service or route uses |
 | Non-HTTP traffic | An L4 route |
-| A service that must present its own certificate | An L4 route with passthrough by SNI; the service then gets and renews the certificate itself |
+| A service that must present its own certificate (LDAPS, mail, a database with TLS) | [TLS certificate delivery](tls-delivery.md): Caddy obtains the certificate and spaas copies it to the service |
+| A service that obtains its own certificate | An L4 route with passthrough by SNI; the service then gets and renews the certificate itself |
+
+Caddy terminating TLS and certificate delivery are different things. When Caddy terminates TLS (an HTTPS domain, or
+an L4 route that terminates TLS), the certificate never leaves the gateway and the container speaks plain traffic.
+With certificate delivery the container terminates TLS itself, with the certificate Caddy obtained for its name;
+see [TLS certificate delivery](tls-delivery.md).
 
 spaas does not add directives to a service's generated route. If a service needs special handling (response headers,
 redirects, path rules), the simplest choices are to do it in the application, or to serve it on a second domain from
