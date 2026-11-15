@@ -26,7 +26,7 @@ Change them in Settings → **Monitoring**, per server with **Add override** if 
 
 When a server gets close:
 
-- find what grew: `du -sh /apps/* /backups/*` on the server, and the snapshot sizes on the **Backups** page;
+- find what grew: `du -sh <base path>/* /backups/*` on the server (base path `/apps`, `/services` on clusters set up before `/apps`), and the snapshot sizes on the **Backups** page;
 - local backup snapshots live in `/backups` on the same disk; lower the **Local** retention in the service's backup
   plan if they are the problem, as long as an offsite target keeps the rest;
 - old images: `docker image prune` on the server removes images no container uses;

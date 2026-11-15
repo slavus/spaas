@@ -107,6 +107,7 @@ public class AdoptService {
             throw violation("SERVICE_NAME_INVALID", "Neispravno ime servisa: " + svc
                     + ". Dopuštena su mala slova, brojke i '-', 2 do 31 znak.");
         }
+        net.slavus.spaas.change.ReservedNames.check(svc, cluster.cluster());
 
         List<String> notes = new ArrayList<>();
         byte[] envPlain = null;

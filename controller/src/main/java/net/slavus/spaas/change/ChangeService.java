@@ -50,7 +50,6 @@ import org.jboss.logging.Logger;
 public class ChangeService {
 
     /** Direktorij kontrolera nove instalacije ({@code /apps/spaas}, uz servise u {@code /apps/<ime>}). */
-    static final String CONTROLLER_DIR = "spaas";
 
     static final String AUDIT_ACTION = "servis spremljen";
     public static final String AUDIT_DISCARDED = "lokalni commit odbačen";
@@ -250,11 +249,7 @@ public class ChangeService {
                     "Ime " + svc + " rezervirano je za kopiju tjedne provjere vraćanja servisa "
                             + svc.substring(0, svc.length() - VERIFY_SUFFIX.length()) + ". Odaberi drugo ime.")));
         }
-        if (r.create() && (svc.equals(CONTROLLER_DIR) || svc.equals(state.cluster().caddyDir()))) {
-            throw new ValidationException(List.of(new Violation("SERVICE_NAME_RESERVED", null,
-                    "Ime " + svc + " rezervirano je za direktorij " + (svc.equals(CONTROLLER_DIR) ? "kontrolera"
-                            : "Caddyja") + " ispod bazne putanje (npr. /apps/" + svc + "). Odaberi drugo ime.")));
-        }
+        if (r.create()) ReservedNames.check(svc, state.cluster());
         ServiceSpec requested = r.spec();
         ServiceSpec existing = state.services().get(svc);
         if (!requested.isManaged() || (existing != null && !existing.isManaged())) {

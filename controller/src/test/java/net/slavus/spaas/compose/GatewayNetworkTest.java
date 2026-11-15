@@ -47,6 +47,34 @@ class GatewayNetworkTest {
     }
 
     @Test
+    void quotedEntriesAndExternalNameAreRenamed() {
+        String old = """
+                services:
+                  app:
+                    networks:
+                      - "edge"
+                  web:
+                    networks: ["internal", 'edge']
+                networks:
+                  gw:
+                    name: "edge"
+                    external: true
+                """;
+        assertEquals("""
+                services:
+                  app:
+                    networks:
+                      - "spaas-network"
+                  web:
+                    networks: ["internal", 'spaas-network']
+                networks:
+                  gw:
+                    name: "spaas-network"
+                    external: true
+                """, rename(old, "spaas-network"));
+    }
+
+    @Test
     void oldTemplateMovesToNewNetworkAndSameNameIsUnchanged() {
         String old = rename(NEW, "edge");
         assertEquals(rename(NEW, "edge"), rename(old, "edge"));
