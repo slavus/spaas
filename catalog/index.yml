@@ -96,8 +96,8 @@ entries:
     status: stable
     path: templates/lldap
     sha256:
-      template.yml: 3be5cf651bde5dfa9070fef25b7b9bff76b580ced48579895a737dfa0ef907d1
-      compose.yml: d94689d18a482eeb4140bd039f8ba3b88d01c9e0cfc5c873f6ba4a79008adb7a
+      template.yml: f8e084e59f750cccabda8cdff5177597be2ed7351414a3e58c1a72aac5b7cef6
+      compose.yml: 1eca8c13960c5d83496434ef282b235b7cb5453a4adc85569cfb7d5ed01d4860
     license: GPL-3.0-only
     source: https://github.com/lldap/lldap
     homepage: https://github.com/lldap/lldap

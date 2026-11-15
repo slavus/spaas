@@ -1021,6 +1021,15 @@
 			"L4_PORT_IN_USE": "Port je na edgeu već zauzet.",
 			"L4_PORT_RESERVED": "Port je rezerviran.",
 			"L4_PORT_TAKEN": "L4 port već koristi druga ruta.",
+			"TLS_DIR_INVALID": "Direktorij certifikata (spaas.tls.dir) mora biti apsolutna putanja u kontejneru.",
+			"TLS_FORMAT_INVALID": "spaas.tls.format mora biti pem, combined ili pkcs12.",
+			"TLS_MOUNT_MISSING": "Kontejner mora montirati ./_data/certs/<ime> samo za čitanje (:ro) na spaas.tls.dir.",
+			"TLS_CERTS_EXPOSED": "Kad se koristi spaas.tls, nijedan kontejner ne smije montirati ./_data, ./_data/certs ni ništa ispod osim vlastitog TLS mounta samo za čitanje.",
+			"TLS_NAME_FOREIGN": "Servis smije tražiti certifikat samo za svoju domenu, njezine poddomene i imena svojih L4 ruta.",
+			"TLS_NAME_INVALID": "Ime certifikata nije ispravno ime hosta.",
+			"TLS_NAME_MISSING": "Labele spaas.tls.* traže i spaas.tls.name.",
+			"TLS_RELOAD_INVALID": "spaas.tls.reload mora biti JSON lista riječi bez znakova ljuske.",
+			"TLS_WILDCARD_NEEDS_DNS": "Wildcard certifikat traži DNS providera (DNS-01) u postavkama klastera.",
 			"L4_PROTOCOL_INVALID": "Protokol mora biti tcp ili udp.",
 			"L4_SNI_INVALID": "SNI nije ispravno ime hosta.",
 			"L4_SNI_NO_CERT": "Caddy nema certifikat za taj SNI.",
@@ -3031,5 +3040,20 @@
 	"postInstall": {
 		"naslov": "Servis nije izložen",
 		"ponovi": "Ponovno pokreni postInstall"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "Učitavam…",
+		"prazno": "Servis ne traži certifikate. Dodaj kontejneru labele spaas.tls.name, spaas.tls.dir (i po želji spaas.tls.format, spaas.tls.reload) te mount ./_data/certs/<ime> samo za čitanje.",
+		"imena": "Imena",
+		"kontejner": "Kontejner",
+		"format": "Format",
+		"izdavatelj": "Izdavatelj",
+		"istek": "Istječe",
+		"node": "Node",
+		"isporuka": "Zadnja isporuka",
+		"nijeIsporuceno": "još nije isporučen",
+		"isporuciSada": "Isporuči sada",
+		"napomena": "Caddy dohvaća i obnavlja certifikat; spaas ga kopira na node servisa i nakon promjene radi reload ili restart kontejnera. Provjera svakih 10 minuta."
 	}
 }

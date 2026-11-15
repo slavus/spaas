@@ -1021,6 +1021,15 @@
 			"L4_PORT_IN_USE": "Le port est déjà utilisé sur l'edge.",
 			"L4_PORT_RESERVED": "Le port est réservé.",
 			"L4_PORT_TAKEN": "Le port L4 est déjà utilisé par une autre route.",
+			"TLS_DIR_INVALID": "Le répertoire des certificats (spaas.tls.dir) doit être un chemin absolu dans le conteneur.",
+			"TLS_FORMAT_INVALID": "spaas.tls.format doit être pem, combined ou pkcs12.",
+			"TLS_MOUNT_MISSING": "Le conteneur doit monter ./_data/certs/<nom> en lecture seule (:ro) sur spaas.tls.dir.",
+			"TLS_CERTS_EXPOSED": "Avec spaas.tls, aucun conteneur ne peut monter ./_data, ./_data/certs ni ce qui est dessous, sauf son propre montage TLS en lecture seule.",
+			"TLS_NAME_FOREIGN": "Un service ne peut demander des certificats que pour son domaine, ses sous-domaines et les noms de ses routes L4.",
+			"TLS_NAME_INVALID": "Le nom du certificat n'est pas un nom d'hôte valide.",
+			"TLS_NAME_MISSING": "Les labels spaas.tls.* nécessitent spaas.tls.name.",
+			"TLS_RELOAD_INVALID": "spaas.tls.reload doit être une liste JSON de mots sans caractères du shell.",
+			"TLS_WILDCARD_NEEDS_DNS": "Un certificat wildcard nécessite un fournisseur DNS (DNS-01) dans les paramètres du cluster.",
 			"L4_PROTOCOL_INVALID": "Le protocole doit être tcp ou udp.",
 			"L4_SNI_INVALID": "Le SNI n'est pas un nom d'hôte valide.",
 			"L4_SNI_NO_CERT": "Caddy n'a pas de certificat pour ce SNI.",
@@ -3031,5 +3040,20 @@
 	"postInstall": {
 		"naslov": "Le service n'est pas exposé",
 		"ponovi": "Relancer postInstall"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "Chargement…",
+		"prazno": "Ce service ne demande aucun certificat. Ajoutez à un conteneur les labels spaas.tls.name, spaas.tls.dir (et éventuellement spaas.tls.format, spaas.tls.reload) avec un montage en lecture seule de ./_data/certs/<nom>.",
+		"imena": "Noms",
+		"kontejner": "Conteneur",
+		"format": "Format",
+		"izdavatelj": "Émetteur",
+		"istek": "Expire",
+		"node": "Nœud",
+		"isporuka": "Dernière livraison",
+		"nijeIsporuceno": "pas encore livré",
+		"isporuciSada": "Livrer maintenant",
+		"napomena": "Caddy obtient et renouvelle le certificat ; spaas le copie sur le nœud du service et recharge ou redémarre le conteneur quand il change. Vérification toutes les 10 minutes."
 	}
 }

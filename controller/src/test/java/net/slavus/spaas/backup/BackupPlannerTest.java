@@ -87,6 +87,29 @@ class BackupPlannerTest {
     Path tmp;
 
     @Test
+    void certsDirExcluded() {
+        // isporučeni certifikati (plan 12) nisu u backupu: ključ ne ide u snimku, a nakon vraćanja ih spaas isporuči
+        String yaml = COMPOSE.replace("      - ./_data/files:/data\n",
+                "      - ./_data/files:/data\n      - ./_data/certs/web.example.hr:/certs:ro\n");
+        for (String mode : List.of("online", "app-stop", "full-stop")) {
+            BackupPlan p = BackupPlanner.plan(spec(mode, List.of(), List.of()), compose(yaml), CLUSTER, node(null),
+                    "abc123");
+            for (BackupStep s : p.steps()) {
+                if (s.kind().equals("copy") || s.kind().equals("presync")) {
+                    assertFalse(s.shell().contains("_data/certs"), mode + ": " + s.shell());
+                    if (s.shell().contains("snap_rsync /services/web/_data/ ")) {
+                        assertTrue(s.shell().contains("--exclude=/certs/"), mode + ": " + s.shell());
+                    }
+                }
+            }
+            assertFalse(p.snapshotTree().contains("data/certs/"), mode + ": " + p.snapshotTree());
+        }
+        BackupPlan full = BackupPlanner.plan(spec("full-stop", List.of(), List.of()), compose(yaml), CLUSTER,
+                node(null), "abc123");
+        assertTrue(ofKind(full, "copy").getFirst().shell().contains("--exclude=/certs/"));
+    }
+
+    @Test
     void onlinePostgresAndFiles() {
         BackupPlan p = plan("online");
         assertEquals("online", p.mode());

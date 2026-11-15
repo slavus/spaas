@@ -1020,6 +1020,15 @@
 			"L4_PORT_IN_USE": "The port is already in use on the edge.",
 			"L4_PORT_RESERVED": "The port is reserved.",
 			"L4_PORT_TAKEN": "The L4 port is already used by another route.",
+			"TLS_DIR_INVALID": "The certificate directory (spaas.tls.dir) must be an absolute path in the container.",
+			"TLS_FORMAT_INVALID": "spaas.tls.format must be pem, combined or pkcs12.",
+			"TLS_MOUNT_MISSING": "The container must mount ./_data/certs/<name> read-only (:ro) at spaas.tls.dir.",
+			"TLS_CERTS_EXPOSED": "When spaas.tls is used, no container may mount ./_data, ./_data/certs or anything under it except its own read-only TLS mount.",
+			"TLS_NAME_FOREIGN": "A service may only request certificates for its own domain, its subdomains and its L4 route names.",
+			"TLS_NAME_INVALID": "The certificate name is not a valid hostname.",
+			"TLS_NAME_MISSING": "spaas.tls.* labels require spaas.tls.name.",
+			"TLS_RELOAD_INVALID": "spaas.tls.reload must be a JSON list of words without shell characters.",
+			"TLS_WILDCARD_NEEDS_DNS": "A wildcard certificate requires a DNS provider (DNS-01) in the cluster settings.",
 			"L4_PROTOCOL_INVALID": "The protocol must be tcp or udp.",
 			"L4_SNI_INVALID": "The SNI is not a valid host name.",
 			"L4_SNI_NO_CERT": "Caddy has no certificate for that SNI.",
@@ -3027,5 +3036,20 @@
 	"postInstall": {
 		"naslov": "Service is not exposed",
 		"ponovi": "Re-run postInstall"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "Loading…",
+		"prazno": "This service requests no certificates. Add the spaas.tls.name, spaas.tls.dir (and optionally spaas.tls.format, spaas.tls.reload) labels to a container, with a read-only mount of ./_data/certs/<name>.",
+		"imena": "Names",
+		"kontejner": "Container",
+		"format": "Format",
+		"izdavatelj": "Issuer",
+		"istek": "Expires",
+		"node": "Node",
+		"isporuka": "Last delivery",
+		"nijeIsporuceno": "not delivered yet",
+		"isporuciSada": "Deliver now",
+		"napomena": "Caddy obtains and renews the certificate; spaas copies it to the service's node and reloads or restarts the container when it changes. Checked every 10 minutes."
 	}
 }
