@@ -22,8 +22,8 @@ screens:
     viewport: { w: 1440, h: 900 }
     theme: light
     actions:
-      - waitFor: text=caddy on edge
-    alt: The overview page with the cluster topology. Caddy on the edge node routes the internet to node-1 (api, docs, postgres, web) and node-2 (garage, mail) over WireGuard; api has a yellow drift frame.
+      - waitFor: text=caddy on gateway
+    alt: The overview page with the cluster topology. Caddy on the gateway routes the internet to node-1 (api, docs, postgres, web) and node-2 (garage, mail) over WireGuard; api has a yellow drift frame.
 
   - id: services
     path: /services
@@ -47,7 +47,7 @@ screens:
     path: /traffic
     viewport: { w: 1440, h: 900 }
     theme: light
-    alt: The traffic page for Caddy on the edge. Requests per second and the 5xx rate over 24 hours, and a table of routes with domain, service, upstream address and a 60 minute sparkline.
+    alt: The traffic page for Caddy on the gateway. Requests per second and the 5xx rate over 24 hours, and a table of routes with domain, service, upstream address and a 60 minute sparkline.
 
   - id: backups
     path: /backups
@@ -187,7 +187,7 @@ screens:
     viewport: { w: 1440, h: 900 }
     theme: light
     actions:
-      - waitFor: text=caddy on edge
+      - waitFor: text=caddy on gateway
       - press: Control+K
       - wait: 300
       - press: p

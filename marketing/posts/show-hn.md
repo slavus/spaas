@@ -11,7 +11,7 @@ Show HN: spaas, Docker Compose in git deployed to a few cheap servers
 Hi HN. spaas is a small self-hosted platform for running Docker Compose services on servers you rent yourself.
 We built it because we had a handful of VPSes, a pile of compose files and no wish to run Kubernetes for them.
 
-How it works: one controller runs on an edge server. The whole desired state lives in a git repository (compose
+How it works: one controller runs on a gateway server. The whole desired state lives in a git repository (compose
 files plus a little YAML). The controller prepares the nodes over SSH, links them with WireGuard, routes HTTPS
 through Caddy, backs services up with restic and shows drift when someone edits a node by hand.
 

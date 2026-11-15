@@ -48,7 +48,7 @@ class InstallScriptTest {
               *"caddy/compose.yml up"*) [ -z "${CADDY_UP_FAIL:-}" ] || { echo "port 443 zauzet" >&2; exit 1; } ;;
               "pull -q "*"spaas-controller"*) [ -z "${PULL_FAIL:-}" ] || { echo "manifest unknown" >&2; exit 1; } ;;
               "compose version"*) echo "Docker Compose version v2.40.0" ;;
-              "network inspect edge"*) [ -n "${NET_EXISTS:-}" ] || exit 1 ;;
+              "network inspect spaas-network"*) [ -n "${NET_EXISTS:-}" ] || exit 1 ;;
               "image inspect"*"Config.Env"*) echo "PATH=/usr/bin"; [ -n "${IMAGE_PREFIX:-}" ] && echo "SPAAS_IMAGES_PREFIX=$IMAGE_PREFIX" ;;
               "image inspect"*) echo "${IMAGE_VERSION-0.9.0}" ;;
               "create "*) echo cid123 ;;
@@ -59,7 +59,7 @@ class InstallScriptTest {
               *" run "*" keygen"*) echo "$FAKE_PUBKEY" ;;
               *" run "*" init "*)
                 if [ "${INIT_EXIT:-0}" = 0 ]; then
-                  echo "Caddyfile" > "$SPAAS_ROOT/opt/spaas/_data/state/Caddyfile.init"
+                  echo "Caddyfile" > "$SPAAS_ROOT/apps/spaas/_data/state/Caddyfile.init"
                 fi
                 exit "${INIT_EXIT:-0}" ;;
               *" ps "*) [ -n "${RUNNING:-}" ] && echo controller ;;
@@ -170,7 +170,7 @@ class InstallScriptTest {
     }
 
     Path spaas(String file) {
-        return root.resolve("opt/spaas").resolve(file);
+        return root.resolve("apps/spaas").resolve(file);
     }
 
     String read(Path p) throws IOException {
@@ -228,7 +228,7 @@ class InstallScriptTest {
         // redoslijed: image, mreža, datoteke iz imagea, ključ, pa tek onda kontroler
         List<String> order = List.of("docker pull -q ghcr.io/slavus/spaas-controller:latest",
                 "docker tag ghcr.io/slavus/spaas-controller:latest ghcr.io/slavus/spaas-controller:0.9.0",
-                "docker network create edge", "docker create ghcr.io/slavus/spaas-controller:0.9.0",
+                "docker network create spaas-network", "docker create ghcr.io/slavus/spaas-controller:0.9.0",
                 "docker pull -q ghcr.io/slavus/spaas-caddy:0.6.0", "controller keygen", " up -d");
         int at = -1;
         for (String step : order) {
@@ -237,11 +237,14 @@ class InstallScriptTest {
             at = i;
         }
         assertTrue(r.log().contains("sshd -T"), r.log());
-        assertTrue(r.log().contains("chown -R 1001 " + root.resolve("opt/spaas/_data")), r.log());
+        assertTrue(r.log().contains("chown -R 1001 " + root.resolve("apps/spaas/_data")), r.log());
 
         String env = read(spaas(".env"));
         assertTrue(env.contains("SPAAS_CONTROLLER_IMAGE=ghcr.io/slavus/spaas-controller:0.9.0\n"), env);
-        assertTrue(env.contains("SPAAS_SETUP_BASE_PATH=/services\n"), env);
+        assertTrue(env.contains("SPAAS_SETUP_BASE_PATH=/apps\n"), env);
+        // nova instalacija: mreža gatewaya i direktorij kontrolera za nadogradnju spaasa
+        assertTrue(env.contains("SPAAS_NETWORK=spaas-network\n"), env);
+        assertTrue(env.contains("SPAAS_SELF_COMPOSE_DIR=/apps/spaas\n"), env);
         // javna adresa edgea (izvor zadane rute): čarobnjak je nudi kao WireGuard endpoint
         assertTrue(env.contains("SPAAS_SETUP_PUBLIC_ADDRESS=203.0.113.10\n"), env);
         assertFalse(env.contains("SPAAS_REPO_URL"), env);
@@ -255,16 +258,16 @@ class InstallScriptTest {
         assertFalse(Files.exists(spaas("compose.yml.install")));
         assertTrue(env.contains("SPAAS_IMAGES_PREFIX=ghcr.io/slavus\n"), env);
         assertEquals("name: caddy\nservices:\n  caddy:\n    image: ${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}/spaas-caddy:0.6.0\n",
-                read(root.resolve("services/caddy/compose.yml")));
-        assertTrue(Files.isDirectory(root.resolve("services/caddy/conf")));
+                read(root.resolve("apps/caddy/compose.yml")));
+        assertTrue(Files.isDirectory(root.resolve("apps/caddy/conf")));
         // compose Caddyja ima env_file .env: bez nje `docker compose ps` ne uspije, pa čarobnjak Caddy ne bi
         // prepoznao kao pripremljen i preskočio bi ga (E2E)
-        Path caddyEnv = root.resolve("services/caddy/.env");
+        Path caddyEnv = root.resolve("apps/caddy/.env");
         assertTrue(Files.isRegularFile(caddyEnv), "nema services/caddy/.env");
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(caddyEnv)));
         assertEquals("SPAAS_IMAGES_PREFIX=ghcr.io/slavus\n", read(caddyEnv));
         // Caddy podiže čarobnjak (s DNS tokenom); instalacija ga samo priprema
-        assertFalse(r.log().contains("services/caddy/compose.yml up"), r.log());
+        assertFalse(r.log().contains("apps/caddy/compose.yml up"), r.log());
         assertTrue(r.log().contains("docker rm cid123"), r.log());
 
         assertTrue(r.out().contains("ssh -L 8080:127.0.0.1:8080 root@203.0.113.10"), r.out());
@@ -333,7 +336,7 @@ class InstallScriptTest {
 
     @Test
     void existingBasePathModeUnchanged() throws Exception {
-        Path base = root.resolve("services");
+        Path base = root.resolve("apps");
         Files.createDirectories(base);
         Files.setPosixFilePermissions(base, PosixFilePermissions.fromString("rwx--x---"));
 
@@ -388,7 +391,7 @@ class InstallScriptTest {
         assertEquals(0, r.code(), r.out());
         assertTrue(Files.exists(spaas("compose.yml")));
         assertTrue(r.out().contains("Caddy did not start"), r.out());
-        assertTrue(r.out().contains("cd /services/caddy && docker compose up -d"), r.out());
+        assertTrue(r.out().contains("cd /apps/caddy && docker compose up -d"), r.out());
         assertTrue(r.log().contains(spaas("compose.yml") + " up -d"), r.log());
     }
 
@@ -536,6 +539,24 @@ class InstallScriptTest {
         }
     }
 
+    /** Instalacija prije plana 13 (/opt/spaas): ponovno pokretanje je samo ispiše, ništa ne seli ni ne stvara u /apps. */
+    @Test
+    void legacyInstallInOptIsDetected() throws Exception {
+        Path legacy = root.resolve("opt/spaas");
+        Files.createDirectories(legacy);
+        Files.writeString(legacy.resolve("compose.yml"), "name: spaas\n");
+        Files.writeString(legacy.resolve(".env"), "SPAAS_CONTROLLER_IMAGE=ghcr.io/slavus/spaas-controller:0.8.0\n");
+        env.put("RUNNING", "1");
+        Run r = install("--yes");
+
+        assertEquals(0, r.code(), r.out());
+        assertTrue(r.out().contains("already installed in /opt/spaas"), r.out());
+        assertFalse(Files.exists(root.resolve("apps/spaas")), "nova putanja se ne stvara");
+        for (String line : r.log().lines().toList()) {
+            assertTrue(line.startsWith("docker compose -f ") && line.contains(" ps "), "izmjena: " + line);
+        }
+    }
+
     /**
      * M5 (Task 12): instalacija koristi isti skup compose datoteka kao nadogradnja spaasa ({@code spaas-self-upgrade}):
      * {@code compose.yml} i {@code compose.override.yml} kad postoji, u svakom pozivu {@code docker compose} kontrolera.
@@ -547,7 +568,7 @@ class InstallScriptTest {
         Run r = install("--yes");
         assertEquals(0, r.code(), r.out() + "\n" + r.log());
         String override = " -f " + spaas("compose.override.yml");
-        List<String> compose = r.log().lines().filter(l -> l.startsWith("docker compose -f " + root.resolve("opt/spaas")))
+        List<String> compose = r.log().lines().filter(l -> l.startsWith("docker compose -f " + root.resolve("apps/spaas")))
                 .toList();
         assertTrue(compose.stream().anyMatch(l -> l.contains("keygen")), r.log());
         assertTrue(compose.stream().anyMatch(l -> l.endsWith(" up -d")), r.log());
@@ -562,7 +583,7 @@ class InstallScriptTest {
 
     @Test
     void existingCaddyNotTouched() throws Exception {
-        Path caddy = root.resolve("services/caddy");
+        Path caddy = root.resolve("apps/caddy");
         Files.createDirectories(caddy.resolve("conf"));
         Files.writeString(caddy.resolve("compose.yml"), "services:\n  caddy:\n    image: caddy:2.8\n");
         Files.writeString(caddy.resolve("conf/Caddyfile"), "example.com {\n  respond hi\n}\n");
@@ -573,7 +594,7 @@ class InstallScriptTest {
         assertEquals(0, r.code(), r.out());
         Map<String, String> after = snapshot();
         for (Map.Entry<String, String> e : before.entrySet()) {
-            if (e.getKey().startsWith("services")) assertEquals(e.getValue(), after.get(e.getKey()), e.getKey());
+            if (e.getKey().startsWith("apps/caddy")) assertEquals(e.getValue(), after.get(e.getKey()), e.getKey());
         }
         assertFalse(r.log().contains("edge/caddy/compose.yml"), r.log());
         assertFalse(r.log().contains("spaas-caddy"), r.log());
@@ -589,7 +610,7 @@ class InstallScriptTest {
         Run r = install("--yes");
 
         assertEquals(0, r.code(), r.out());
-        assertFalse(Files.exists(root.resolve("services/caddy")));
+        assertFalse(Files.exists(root.resolve("apps/caddy")));
         assertTrue(r.out().contains("port 443/tcp is in use"), r.out());
         assertTrue(r.out().contains("Existing server"), r.out());
         assertFalse(r.log().contains("spaas-caddy"), r.log());
@@ -737,7 +758,7 @@ class InstallScriptTest {
 
         assertEquals(0, r.code(), r.out() + "\n" + r.log());
         assertTrue(r.log().contains("controller init --base-domain apps.example.hr --acme-email ops@example.hr"
-                + " --repo git@git.example.hr:infra/klaster.git --base-path /services"
+                + " --repo git@git.example.hr:infra/klaster.git --base-path /apps"
                 + " --write-caddyfile /data/state/Caddyfile.init"), r.log());
         // bez TOFU-a: potvrđeni ključ git poslužitelja i dopušteni otisci edgea
         assertTrue(r.log().contains("--repo-host-key ssh-ed25519 AAAAC3NzaGitPosluzitelj"), r.log());
@@ -749,11 +770,11 @@ class InstallScriptTest {
         assertTrue(env.contains("SPAAS_REPO_URL=git@git.example.hr:infra/klaster.git\n"), env);
         assertTrue(env.contains("SPAAS_ADMIN_PASSWORD="), env);
         assertFalse(env.contains("SPAAS_SETUP_TOKEN"), env);
-        Path caddyEnv = root.resolve("services/caddy/.env");
+        Path caddyEnv = root.resolve("apps/caddy/.env");
         assertEquals("SPAAS_IMAGES_PREFIX=ghcr.io/slavus\nDNS_API_TOKEN='tajni-dns-token-123'\n", read(caddyEnv));
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(caddyEnv)));
-        assertEquals("Caddyfile\n", read(root.resolve("services/caddy/conf/Caddyfile")));
-        assertTrue(r.log().contains("docker compose -f " + root.resolve("services/caddy/compose.yml") + " up -d"),
+        assertEquals("Caddyfile\n", read(root.resolve("apps/caddy/conf/Caddyfile")));
+        assertTrue(r.log().contains("docker compose -f " + root.resolve("apps/caddy/compose.yml") + " up -d"),
                 r.log());
         assertFalse(r.log().contains("tajni-dns-token-123"), r.log());
         assertTrue(r.out().contains("https://spaas.apps.example.hr"), r.out());
@@ -768,7 +789,7 @@ class InstallScriptTest {
         assertTrue(r.out().contains("deploy key"), r.out());
         assertTrue(r.out().contains(PUBKEY), r.out());
         assertFalse(Files.exists(spaas("compose.yml")), "instalacija nije gotova, ponovno pokretanje mora raditi");
-        assertFalse(Files.exists(root.resolve("services/caddy")));
+        assertFalse(Files.exists(root.resolve("apps/caddy")));
 
         env.put("INIT_EXIT", "0");
         r = install(FLAGS.toArray(String[]::new));

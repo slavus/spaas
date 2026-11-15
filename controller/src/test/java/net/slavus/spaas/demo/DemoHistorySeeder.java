@@ -52,7 +52,7 @@ public final class DemoHistorySeeder {
     public static final String DEMO_DOMAIN = "northwind.example";
     public static final String BACKUP_SERVICE = "postgres";
     public static final String POSTGRES_IMAGE = "postgres:16.4-alpine";
-    public static final List<String> NODES = List.of("edge", "node-1", "node-2");
+    public static final List<String> NODES = List.of("gateway", "node-1", "node-2");
 
     /** Kontejner spaas servisa: compose projekt je ime servisa, kontejner {@code <servis>-<compose servis>-1}. */
     public record Ctr(String node, String service, String container) {

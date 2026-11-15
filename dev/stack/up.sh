@@ -80,16 +80,22 @@ if [ ! -f "$STATE/repo/cluster.yml" ]; then
   cd "$HERE"
 fi
 
-say "Caddy na edgeu"
-edge sh -c 'docker network inspect edge >/dev/null 2>&1 || docker network create edge'
-if ! edge test -f /services/caddy/compose.yml; then
-  edge mkdir -p /services/caddy/conf
-  sed "s|\${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}|$IMAGES_PREFIX|" "$ROOT/deploy/edge/caddy/compose.yml" \
-    | edge sh -c 'cat > /services/caddy/compose.yml'
-  edge sh -c ': > /services/caddy/.env && chmod 600 /services/caddy/.env'
-  git --git-dir="$REMOTE" show main:caddy/Caddyfile | edge sh -c 'cat > /services/caddy/conf/Caddyfile'
+say "Caddy na gatewayu"
+# bazna putanja i mreža gatewaya iz cluster.yml (novi init: /apps i spaas-network; stari dev klaster: /services i edge)
+CLUSTER_YML=$(git --git-dir="$REMOTE" show main:cluster.yml)
+BASE=$(printf '%s\n' "$CLUSTER_YML" | sed -n 's/^basePath: *//p')
+BASE=${BASE:-/services}
+NET=$(printf '%s\n' "$CLUSTER_YML" | sed -n 's/^gatewayNetwork: *//p')
+NET=${NET:-edge}
+edge sh -c "docker network inspect $NET >/dev/null 2>&1 || docker network create $NET"
+if ! edge test -f "$BASE/caddy/compose.yml"; then
+  edge mkdir -p "$BASE/caddy/conf"
+  sed -e "s|\${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}|$IMAGES_PREFIX|" -e "s|spaas-network|$NET|g" \
+    "$ROOT/deploy/edge/caddy/compose.yml" | edge sh -c "cat > $BASE/caddy/compose.yml"
+  edge sh -c ": > $BASE/caddy/.env && chmod 600 $BASE/caddy/.env"
+  git --git-dir="$REMOTE" show main:caddy/Caddyfile | edge sh -c "cat > $BASE/caddy/conf/Caddyfile"
 fi
-edge sh -c 'cd /services/caddy && docker compose up -d'
+edge sh -c "cd $BASE/caddy && docker compose up -d"
 
 cat <<EOF
 
