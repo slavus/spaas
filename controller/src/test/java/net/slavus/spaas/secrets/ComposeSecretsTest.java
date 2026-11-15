@@ -51,6 +51,20 @@ class ComposeSecretsTest {
     }
 
     @Test
+    void filePathOfFileKeyIsNotSecretButOtherValuesAre() {
+        assertEquals(Set.of("TLS_KEY_FILE", "API_KEY_PATH"), keys("""
+                services:
+                  ldap:
+                    environment:
+                      LLDAP_LDAPS_OPTIONS__KEY_FILE: /certs/privkey.pem
+                      - DB_PASSWORD_FILE=/run/secrets/db
+                      TLS_KEY_FILE: not-a-path-value
+                      API_KEY_PATH: /certs/privkey.pem
+                """.replace("      - DB_PASSWORD_FILE=/run/secrets/db\n", "")));
+        assertEquals(Set.of(), keys("services:\n  a:\n    environment:\n      - DB_PASSWORD_FILE=/run/secrets/db\n"));
+    }
+
+    @Test
     void literalDefaultInReferenceCounts() {
         assertEquals(Set.of("DB_PASSWORD"), keys("""
                 services:

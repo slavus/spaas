@@ -22,6 +22,15 @@ export const ADMIN_PERMS = [
 	'audit.view'
 ];
 
+// Node 25+ ima vlastiti globalni localStorage (bez --localstorage-file neupotrebljiv) koji zasjenjuje jsdomov:
+// testovi i kod koriste spremište jsdoma (vitest ga izlaže kao globalThis.jsdom)
+const jsdomWindow = (globalThis as { jsdom?: { window: Window } }).jsdom?.window;
+if (jsdomWindow) {
+	for (const key of ['localStorage', 'sessionStorage'] as const) {
+		Object.defineProperty(globalThis, key, { value: jsdomWindow[key], configurable: true, writable: true });
+	}
+}
+
 // jsdom javlja en-US; testovi rade na hrvatskom kao zadanom jeziku, osim kad ga sami mijenjaju
 Object.defineProperty(navigator, 'languages', { value: ['hr-HR'], configurable: true });
 

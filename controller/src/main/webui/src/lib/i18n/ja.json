@@ -1019,6 +1019,15 @@
 			"L4_PORT_IN_USE": "このポートはエッジ上ですでに使用されています。",
 			"L4_PORT_RESERVED": "このポートは予約されています。",
 			"L4_PORT_TAKEN": "この L4 ポートは他のルートで使用されています。",
+			"TLS_DIR_INVALID": "証明書ディレクトリ (spaas.tls.dir) はコンテナ内の絶対パスである必要があります。",
+			"TLS_FORMAT_INVALID": "spaas.tls.format は pem、combined、pkcs12 のいずれかである必要があります。",
+			"TLS_MOUNT_MISSING": "コンテナは ./_data/certs/<名前> を読み取り専用 (:ro) で spaas.tls.dir にマウントする必要があります。",
+			"TLS_CERTS_EXPOSED": "spaas.tls を使う場合、どのコンテナも自身の読み取り専用 TLS マウント以外に ./_data、./_data/certs またはその配下をマウントできません。",
+			"TLS_NAME_FOREIGN": "サービスが要求できる証明書は、自身のドメイン、そのサブドメイン、自身の L4 ルート名のみです。",
+			"TLS_NAME_INVALID": "証明書名が有効なホスト名ではありません。",
+			"TLS_NAME_MISSING": "spaas.tls.* ラベルには spaas.tls.name が必要です。",
+			"TLS_RELOAD_INVALID": "spaas.tls.reload はシェル文字を含まない単語の JSON リストである必要があります。",
+			"TLS_WILDCARD_NEEDS_DNS": "ワイルドカード証明書にはクラスター設定で DNS プロバイダー (DNS-01) が必要です。",
 			"L4_PROTOCOL_INVALID": "プロトコルは tcp または udp である必要があります。",
 			"L4_SNI_INVALID": "SNI が有効なホスト名ではありません。",
 			"L4_SNI_NO_CERT": "Caddy にはその SNI の証明書がありません。",
@@ -3023,5 +3032,20 @@
 	"postInstall": {
 		"naslov": "サービスは公開されていません",
 		"ponovi": "postInstall を再実行"
+	},
+	"tls": {
+		"kartica": "TLS",
+		"ucitavam": "読み込み中…",
+		"prazno": "このサービスは証明書を要求していません。コンテナーにラベル spaas.tls.name、spaas.tls.dir（必要に応じて spaas.tls.format、spaas.tls.reload）を追加し、./_data/certs/<名前> を読み取り専用でマウントしてください。",
+		"imena": "名前",
+		"kontejner": "コンテナー",
+		"format": "形式",
+		"izdavatelj": "発行者",
+		"istek": "有効期限",
+		"node": "ノード",
+		"isporuka": "最終配布",
+		"nijeIsporuceno": "未配布",
+		"isporuciSada": "今すぐ配布",
+		"napomena": "Caddy が証明書を取得・更新し、spaas がサービスのノードへコピーして、変更時にコンテナーをリロードまたは再起動します。10 分ごとに確認します。"
 	}
 }

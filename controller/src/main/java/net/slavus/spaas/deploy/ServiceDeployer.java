@@ -67,6 +67,34 @@ public final class ServiceDeployer {
      */
     public record ExecStep(String container, String user, String script) {}
 
+    /**
+     * Kuka prije starta servisa (isporuka certifikata, {@code spaas.tls.*}): poziva se nakon zapisa datoteka, prije
+     * {@code up}; vraća kontejnere koji se još ne smiju pokrenuti (certifikat ne postoji) i za koje je sama pokrenula
+     * kasnije pokretanje.
+     */
+    @FunctionalInterface
+    public interface CertGate {
+        Set<String> beforeStart(NodeExecutor ex, String basePath, ServiceSpec spec, byte[] compose, EnvFile env,
+                StringBuilder log);
+
+        /** Deploy nakon kuke nije uspio: čekanje koje je kuka pokrenula se otkazuje. */
+        default void deployFailed(String service) {}
+    }
+
+    /** Postavlja je {@code CertDeliveryService} pri startu aplikacije; bez nje (testovi) nema odgode. */
+    private static volatile CertGate certGate;
+
+    public static void useCertGate(CertGate gate) {
+        certGate = gate;
+    }
+
+    /** Kontejneri koji se ne smiju pokrenuti dok certifikat ne stigne (prazno bez kuke ili bez zahtjeva). */
+    public static Set<String> beforeStart(NodeExecutor ex, String basePath, ServiceSpec spec, byte[] compose,
+            EnvFile env, StringBuilder log) {
+        CertGate g = certGate;
+        return g == null ? Set.of() : g.beforeStart(ex, basePath, spec, compose, env, log);
+    }
+
     private static void realSleep(Duration d) {
         try {
             Thread.sleep(d);
@@ -89,6 +117,24 @@ public final class ServiceDeployer {
             return files;
         }
 
+        // 2a. certifikati (spaas.tls.*): kontejner bez certifikata se ne pokreće, kasnije ga pokreće čekanje
+        Set<String> deferred;
+        try {
+            deferred = beforeStart(ex, basePath, spec, compose, env, log);
+        } catch (RuntimeException e) {
+            return new DeployResult(false, log.toString(), "Isporuka certifikata nije uspjela: " + e.getMessage());
+        }
+
+        DeployResult res = startAfterGate(ex, spec, cf, cmd, deferred, log);
+        if (!res.ok() && !deferred.isEmpty()) {
+            CertGate g = certGate;
+            if (g != null) g.deployFailed(svc);
+        }
+        return res;
+    }
+
+    private DeployResult startAfterGate(NodeExecutor ex, ServiceSpec spec, ComposeFile cf, String cmd,
+            Set<String> deferred, StringBuilder log) {
         // 3. edge mreža (samo kad je compose koristi: na ne-edge nodeu servis objavljuje port na wg IP-u)
         ExecResult r;
         if (spec.domain() != null && cf.definitions("networks").containsKey("edge")) {
@@ -105,7 +151,7 @@ public final class ServiceDeployer {
         }
 
         // 5. baze prve
-        List<String> dbs = databases(cf);
+        List<String> dbs = databases(cf).stream().filter(c -> !deferred.contains(c)).toList();
         if (!dbs.isEmpty()) {
             List<String> quoted = dbs.stream().map(ComposeCmd::quote).toList();
             r = run(ex, cmd + " up -d " + String.join(" ", quoted), log);
@@ -119,13 +165,19 @@ public final class ServiceDeployer {
         }
 
         // 6. ostalo
-        r = run(ex, cmd + " up -d --remove-orphans", log);
+        List<String> started = cf.containers().stream().filter(c -> !deferred.contains(c)).toList();
+        if (deferred.isEmpty()) {
+            r = run(ex, cmd + " up -d --remove-orphans", log);
+        } else if (!started.isEmpty()) {
+            r = run(ex, cmd + " up -d --remove-orphans " + String.join(" ",
+                    started.stream().map(ComposeCmd::quote).toList()), log);
+        }
         if (!r.ok()) {
             return fail(log, r);
         }
 
         // 7. čekanje
-        return waitReady(ex, cmd, cf.containers(), waitTimeout, log);
+        return waitReady(ex, cmd, started, waitTimeout, log);
     }
 
     /**
