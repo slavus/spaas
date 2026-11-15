@@ -281,11 +281,11 @@ class AdoptE2EIT {
     void adoptsExistingServer() throws Exception {
         // 1. (nastavak) init --base-path /apps je edge nodeu dao osnovnu putanju korisnikovih servisa
         git.fetchAndFastForward();
-        assertEquals(BASE, ClusterState.load(git).nodes().get("edge").basePath());
+        assertEquals(BASE, ClusterState.load(git).nodes().get("gateway").basePath());
 
         // 2. otkrivanje
         DiscoveryReport report;
-        try (NodeExecutor ex = executors.forNode("edge")) {
+        try (NodeExecutor ex = executors.forNode("gateway")) {
             report = NodeDiscovery.discover(ex);
         }
         List<String> projects = report.projects().stream().map(ComposeProjectInfo::name).toList();
@@ -300,10 +300,10 @@ class AdoptE2EIT {
         // 3. uvoz: na nodeu se ništa ne mijenja
         String before = nodeFingerprint();
         // bez imena: zadano ime servisa je ime projekta (demo)
-        AdoptService.ImportResult imported = adopt.importProject("edge", "demo", null, "e2e");
-        adopt.importProject("edge", "shop", SHOP_SVC, "e2e");
-        adopt.importProject("edge", "broken", BROKEN_SVC, "e2e");
-        adopt.importProject("edge", ROLLY_SVC, null, "e2e");
+        AdoptService.ImportResult imported = adopt.importProject("gateway", "demo", null, "e2e");
+        adopt.importProject("gateway", "shop", SHOP_SVC, "e2e");
+        adopt.importProject("gateway", "broken", BROKEN_SVC, "e2e");
+        adopt.importProject("gateway", ROLLY_SVC, null, "e2e");
         assertEquals(before, nodeFingerprint(), "uvoz je promijenio nešto na nodeu");
         git.fetchAndFastForward();
         assertFalse(imported.commit().isBlank());
@@ -313,9 +313,9 @@ class AdoptE2EIT {
 
         // 4. preuzimanje Caddyja
         String userCaddy = onNode("sha256sum " + BASE + "/caddy/compose.yml " + BASE + "/caddy/Caddyfile");
-        CaddyTakeover.TakeoverPlan tp = takeover.plan("edge");
+        CaddyTakeover.TakeoverPlan tp = takeover.plan("gateway");
         assertEquals("spaas-caddy", tp.dir());
-        Job.Snapshot taken = awaitJob(takeover.start("edge", "e2e"));
+        Job.Snapshot taken = awaitJob(takeover.start("gateway", "e2e"));
         assertEquals(Job.OK, taken.status(), taken.log());
         assertTrue(httpsOnNode("old.test.local", "/").contains("Name: " + TOKEN));
         assertTrue(httpsOnNode("shop.test.local", "/").contains("Name: shop"));

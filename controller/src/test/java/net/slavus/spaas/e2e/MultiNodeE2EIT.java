@@ -87,7 +87,7 @@ import org.testcontainers.utility.MountableFile;
  */
 class MultiNodeE2EIT {
 
-    private static final String BASE = "/services";
+    private static final String BASE = "/apps";
     private static final String SVC = "whoami";
     private static final String COPY = SVC + "-restore";
     private static final String DOMAIN = "who.test.local";
@@ -109,7 +109,7 @@ class MultiNodeE2EIT {
                 image: traefik/whoami
                 restart: unless-stopped
                 env_file: [.env]
-                networks: [internal, edge]
+                networks: [internal, spaas-network]
                 volumes:
                   - ./_data/web:/data
                 labels:
@@ -119,7 +119,7 @@ class MultiNodeE2EIT {
                     limits: {cpus: "0.5", memory: 128M}
             networks:
               internal: {}
-              edge:
+              spaas-network:
                 external: true
             """;
 
@@ -170,7 +170,7 @@ class MultiNodeE2EIT {
                 .withNetwork(network)
                 .withExposedPorts(8000)
                 .withCreateContainerCmdModifier(c -> c.withEntrypoint("sh", "-c",
-                        "touch \"$PASSWORD_FILE\" && create_user " + restUser("edge") + " " + restPassword("edge")
+                        "touch \"$PASSWORD_FILE\" && create_user " + restUser("gateway") + " " + restPassword("gateway")
                                 + " && create_user " + restUser("n2") + " " + restPassword("n2")
                                 + " && create_user " + restUser("n3") + " " + restPassword("n3")
                                 + " && create_user " + ADMIN_REST_USER + " " + ADMIN_REST_PASSWORD
@@ -251,17 +251,17 @@ class MultiNodeE2EIT {
                 "RESTIC_REST_PASSWORD", ADMIN_REST_PASSWORD), "e2e");
         targets.putReaderCredentials(Map.of("RESTIC_REST_USERNAME", READER_REST_USER,
                 "RESTIC_REST_PASSWORD", READER_REST_PASSWORD), "e2e");
-        putNodeCredentials("edge");
+        putNodeCredentials("gateway");
         putNodeCredentials("n2");
         installer.installAll();
         assertEquals(Map.of(), installer.errors());
 
-        assertEquals("10.10.0.1", wg.setupNode("edge", null, "e2e"));
+        assertEquals("10.10.0.1", wg.setupNode("gateway", null, "e2e"));
         assertEquals("10.10.0.2", wg.setupNode("n2", null, "e2e"));
         awaitHandshake("n2");
         EdgeWg initial = edgeWg();
         git.fetchAndFastForward();
-        assertEquals(initial.publicKey(), readGit(RepoPaths.wgPeer("edge")).strip());
+        assertEquals(initial.publicKey(), readGit(RepoPaths.wgPeer("gateway")).strip());
         assertEquals(on(n2, "wg show wg0 public-key").strip(), readGit(RepoPaths.wgPeer("n2")).strip());
         assertEquals("51820", initial.listenPort());
         for (GenericContainer<?> c : List.of(edge, n2)) {
@@ -423,13 +423,13 @@ class MultiNodeE2EIT {
     private static void startCaddy() throws Exception {
         String compose = Files.readString(Path.of("../deploy/gateway/caddy/compose.yml"));
         String dir = BASE + "/caddy";
-        try (NodeExecutor ex = executors.forNode("edge")) {
+        try (NodeExecutor ex = executors.forNode("gateway")) {
             exec(ex, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.caddy());
             exec(ex, "mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config");
             ex.write(dir + "/compose.yml", compose.getBytes(StandardCharsets.UTF_8), "0644");
             ex.write(dir + "/.env", new byte[0], "0600");
             ex.write(dir + "/conf/Caddyfile", git.read(RepoPaths.caddyfile()).orElseThrow(), "0644");
-            exec(ex, "docker network create edge");
+            exec(ex, "docker network create spaas-network");
             exec(ex, "docker compose -f " + dir + "/compose.yml up -d --wait");
         }
     }

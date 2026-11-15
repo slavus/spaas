@@ -96,7 +96,7 @@ import org.testcontainers.utility.MountableFile;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class MonitoringE2EIT {
 
-    static final String BASE = "/services";
+    static final String BASE = "/apps";
     static final Duration JOB_TIMEOUT = Duration.ofMinutes(10);
     static final String WHOAMI = "traefik/whoami:v1.11.0";
     static final String MAILPIT = "axllent/mailpit:v1.33.1";
@@ -267,7 +267,7 @@ class MonitoringE2EIT {
             edge.copyFileToContainer(MountableFile.forHostPath(Path.of("../deploy/gateway/caddy/compose.yml")),
                     dir + "/compose.yml");
             edge.copyFileToContainer(Transferable.of(caddyfile), dir + "/conf/Caddyfile");
-            edgeExec(edge, "docker network create edge && docker compose -f " + dir
+            edgeExec(edge, "docker network create spaas-network && docker compose -f " + dir
                     + "/compose.yml up -d --pull never --wait");
         }
 
@@ -340,7 +340,7 @@ class MonitoringE2EIT {
     @Test
     @Order(1)
     void collectorsRunAndCaddyAdminIsNotPublished() throws Exception {
-        assertEquals("10.10.0.1", wireguard.setupNode("edge", null, "e2e"));
+        assertEquals("10.10.0.1", wireguard.setupNode("gateway", null, "e2e"));
         String n1 = cfg("e2e.n1-ip");
         Map<String, Object> add = new LinkedHashMap<>();
         add.put("name", "n1");
@@ -355,7 +355,7 @@ class MonitoringE2EIT {
             Thread.sleep(1000);
         }
         assertTrue(wireguard.handshakeAge("n1").isPresent(), "nema WireGuard handshakea n1 s edgeom");
-        for (String node : List.of("edge", "n1")) {
+        for (String node : List.of("gateway", "n1")) {
             awaitOk(ok(given().cookie("spaas_session", session()).post("/api/nodes/" + node + "/install"))
                     .getString("jobId"));
         }
@@ -427,7 +427,7 @@ class MonitoringE2EIT {
         assertEquals("service", t.getString("routes.find { it.domain == '" + WEB_DOMAIN + "' }.kind"), t.prettify());
         assertEquals("web", t.getString("routes.find { it.domain == '" + WEB_DOMAIN + "' }.service"));
         assertEquals("route", t.getString("routes.find { it.domain == '" + BAD_DOMAIN + "' }.kind"), t.prettify());
-        assertEquals("edge", t.getString("edge"));
+        assertEquals("gateway", t.getString("edge"));
 
         certs.refresh();
         JsonPath withCert = ok(api().get("/api/metrics/traffic?range=1h"));
@@ -449,7 +449,7 @@ class MonitoringE2EIT {
     @Order(3)
     void nodeServiceAndOverviewMetrics() {
         JsonPath all = ok(api().get("/api/metrics/nodes"));
-        for (String n : List.of("edge", "n1")) {
+        for (String n : List.of("gateway", "n1")) {
             assertNotNull(all.get("nodes." + n + ".cpu"), all.prettify());
             assertNotNull(all.get("nodes." + n + ".mem"), all.prettify());
             assertNotNull(all.get("nodes." + n + ".disk"), all.prettify());
@@ -495,7 +495,7 @@ class MonitoringE2EIT {
         ok(api().body(monitoring(1, null, null, head())).put("/api/monitoring"));
         JsonPath attention = await("node-disk za oba noda", Duration.ofSeconds(60),
                 () -> ok(api().get("/api/attention")),
-                j -> j.getList("findAll { it.kind == 'node-disk' }.subject").containsAll(List.of("edge", "n1")));
+                j -> j.getList("findAll { it.kind == 'node-disk' }.subject").containsAll(List.of("gateway", "n1")));
         assertEquals("warn", attention.getString("find { it.kind == 'node-disk' }.severity"), attention.prettify());
 
         List<Hook> opened = await("webhook open s node-disk", Duration.ofSeconds(120), MonitoringE2EIT::hooks,
@@ -505,7 +505,7 @@ class MonitoringE2EIT {
         Hook hook = diskHooks.get(0);
         JsonPath body = JsonPath.from(hook.body());
         assertEquals("open", body.getString("event"), hook.body());
-        assertEquals(Set.of("edge", "n1"), Set.copyOf(body.getList("items.findAll { it.kind == 'node-disk' }.subject")),
+        assertEquals(Set.of("gateway", "n1"), Set.copyOf(body.getList("items.findAll { it.kind == 'node-disk' }.subject")),
                 hook.body());
         assertEquals("open", hook.header("x-spaas-event"));
         verifySignature(hook);
@@ -889,7 +889,7 @@ class MonitoringE2EIT {
                     command: ["--verbose"]
                     restart: unless-stopped
                     env_file: [.env]
-                    networks: [internal, edge]
+                    networks: [internal, spaas-network]
                     volumes:
                       - ./_data/web:/data
                     labels:
@@ -899,7 +899,7 @@ class MonitoringE2EIT {
                         limits: {cpus: "0.5", memory: 128M}
                 networks:
                   internal: {}
-                  edge:
+                  spaas-network:
                     external: true
                 """.formatted(WHOAMI);
     }

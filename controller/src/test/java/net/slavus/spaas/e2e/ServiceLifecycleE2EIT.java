@@ -75,7 +75,7 @@ import org.testcontainers.utility.MountableFile;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class ServiceLifecycleE2EIT {
 
-    static final String BASE = "/services";
+    static final String BASE = "/apps";
     static final String CADDYFILE = BASE + "/caddy/conf/Caddyfile";
     static final Duration JOB_TIMEOUT = Duration.ofMinutes(10);
     static final String WHOAMI = "traefik/whoami:v1.11.0";
@@ -255,7 +255,7 @@ class ServiceLifecycleE2EIT {
                     dir + "/compose.yml");
             edge.copyFileToContainer(org.testcontainers.images.builder.Transferable.of(caddyfile),
                     dir + "/conf/Caddyfile");
-            edgeExec(edge, "docker network create edge && docker compose -f " + dir
+            edgeExec(edge, "docker network create spaas-network && docker compose -f " + dir
                     + "/compose.yml up -d --pull never --wait");
         }
 
@@ -509,7 +509,7 @@ class ServiceLifecycleE2EIT {
         assertTrue(httpsOnEdge("vanjski.test.local", "/").contains("Name: vanjski"));
 
         // edge dobiva wg0 kao pri pripremi prvog noda (ProvisionSteps); uređaj generira ključ kao preglednik
-        assertEquals("10.10.0.1", wireguard.setupNode("edge", null, "e2e"));
+        assertEquals("10.10.0.1", wireguard.setupNode("gateway", null, "e2e"));
         String peer = cfg("e2e.peer");
         String privateKey = on(peer, "wg genkey").strip();
         String publicKey = on(peer, "printf '%s\\n' '" + privateKey + "' | wg pubkey").strip();
@@ -687,7 +687,7 @@ class ServiceLifecycleE2EIT {
 
     private static void nodeCredentials(String password) {
         JsonPath r = ok(api().body(Map.of("env", Map.of("RESTIC_REST_USERNAME", NODE_REST_USER,
-                "RESTIC_REST_PASSWORD", password))).put("/api/nodes/edge/backup-credentials"));
+                "RESTIC_REST_PASSWORD", password))).put("/api/nodes/gateway/backup-credentials"));
         awaitOk(r.getString("jobId"));
     }
 
@@ -696,7 +696,7 @@ class ServiceLifecycleE2EIT {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("template", template);
         m.put("name", name);
-        m.put("node", "edge");
+        m.put("node", "gateway");
         m.put("domain", domain);
         m.put("expose", expose);
         m.put("allowDraft", false);
@@ -755,7 +755,7 @@ class ServiceLifecycleE2EIT {
                     image: %s
                     env_file: .env
                     restart: unless-stopped
-                    networks: [internal, edge]
+                    networks: [internal, spaas-network]
                     labels:
                       spaas.backup: none
                     deploy:
@@ -763,7 +763,7 @@ class ServiceLifecycleE2EIT {
                         limits: {cpus: "0.5", memory: 128M}
                 networks:
                   internal: {}
-                  edge:
+                  spaas-network:
                     external: true
                 """.formatted(WHOAMI);
         String index = """

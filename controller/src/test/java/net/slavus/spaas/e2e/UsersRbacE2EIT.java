@@ -78,7 +78,7 @@ import org.testcontainers.utility.MountableFile;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class UsersRbacE2EIT {
 
-    static final String BASE = "/services";
+    static final String BASE = "/apps";
     static final Duration JOB_TIMEOUT = Duration.ofMinutes(10);
     static final String WHOAMI = "traefik/whoami:v1.11.0";
     static final String OPENLDAP = "vegardit/openldap:2.6.10";
@@ -280,7 +280,7 @@ class UsersRbacE2EIT {
             edge.copyFileToContainer(MountableFile.forHostPath(Path.of("../deploy/gateway/caddy/compose.yml")),
                     dir + "/compose.yml");
             edge.copyFileToContainer(Transferable.of(caddyfile), dir + "/conf/Caddyfile");
-            edgeExec(edge, "docker network create edge && docker compose -f " + dir
+            edgeExec(edge, "docker network create spaas-network && docker compose -f " + dir
                     + "/compose.yml up -d --pull never --wait");
         }
 
@@ -845,7 +845,7 @@ class UsersRbacE2EIT {
                 """.formatted(WHOAMI));
         m.put("env", env);
         m.put("name", name);
-        m.put("node", "edge");
+        m.put("node", "gateway");
         m.put("domain", null);
         m.put("expose", null);
         m.put("allowDraft", false);

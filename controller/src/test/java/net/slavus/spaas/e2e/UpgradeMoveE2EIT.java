@@ -73,7 +73,7 @@ import org.testcontainers.utility.MountableFile;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class UpgradeMoveE2EIT {
 
-    static final String BASE = "/services";
+    static final String BASE = "/apps";
     static final String CADDYFILE = BASE + "/caddy/conf/Caddyfile";
     static final Duration JOB_TIMEOUT = Duration.ofMinutes(10);
     static final String WHOAMI = "traefik/whoami:v1.11.0";
@@ -143,7 +143,7 @@ class UpgradeMoveE2EIT {
                     .withNetwork(network)
                     .withExposedPorts(8000)
                     .withCreateContainerCmdModifier(c -> c.withEntrypoint("sh", "-c",
-                            "touch \"$PASSWORD_FILE\" && create_user " + restUser("edge") + " " + restPassword("edge")
+                            "touch \"$PASSWORD_FILE\" && create_user " + restUser("gateway") + " " + restPassword("gateway")
                                     + " && create_user " + restUser("n2") + " " + restPassword("n2")
                                     + " && create_user " + ADMIN_REST_USER + " " + ADMIN_REST_PASSWORD
                                     + " && create_user " + READER_REST_USER + " " + READER_REST_PASSWORD
@@ -279,7 +279,7 @@ class UpgradeMoveE2EIT {
             edge.copyFileToContainer(MountableFile.forHostPath(Path.of("../deploy/gateway/caddy/compose.yml")),
                     dir + "/compose.yml");
             edge.copyFileToContainer(Transferable.of(caddyfile), dir + "/conf/Caddyfile");
-            edgeExec(edge, "docker network create edge && docker compose -f " + dir
+            edgeExec(edge, "docker network create spaas-network && docker compose -f " + dir
                     + "/compose.yml up -d --pull never --wait");
         }
 
@@ -348,7 +348,7 @@ class UpgradeMoveE2EIT {
     @Order(1)
     void tagDiscoveryFromLocalRegistry() throws Exception {
         cluster();
-        JsonPath created = ok(api().body(create("app", "edge", DOMAIN, Map.of("container", "app", "port", 80),
+        JsonPath created = ok(api().body(create("app", "gateway", DOMAIN, Map.of("container", "app", "port", 80),
                 appCompose("1.0"), List.of(env("WHOAMI_NAME", "aplikacija", false)))).post("/api/services"));
         assertTrue(created.getBoolean("applied"), created.prettify());
         awaitOk(created.getString("jobId"));
@@ -450,7 +450,7 @@ class UpgradeMoveE2EIT {
     @Test
     @Order(5)
     void postgresMajorUpgradeKeepsOldDir() throws Exception {
-        JsonPath created = ok(api().body(create("db", "edge", null, null, dbCompose("15-alpine"),
+        JsonPath created = ok(api().body(create("db", "gateway", null, null, dbCompose("15-alpine"),
                 List.of(env("POSTGRES_PASSWORD", PG_PASSWORD, true)))).post("/api/services"));
         assertTrue(created.getBoolean("applied"), created.prettify());
         awaitOk(created.getString("jobId"));
@@ -585,11 +585,11 @@ class UpgradeMoveE2EIT {
     void caddyfileDrift() throws Exception {
         onEdge("printf '# ručni komentar s edgea\\n' >> " + CADDYFILE + " && printf '# samo na edgeu\\n' > " + BASE
                 + "/caddy/conf/samo-edge.caddy");
-        Drift d = only(drift.check(), Drift.CADDY, "edge");
+        Drift d = only(drift.check(), Drift.CADDY, "gateway");
         assertNull(d.acceptBlocked(), d.diff());
         assertTrue(d.files().containsAll(List.of("Caddyfile", "conf/samo-edge.caddy")), d.files() + "\n" + d.diff());
 
-        JsonPath accepted = ok(api().body(Map.of("files", List.of())).post("/api/drift/caddy/edge/accept"));
+        JsonPath accepted = ok(api().body(Map.of("files", List.of())).post("/api/drift/caddy/gateway/accept"));
         assertNotNull(accepted.getString("commit"), accepted.prettify());
         assertEquals(manualPart(onEdge("cat " + CADDYFILE)), ok(api().get("/api/caddy/manual")).getString("text"));
         assertTrue(ok(api().get("/api/history?area=caddy&limit=1")).getList("commits[0].paths")
@@ -599,13 +599,13 @@ class UpgradeMoveE2EIT {
         // generirani dio: samo pregazi; nova datoteka samo na edgeu se pri tome briše
         onEdge("perl -0pi -e 's/^/# ručno iznad oznake\\n/' " + CADDYFILE + " && printf '# druga\\n' > " + BASE
                 + "/caddy/conf/druga.caddy");
-        Drift g = only(drift.check(), Drift.CADDY, "edge");
+        Drift g = only(drift.check(), Drift.CADDY, "gateway");
         assertNotNull(g.acceptBlocked(), g.diff());
-        Response refused = api().body(Map.of("files", List.of())).post("/api/drift/caddy/edge/accept");
+        Response refused = api().body(Map.of("files", List.of())).post("/api/drift/caddy/gateway/accept");
         assertEquals(422, refused.statusCode(), refused.asString());
         assertEquals("DRIFT_NOT_ACCEPTABLE", refused.jsonPath().getString("violations[0].code"), refused.asString());
 
-        JsonPath over = ok(api().body("{}").post("/api/drift/caddy/edge/overwrite"));
+        JsonPath over = ok(api().body("{}").post("/api/drift/caddy/gateway/overwrite"));
         assertNull(over.getString("applyError"), over.prettify());
         String sha = onEdge("sha256sum " + CADDYFILE).strip().split("\\s+")[0];
         assertEquals(applyState.caddyAppliedSha().orElseThrow().get("Caddyfile"), sha);
@@ -654,8 +654,8 @@ class UpgradeMoveE2EIT {
                 "RESTIC_REST_PASSWORD", ADMIN_REST_PASSWORD))).put("/api/backup/admin-credentials"));
         ok(api().body(Map.of("env", Map.of("RESTIC_REST_USERNAME", READER_REST_USER,
                 "RESTIC_REST_PASSWORD", READER_REST_PASSWORD))).put("/api/backup/reader-credentials"));
-        nodeCredentials("edge");
-        assertEquals("10.10.0.1", wireguard.setupNode("edge", null, "e2e"));
+        nodeCredentials("gateway");
+        assertEquals("10.10.0.1", wireguard.setupNode("gateway", null, "e2e"));
 
         String n2 = cfg("e2e.n2-ip");
         String hostKey = SshNodeExecutor.fingerprint(SshNodeExecutor.probeHostPublicKey(n2, 22));
@@ -709,7 +709,7 @@ class UpgradeMoveE2EIT {
                     image: %s/e2e/whoami:%s
                     restart: unless-stopped
                     env_file: [.env]
-                    networks: [internal, edge]
+                    networks: [internal, spaas-network]
                     volumes:
                       - ./_data/web:/data
                     labels:
@@ -719,7 +719,7 @@ class UpgradeMoveE2EIT {
                         limits: {cpus: "0.5", memory: 128M}
                 networks:
                   internal: {}
-                  edge:
+                  spaas-network:
                     external: true
                 """.formatted(cfg("e2e.registry"), tag);
     }
