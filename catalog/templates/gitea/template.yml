@@ -19,13 +19,13 @@ env:
   GITEA__database__PASSWD: ${secret:DB_PASSWORD}
   GITEA__security__SECRET_KEY: ${secret:SECRET_KEY}
   GITEA__security__INSTALL_LOCK: "true"
-  # lozinka admina (postInstall); u .env.age samo da se može ponovno pročitati
+  # admin password (postInstall); kept in .env.age only so that it can be read again
   GITEA_ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
   GITEA__server__DOMAIN: ${domain}
   GITEA__server__ROOT_URL: https://${domain}/
 credentials: [GITEA_ADMIN_PASSWORD]
 minMemoryMb: 1280
-# instalator je zaključan (INSTALL_LOCK), pa admina stvara kontroler nakon prvog starta
+# the installer is locked (INSTALL_LOCK), so the controller creates the admin after the first start
 postInstall:
   - container: gitea
     user: git

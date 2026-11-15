@@ -1,10 +1,10 @@
-# Početak vanjskog kataloga predložaka spaas (poslije se objavljuje kao samostalan git repo).
-# Predlošci u ovom direktoriju NISU ugrađeni u kontroler; ugrađen je samo garage (TemplateStore.BUILTIN).
-# version: verzija formata indexa (kontroler podržava 1).
-# status: stable (provjeren na pravom nodeu) ili draft (najbolji pokušaj, treba ga isprobati).
-#   Predložak koji tajnu predaje kao argument naredbe (postInstall, npr. gitea --password) ostaje draft:
-#   argv je vidljiv u popisu procesa noda (CatalogDraftsTest.templateWithSecretOnPostInstallArgvIsNeverStable).
-# sha256: kontroler odbija unos čija se datoteka ne podudara; nakon izmjene predloška: sha256sum templates/<id>/*.yml
+# The external spaas template catalogue (to be published later as a separate git repository).
+# Templates in this directory are NOT built into the controller; only garage is (TemplateStore.BUILTIN).
+# version: version of the index format (the controller supports 1).
+# status: stable (tested on a real node) or draft (best effort, needs trying out).
+#   A template that passes a secret as a command argument (postInstall, e.g. gitea --password) stays draft:
+#   argv is visible in the node's process list (CatalogDraftsTest.templateWithSecretOnPostInstallArgvIsNeverStable).
+# sha256: the controller rejects an entry whose file does not match; after changing a template: sha256sum templates/<id>/*.yml
 name: spaas-catalog
 version: 1
 entries:
@@ -23,14 +23,14 @@ entries:
     status: draft
     path: templates/gitea
     sha256:
-      template.yml: c6a0765f6d0bd2363a3bfca89638aac018760f5add716e06953cbbaba75061e8
+      template.yml: 039b59a9e2df5872ff9ec18430afa04ac34ff49f90924d5543e6e3bb8ccedcbc
       compose.yml: 84e9c2eb7420f8146cb482e12c107f4a3c7319306dbb7ca97da34fef6c3865db
     license: MIT
     source: https://github.com/go-gitea/gitea
     homepage: https://about.gitea.com
-  # opencloud: draft. CatalogTemplateE2EIT prolazi do upisa: WebDAV PUT vraća 500 jer frontend sprema kroz javni
-  # URL (https://<domena>/data), a domena demo klastera se iz kontejnera ne razrješava. Uz pravi DNS treba raditi
-  # (nije provjereno na pravom nodeu).
+  # opencloud: draft. CatalogTemplateE2EIT passes up to the upload: WebDAV PUT returns 500 because the frontend saves
+  # through the public URL (https://<domain>/data), and the demo cluster's domain does not resolve from the container.
+  # It should work with real DNS (not tested on a real node).
   - id: opencloud
     version: 7.2.4
     status: draft
@@ -181,7 +181,7 @@ entries:
     license: MPL-2.0
     source: https://github.com/syncthing/syncthing
     homepage: https://syncthing.net
-  # filebrowser-quantum zamjenjuje File Browser (filebrowser/filebrowser), arhiviran 2026-09-01 bez daljnjih izdanja.
+  # filebrowser-quantum replaces File Browser (filebrowser/filebrowser), archived on 2026-09-01 with no further releases.
   - id: filebrowser-quantum
     version: 2.0.2
     status: stable
@@ -232,10 +232,10 @@ entries:
     license: GPL-3.0-only
     source: https://github.com/paperless-ngx/paperless-ngx
     homepage: https://docs.paperless-ngx.com
-  # bookstack: BookStack nema službeni image; solidnerd/bookstack je jedan od dva koja upute projekta navode.
-  # linuxserver/bookstack u demo nodeu (Docker 27) ne pokreće php-fpm (Permission denied na php-fpm.conf).
-  # solidnerd/bookstack je community image jednog održavatelja, zakucan po tagu (ne po digestu, kao ostatak
-  # kataloga). Kad nodeovi budu na novijem Dockeru, provjeriti povratak na linuxserver/bookstack.
+  # bookstack: BookStack has no official image; solidnerd/bookstack is one of the two named in the project's docs.
+  # linuxserver/bookstack does not start php-fpm on the demo node (Docker 27): Permission denied on php-fpm.conf.
+  # solidnerd/bookstack is a community image with a single maintainer, pinned by tag (not by digest, like the rest
+  # of the catalogue). When the nodes run a newer Docker, check moving back to linuxserver/bookstack.
   - id: bookstack
     version: 26.09.2
     status: stable
