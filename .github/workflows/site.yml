@@ -39,6 +39,7 @@ jobs:
           cache-dependency-path: site/package-lock.json
       - run: npm ci
       # na tagu v* write-version.mjs upisuje GITHUB_REF_NAME u podnožje (plitki checkout nema tagova)
+      # npm run build also generates the press kit (public/press/spaas-press-kit.zip, not tracked)
       - run: npm run build
       - run: npm test
       - run: npm run lint:copy

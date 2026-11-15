@@ -1,49 +1,53 @@
-# Demo klaster Northwind (dev/demo)
+# Northwind demo cluster (dev/demo)
 
-Pravi spaas klaster s izmišljenim podacima za screenshotove stranice (`site/`). Nikad ne koristi `dev/stack`
-(spaas-dev) ni stvarne podatke.
+A real spaas cluster with invented data, for the site's screenshots (`site/`) and catalogue E2E tests. It never
+uses `dev/stack` (spaas-dev) or real data.
 
-- **edge** (dind + sshd + WireGuard): Caddy (`tls internal`) i kontroler. Kontroler je instaliran s
-  `deploy/install/install.sh`, iz JVM imagea (`controller/src/main/docker/Dockerfile.jvm`).
-- **node-1**: `web`, `api`, `postgres` i `docs` (zaustavljen).
-- **node-2**: `garage` i `mail`.
-- Domene su `*.northwind.example`. `api` je u driftu (ručna izmjena composea na nodeu), a `postgres` ima dostupnu
-  nadogradnju (tagovi registryja iz seedera).
-- Korisnici: `demo` i `ana` (admin; ana ima uključen TOTP, pa se kao ana u demu ne prijavljuje), `marko` (dev na `web` i `api`), `ops-bot` (čitač). LDAP je isključen, a TOTP
-  isključen samo u ovom demu.
-- Povijest (`DemoHistorySeeder`): 30 dana metrika (dnevni ritam, vikend, vršak `api` prije 9 dana), 30 dnevnih
-  backupa `postgres` (jedan neuspio, jedan provjeren vraćanjem) i dvije poslane obavijesti.
+- **gateway** (compose service `edge`; dind + sshd + WireGuard): Caddy (`tls internal`) and the controller. The
+  controller is installed with `deploy/install/install.sh` from the JVM image
+  (`controller/src/main/docker/Dockerfile.jvm`).
+- **node-1** (worker): `web`, `api`, `postgres` and `docs` (stopped).
+- **node-2** (worker): `garage` and `mail`.
+- Domains are `*.northwind.example`. `api` has drifted (compose changed by hand on the server), and `postgres` has
+  an upgrade available (registry tags from the seeder).
+- Users: `demo` and `ana` (admins; ana has TOTP turned on, so the demo does not sign in as ana), `marko` (developer
+  on `web` and `api`), `ops-bot` (reader). LDAP is off, and TOTP is off only in this demo.
+- History (`DemoHistorySeeder`): 30 days of metrics (daily rhythm, weekends, an `api` peak 9 days ago), 30 daily
+  `postgres` backups (one failed, one verified by a restore) and two sent notifications.
 
-## Naredbe
+## Commands
 
 ```sh
-dev/demo/up.sh            # WireGuard; ispisuje DEMO_URL=http://127.0.0.1:18080 i prijavu demo / lozinka
-dev/demo/up.sh --swarm    # isto, pa prebacivanje mreže na Swarm
-dev/demo/smoke.sh         # provjera (GUI, prijava, 3 noda, >= 6 servisa, metrike, backupi)
-dev/demo/down.sh          # briše sve s labelom net.slavus.spaas.demo=1 (--keep-images: imageovi ostaju)
+dev/demo/up.sh            # WireGuard; prints DEMO_URL=http://127.0.0.1:18080 and the demo / password login
+dev/demo/up.sh --swarm    # the same, then switches the network to Swarm
+dev/demo/smoke.sh         # check (GUI, sign-in, 3 nodes, >= 6 services, metrics, backups)
+dev/demo/down.sh          # removes everything labelled net.slavus.spaas.demo=1 (--keep-images: keeps images)
 ```
 
-Lozinke su u `dev/demo/seed/credentials.txt`. Datoteka se generira i ne commita se.
+Passwords are in `dev/demo/seed/credentials.txt`. The file is generated and never committed.
 
-## Higijena
+## Hygiene
 
-- Kontejneri, mreža, volumeni i imageovi nose labelu `net.slavus.spaas.demo=1`. `down.sh` briše samo po toj
-  labeli i po compose projektu `spaas-demo`. Nikad ne radi `prune`.
-- Na hostu se otvaraju samo `127.0.0.1:18080` (GUI) i `127.0.0.1:18443` (Caddy). Portovi se mijenjaju varijablama
-  `SPAAS_DEMO_GUI_PORT` i `SPAAS_DEMO_HTTPS_PORT`.
-- Bazni imageovi koje build povuče (npr. `caddy:2.11.9`, baze iz `Dockerfile.jvm`) i Docker build cache ostaju na
-  hostu bez labele i `down.sh` ih ne briše. To je namjerno: ne čistiti ih s `docker image prune` ni
-  `docker builder prune`, jer bi to obrisalo i tuđe imageove i cache (spaas-dev i drugi projekti).
-- Mreža demo klastera je fiksno `10.251.80.0/24`. Ako se preklapa s postojećom Docker mrežom, `compose up` pada;
-  provjera: `docker network inspect $(docker network ls -q) -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'`.
-- Imageove servisa (nginx, postgres, garage…) povlači Docker unutar nodeova. Nestaju s volumenima nodeova.
+- Containers, the network, volumes and images carry the label `net.slavus.spaas.demo=1`. `down.sh` removes only by
+  that label and by the compose project `spaas-demo`. It never runs `prune`.
+- Only `127.0.0.1:18080` (GUI) and `127.0.0.1:18443` (Caddy) are opened on the host. Change the ports with
+  `SPAAS_DEMO_GUI_PORT` and `SPAAS_DEMO_HTTPS_PORT`.
+- Base images pulled by the build (for example `caddy:2.11.9`, the bases of `Dockerfile.jvm`) and the Docker build
+  cache stay on the host without the label, and `down.sh` does not remove them. This is on purpose: do not clean
+  them with `docker image prune` or `docker builder prune`, which would also remove other projects' images and
+  cache (spaas-dev and others).
+- The demo network is fixed at `10.251.80.0/24`. If it overlaps an existing Docker network, `compose up` fails;
+  check with `docker network inspect $(docker network ls -q) -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'`.
+- Service images (nginx, postgres, garage and so on) are pulled by Docker inside the nodes and go away with the
+  nodes' volumes.
 
-## Kako radi
+## How it works
 
-1. Gradi kontroler, `spaas-node` i `spaas-caddy` pod prefiksom `spaas-demo.local/slavus` i diže `compose.yml`.
-2. Pokreće `install.sh` na edgeu: bare repo na edgeu i `--public-address 10.251.80.10`.
-3. `DemoCluster` (test kod) kroz pravi API dodaje nodeove, servise i korisnike. WireGuard postavlja kao
-   `NetworkAgentE2EIT`, jer pripremu postojećeg noda u dindu ne može napraviti kontroler.
-4. Kontroler se zaustavi. `DemoHistorySeeder` upiše povijest u kopiju `metrics.db` i `spaas.db`, pa se baze vrate.
-   Manifesti backupa idu u `/backups/postgres` na node-1. Seeder odbija svako stanje čiji `cluster.yml` nema
-   `baseDomain: northwind.example`.
+1. Builds the controller, `spaas-node` and `spaas-caddy` under the prefix `spaas-demo.local/slavus` and starts
+   `compose.yml`.
+2. Runs `install.sh` on the gateway: a bare repository on the gateway and `--public-address 10.251.80.10`.
+3. `DemoCluster` (test code) adds nodes, services and users through the real API. It sets up WireGuard like
+   `NetworkAgentE2EIT`, because the controller cannot prepare an existing node inside dind.
+4. The controller is stopped. `DemoHistorySeeder` writes the history into copies of `metrics.db` and `spaas.db`, and
+   the databases are put back. Backup manifests go to `/backups/postgres` on node-1. The seeder refuses any state
+   whose `cluster.yml` does not have `baseDomain: northwind.example`.

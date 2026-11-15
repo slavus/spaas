@@ -10,7 +10,7 @@
     "version:write": "node scripts/write-version.mjs",
     "sync:guide": "node scripts/sync-guide.mjs",
     "dev": "npm run version:write && npm run sync:guide && npm run gen:reference && astro dev",
-    "build": "npm run version:write && npm run sync:guide && npm run gen:reference && astro build && node scripts/check-dist.mjs",
+    "build": "npm run version:write && npm run sync:guide && npm run gen:reference && npm run brand:press && astro build && node scripts/check-dist.mjs",
     "preview": "astro preview",
     "test": "node --test \"test/**/*.test.mjs\"",
     "lint:copy": "node scripts/copy-lint.mjs",

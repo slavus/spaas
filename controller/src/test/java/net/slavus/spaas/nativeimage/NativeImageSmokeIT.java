@@ -58,7 +58,7 @@ import org.testcontainers.utility.MountableFile;
  * se preskače). U testnoj mreži s fiksnim adresama: dind edge (sshd, docker, bare repo {@code /srv/spaas.git} preko
  * {@code ssh://}), openldap s LDAPS-om i vlastitim CA-om, mailpit (plain i STARTTLS sa samopotpisanim certifikatom) i
  * echo za webhook. {@code init} ide istim imageom ({@code docker run … init}), a kontroler radi s {@code -Xmx256m} i
- * limitom 1 GB, kao u {@code deploy/edge/spaas/compose.yml}. Testovi idu redom i dijele stanje.
+ * limitom 1 GB, kao u {@code deploy/gateway/spaas/compose.yml}. Testovi idu redom i dijele stanje.
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class NativeImageSmokeIT {
@@ -920,12 +920,12 @@ class NativeImageSmokeIT {
         throw new AssertionError("kontroler nije preuzeo " + head + " (ima " + seen + ")");
     }
 
-    /** Caddy na edgeu iz {@code deploy/edge/caddy} s početnim Caddyfileom koji je init commitao. */
+    /** Caddy na edgeu iz {@code deploy/gateway/caddy} s početnim Caddyfileom koji je init commitao. */
     private static void startCaddy() throws Exception {
         String dir = BASE + "/caddy";
         onEdge("mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config && touch " + dir
                 + "/.env && chmod 600 " + dir + "/.env");
-        edge.copyFileToContainer(MountableFile.forHostPath(Path.of("../deploy/edge/caddy/compose.yml")),
+        edge.copyFileToContainer(MountableFile.forHostPath(Path.of("../deploy/gateway/caddy/compose.yml")),
                 dir + "/compose.yml");
         onEdge("git --git-dir=/srv/spaas.git show main:caddy/Caddyfile > " + dir + "/conf/Caddyfile");
         onEdge("docker network create edge && SPAAS_IMAGES_PREFIX=" + PREFIX + " docker compose -f " + dir + "/compose.yml up -d --pull never --wait");

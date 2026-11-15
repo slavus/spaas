@@ -62,13 +62,13 @@ class SpaasImagesTest {
                 .withSources(new io.smallrye.config.PropertiesConfigSource(values, "test", 500)).build();
     }
 
-    /** Skripte izdanja ({@code dev/release-images.sh}, {@code release.yml}) čitaju tagove grepom iz izvora. */
+    /** Skripte izdanja ({@code dev/release/release-images.sh}, {@code release.yml}) čitaju tagove grepom iz izvora. */
     @Test
     void releaseScriptReadsTagConstants() throws IOException {
         String src = Files.readString(Path.of("src/main/java/net/slavus/spaas/SpaasImages.java"));
         assertEquals(true, src.contains("public static final String NODE_TAG = \"" + SpaasImages.NODE_TAG + "\";"));
         assertEquals(true, src.contains("public static final String CADDY_TAG = \"" + SpaasImages.CADDY_TAG + "\";"));
-        String script = Files.readString(Path.of("..", "dev", "release-images.sh"));
+        String script = Files.readString(Path.of("..", "dev", "release", "release-images.sh"));
         assertEquals(true, script.contains("NODE_TAG") && script.contains("CADDY_TAG"), script);
     }
 
@@ -87,7 +87,7 @@ class SpaasImagesTest {
     /** Kontroler na edgeu pokreće image iz {@code .env} (instalacija i nadogradnja ga upisuju); bez njega ne kreće. */
     @Test
     void edgeControllerComposeUsesImageFromEnv() throws IOException {
-        String compose = Files.readString(Path.of("..", "deploy", "edge", "spaas", "compose.yml"));
+        String compose = Files.readString(Path.of("..", "deploy", "gateway", "spaas", "compose.yml"));
         assertEquals(true, compose.contains("image: ${SPAAS_CONTROLLER_IMAGE:?"), compose);
     }
 
@@ -103,7 +103,7 @@ class SpaasImagesTest {
 
     @Test
     void edgeCaddyComposeUsesCurrentTag() throws IOException {
-        String compose = Files.readString(Path.of("..", "deploy", "edge", "caddy", "compose.yml"));
+        String compose = Files.readString(Path.of("..", "deploy", "gateway", "caddy", "compose.yml"));
         assertEquals(true, compose.contains("image: ${SPAAS_IMAGES_PREFIX:-" + SpaasImages.DEFAULT_PREFIX + "}/"
                 + SpaasImages.CADDY_REPO + ":" + SpaasImages.CADDY_TAG + "\n"), compose);
         assertEquals(SpaasImages.caddy(), net.slavus.spaas.caddy.CaddyCompose.image(compose));

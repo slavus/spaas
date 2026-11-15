@@ -1,10 +1,10 @@
 # Deployment files
 
 - `install/install.sh`: one-command installer (attached to every release)
-- `edge/spaas/compose.yml`: controller on the gateway (`/apps/spaas`; older installs: `/opt/spaas`); maintained by spaas, own changes go to
+- `gateway/spaas/compose.yml`: controller on the gateway (`/apps/spaas`; older installs: `/opt/spaas`); maintained by spaas, own changes go to
   `compose.override.yml`
-- `edge/caddy/compose.yml`: spaas Caddy on the gateway (`<base path>/caddy`, default `/apps/caddy`)
-- `node/compose.yml`: `spaas-node` and the metrics collector on every node (see `node/README.md`)
+- `gateway/caddy/compose.yml`: spaas Caddy on the gateway (`<base path>/caddy`, default `/apps/caddy`)
+- `node/compose.yml`: `spaas-node` and the metrics collector on every node (see [The node container](../docs/guide/architecture.md#the-node-container-spaas-node))
 
 Guides:
 

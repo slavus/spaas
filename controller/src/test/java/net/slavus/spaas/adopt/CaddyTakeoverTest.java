@@ -636,7 +636,7 @@ class CaddyTakeoverTest {
     void composeHasSameLayoutAsEdgeCompose() throws Exception {
         ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
         // predložak ima prefiks iz varijable (instalacija upisuje stvarni); preuzimanje piše stvarni prefiks
-        JsonNode expected = yaml.readTree(Files.readString(Path.of("../deploy/edge/caddy/compose.yml"))
+        JsonNode expected = yaml.readTree(Files.readString(Path.of("../deploy/gateway/caddy/compose.yml"))
                 .replace("${SPAAS_IMAGES_PREFIX:-" + net.slavus.spaas.SpaasImages.DEFAULT_PREFIX + "}",
                         net.slavus.spaas.SpaasImages.prefix()));
         assertEquals(expected, yaml.readTree(CaddyTakeover.caddyCompose("caddy", "spaas-network", List.of(), List.of(), List.of())));

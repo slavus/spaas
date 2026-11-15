@@ -6,14 +6,14 @@
 #
 # Tagovi spaas-node i spaas-caddy su nepromjenjivi i vezani uz sha build konteksta (labela
 # net.slavus.spaas.context-sha256 = SpaasImages.*_CONTEXT_SHA256; kontroler je provjerava nakon pulla). Stanje taga
-# daje dev/image-state.sh: absent (gradi i objavi), same (već objavljen, preskače se), different (images/* promijenjen
+# daje dev/release/image-state.sh: absent (gradi i objavi), same (već objavljen, preskače se), different (images/* promijenjen
 # bez novog taga: izdanje pada), svaka druga greška registryja: izdanje pada (fail closed). Provjerava se u meta i
 # ponovno odmah prije imagetools create. Prvo izdanje (paketi još ne postoje, GHCR odgovara 403): repo varijabla
 # SPAAS_FIRST_RELEASE=true, pa je maknuti.
 # Svaka arhitektura se gradi na svom runneru (native image se ne prevodi preko QEMU-a u razumnom vremenu), push ide
 # po digestu, a merge spaja digeste u multi-arch indeks pod konačnim tagovima.
 # Akcije su pinane commitom (verzija u komentaru); Dependabot (.github/dependabot.yml) predlaže nove.
-# Lokalno isto (samo trenutna arhitektura, bez indeksa): dev/release-images.sh <verzija> [--push].
+# Lokalno isto (samo trenutna arhitektura, bez indeksa): dev/release/release-images.sh <verzija> [--push].
 name: release
 
 on:
@@ -55,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: meta
-        name: Verzija, tagovi i sha konteksta (iz SpaasImages.java, kao dev/release-images.sh)
+        name: Verzija, tagovi i sha konteksta (iz SpaasImages.java, kao dev/release/release-images.sh)
         shell: bash
         run: |
           set -euo pipefail
@@ -106,7 +106,7 @@ jobs:
             fi
           done
       - id: state
-        name: Stanje tagova spaas-node / spaas-caddy (dev/image-state.sh)
+        name: Stanje tagova spaas-node / spaas-caddy (dev/release/image-state.sh)
         shell: bash
         env:
           PREFIX: ${{ steps.meta.outputs.prefix }}
@@ -116,7 +116,7 @@ jobs:
           for img in node caddy; do
             tag="${{ steps.meta.outputs.node_tag }}"; sha="${{ steps.meta.outputs.node_sha }}"
             if [ "$img" = caddy ]; then tag="${{ steps.meta.outputs.caddy_tag }}"; sha="${{ steps.meta.outputs.caddy_sha }}"; fi
-            state="$(sh dev/image-state.sh $FIRST "$PREFIX/spaas-$img:$tag" "$sha")"
+            state="$(sh dev/release/image-state.sh $FIRST "$PREFIX/spaas-$img:$tag" "$sha")"
             if [ "$state" = different ]; then
               echo "spaas-$img:$tag je objavljen iz drugog konteksta: images/$img promijenjen, povećaj ${img^^}_TAG" >&2
               exit 1
@@ -282,7 +282,7 @@ jobs:
           fixed() {
             local img="$1" tag="$2" sha="$3" desc="$4" state
             [ -f "digests/digests-amd64/$img" ] || { echo "spaas-$img:$tag je već bio objavljen, ostaje kakav jest"; return; }
-            state="$(sh dev/image-state.sh $FIRST "$PREFIX/spaas-$img:$tag" "$sha")"
+            state="$(sh dev/release/image-state.sh $FIRST "$PREFIX/spaas-$img:$tag" "$sha")"
             case "$state" in
               absent) index "spaas-$img" "$img" "$desc" "$tag" ;;
               same) echo "spaas-$img:$tag je u međuvremenu objavljen iz istog konteksta, ostaje kakav jest" ;;

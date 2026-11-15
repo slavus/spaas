@@ -91,7 +91,7 @@ edge sh -c "docker network inspect $NET >/dev/null 2>&1 || docker network create
 if ! edge test -f "$BASE/caddy/compose.yml"; then
   edge mkdir -p "$BASE/caddy/conf"
   sed -e "s|\${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}|$IMAGES_PREFIX|" -e "s|spaas-network|$NET|g" \
-    "$ROOT/deploy/edge/caddy/compose.yml" | edge sh -c "cat > $BASE/caddy/compose.yml"
+    "$ROOT/deploy/gateway/caddy/compose.yml" | edge sh -c "cat > $BASE/caddy/compose.yml"
   edge sh -c ": > $BASE/caddy/.env && chmod 600 $BASE/caddy/.env"
   git --git-dir="$REMOTE" show main:caddy/Caddyfile | edge sh -c "cat > $BASE/caddy/conf/Caddyfile"
 fi

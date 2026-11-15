@@ -1,56 +1,63 @@
-# Razvojno okruženje (dev/stack)
+# Development cluster (dev/stack)
 
-Pravi klaster na jednoj mašini, bez lažnih nodeova. Sastoji se od:
+A real cluster on one machine, with no fake nodes. It consists of:
 
-- **edge**: kontejner s Dockerom (docker-in-docker) i sshd-om. Kontroler na njega ulazi SSH-om kao na pravi server.
-  Na njemu rade Caddy (`/apps/caddy`; stari dev klaster `/services/caddy`, TLS internal), servisi i `spaas-node`.
-- **restic**: `restic/rest-server` kao cilj backupa, na `rest:http://10.250.77.10:8000/` (bez autentikacije).
-- **kontroler** na hostu, u `quarkus:dev` s profilom `stack`. Ima live reload Jave i GUI-ja.
-- **git remote**: lokalni bare repo u `dev/stack/.data/remote.git`.
+- **gateway** (compose service `edge`): a container with Docker (docker-in-docker) and sshd. The controller
+  connects to it over SSH like to a real server. It runs Caddy (`/apps/caddy`; an older dev cluster uses
+  `/services/caddy`, TLS internal), services and `spaas-node`.
+- **restic**: `restic/rest-server` as the backup target, at `rest:http://10.250.77.10:8000/` (no authentication).
+- **controller** on the host, in `quarkus:dev` with the `stack` profile, with live reload of Java and the GUI.
+- **git remote**: a local bare repository in `dev/stack/.data/remote.git`.
 
-## Pokretanje
+## Starting
 
 ```sh
 dev/stack/up.sh
 ```
 
-Prvo pokretanje radi ovo:
+The first start:
 
-1. stvara SSH ključ kontrolera
-2. podiže edge i restic
-3. ubacuje imageove `spaas-caddy` i `spaas-node` (registry imena, bez povlačenja) u edge
-4. radi init klastera (bazna domena `localhost`)
-5. pokreće Caddy
-6. pokreće kontroler
+1. creates the controller's SSH key
+2. starts the gateway and restic
+3. loads the `spaas-caddy` and `spaas-node` images (registry names, without pulling) into the gateway
+4. initialises the cluster (base domain `localhost`)
+5. starts Caddy
+6. starts the controller
 
-Kasnija pokretanja preskaču korake koji su već napravljeni.
+Later starts skip the steps that are already done.
 
-- **GUI:** <http://localhost:5173>, prijava `admin` / `admin-lozinka-dev`. Stranice otvorene na :8080 preusmjeravaju se na :5173. Razlog: u dev načinu Quarkus odbija putanje s `[ ]` koje SvelteKit koristi.
-- **Servisi:** `https://<ime>.localhost`. Preglednici `*.localhost` sami šalju na 127.0.0.1. Certifikat je iz Caddyjevog internog CA, pa preglednik upozori.
-- **Pristup s druge mašine:** `SPAAS_DEV_GUI_HOST=0.0.0.0 SPAAS_DEV_DOMAIN=<ip>.nip.io dev/stack/up.sh`. GUI je tada na `http://<ip>:5173`, a servisi na `https://<ime>.<ip>.nip.io`.
-- **Samo okruženje, bez kontrolera:** `SPAAS_DEV_NO_CONTROLLER=1 dev/stack/up.sh`. Kontroler se onda pokreće ručno s `cd controller && ./mvnw quarkus:dev -Dquarkus.profile=stack`.
-- **Portovi:** 80 i 443 za Caddy, 2222 za SSH edgea (samo na 127.0.0.1) i 5173 za GUI. Mijenjaju se varijablama `SPAAS_DEV_HTTP_PORT`, `SPAAS_DEV_HTTPS_PORT` i `SPAAS_DEV_SSH_PORT`.
+- **GUI:** <http://localhost:5173>, sign in as `admin` / `admin-lozinka-dev`. Pages opened on :8080 redirect to
+  :5173, because in dev mode Quarkus rejects paths with `[ ]`, which SvelteKit uses.
+- **Services:** `https://<name>.localhost`. Browsers resolve `*.localhost` to 127.0.0.1 on their own. The
+  certificate comes from Caddy's internal CA, so the browser warns.
+- **Access from another machine:** `SPAAS_DEV_GUI_HOST=0.0.0.0 SPAAS_DEV_DOMAIN=<ip>.nip.io dev/stack/up.sh`. The
+  GUI is then at `http://<ip>:5173` and services at `https://<name>.<ip>.nip.io`.
+- **Environment only, without the controller:** `SPAAS_DEV_NO_CONTROLLER=1 dev/stack/up.sh`. Start the controller
+  by hand with `cd controller && ./mvnw quarkus:dev -Dquarkus.profile=stack`.
+- **Ports:** 80 and 443 for Caddy, 2222 for SSH to the gateway (127.0.0.1 only) and 5173 for the GUI. Change them
+  with `SPAAS_DEV_HTTP_PORT`, `SPAAS_DEV_HTTPS_PORT` and `SPAAS_DEV_SSH_PORT`.
 
-## Korisno
+## Useful commands
 
 ```sh
-# Docker na edgeu
+# Docker on the gateway
 docker compose -f dev/stack/compose.yml exec edge docker ps
-# SSH na edge kao kontroler
+# SSH to the gateway as the controller
 ssh -p 2222 -i dev/stack/.data/keys/id_ed25519 root@127.0.0.1
-# zaustavi (podaci ostaju) / obriši sve i kreni ispočetka
+# stop (data is kept) / delete everything and start over
 dev/stack/down.sh
 dev/stack/down.sh --reset
 ```
 
-Backup: Postavke → Backup → tip rest-server, adresa `rest:http://10.250.77.10:8000/`. Vjerodajnice nodea nisu potrebne.
+Backup: Settings, Backup, type rest-server, address `rest:http://10.250.77.10:8000/`. No node credentials are needed.
 
 ## LDAP
 
-spaas se spaja samo na vanjski LDAP ili AD. Za razvoj `dev/stack` diže `vegardit/openldap` (servis `ldap`) na
-`127.0.0.1:3890`. Baza je `dc=spaas,dc=dev`, a administrator `uid=admin,dc=spaas,dc=dev` s lozinkom `ldap-admin-dev`.
+spaas connects only to an external LDAP or AD directory. For development `dev/stack` starts `vegardit/openldap`
+(service `ldap`) on `127.0.0.1:3890`. The base is `dc=spaas,dc=dev`, the administrator `uid=admin,dc=spaas,dc=dev`
+with password `ldap-admin-dev`.
 
-Korisnik i grupa za probu:
+A user and a group to try it with:
 
 ```sh
 docker compose -f dev/stack/compose.yml exec -T ldap ldapadd -x -H ldap://localhost:389 \
@@ -77,22 +84,23 @@ member: uid=ana,ou=people,dc=spaas,dc=dev
 LDIF
 ```
 
-Postavke → LDAP:
+Settings, LDAP:
 
-| Polje | Vrijednost |
+| Field | Value |
 |---|---|
-| URL | `ldap://127.0.0.1:3890` (StartTLS isključen) |
+| URL | `ldap://127.0.0.1:3890` (StartTLS off) |
 | Bind DN | `uid=admin,dc=spaas,dc=dev` |
-| Bind lozinka | `ldap-admin-dev` |
-| Korisnici, base DN | `ou=people,dc=spaas,dc=dev` |
-| Grupe | base `ou=groups,dc=spaas,dc=dev`, atribut `member` |
-| Mapiranje | `cn=admins,ou=groups,dc=spaas,dc=dev` → Admin klastera na `cluster` |
+| Bind password | `ldap-admin-dev` |
+| Users, base DN | `ou=people,dc=spaas,dc=dev` |
+| Groups | base `ou=groups,dc=spaas,dc=dev`, attribute `member` |
+| Mapping | `cn=admins,ou=groups,dc=spaas,dc=dev` to Cluster admin on `cluster` |
 
-Nešifrirani `ldap://` bez StartTLS-a prihvaća samo profil s `spaas.ldap.allow-plain=true` (`%dev`, `%stack` i
-`%test`). U produkciji je isključen, pa se traži `ldaps://` ili StartTLS.
+Plain `ldap://` without StartTLS is accepted only by a profile with `spaas.ldap.allow-plain=true` (`%dev`, `%stack`
+and `%test`). It is off in production, which requires `ldaps://` or StartTLS.
 
-## Ograničenja
+## Limits
 
-- **Jedan node (edge).** Drugi node za WireGuard dolazi s planom 4. Kontejner treba privilegije i WireGuard modul na hostu.
-- **Bez pravih certifikata.** TLS ide preko Caddyjevog internog CA, bez DNS-01.
-- **Restic bez zaštite.** rest-server radi bez autentikacije i bez `--append-only`, pa je samo za razvoj.
+- **One server (the gateway).** There are no workers; the container needs privileges and the WireGuard module on
+  the host. For a multi-node cluster use `dev/demo`.
+- **No real certificates.** TLS uses Caddy's internal CA, without DNS-01.
+- **Unprotected restic.** rest-server runs without authentication and without `--append-only`, for development only.

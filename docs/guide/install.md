@@ -224,7 +224,7 @@ Caddy tags belong to the controller version; read them from the compose files in
 
 ```sh
 docker run --rm --entrypoint cat ghcr.io/slavus/spaas-controller:<version> /work/deploy/node/compose.yml | grep -m1 image:
-docker run --rm --entrypoint cat ghcr.io/slavus/spaas-controller:<version> /work/deploy/edge/caddy/compose.yml | grep -m1 image:
+docker run --rm --entrypoint cat ghcr.io/slavus/spaas-controller:<version> /work/deploy/gateway/caddy/compose.yml | grep -m1 image:
 ```
 
 ### 2. Directories and network
@@ -234,8 +234,8 @@ From a checkout of this repository:
 ```sh
 docker network create spaas-network
 mkdir -p /apps/spaas
-cp -r deploy/edge/caddy /apps/
-cp deploy/edge/spaas/compose.yml /apps/spaas/
+cp -r deploy/gateway/caddy /apps/
+cp deploy/gateway/spaas/compose.yml /apps/spaas/
 mkdir -p /apps/spaas/_data/state /apps/spaas/_data/keys /apps/caddy/conf
 chown -R 1001 /apps/spaas/_data
 chmod 700 /apps/spaas/_data/keys

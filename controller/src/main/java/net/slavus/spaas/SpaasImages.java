@@ -8,7 +8,7 @@ import org.eclipse.microprofile.config.ConfigProvider;
  * Imageovi spaasa u registryju: {@code <prefiks>/spaas-node:<NODE_TAG>}, {@code <prefiks>/spaas-caddy:<CADDY_TAG>} i
  * {@code <prefiks>/spaas-controller}. Prefiks je {@code spaas.images.prefix} (zadano {@value #DEFAULT_PREFIX}). Nodeovi
  * i edge image najprije povlače iz registryja, a kad to ne uspije grade ga iz build konteksta ugrađenog u kontroler
- * ({@code deploy.ImageEnsure}). Tagove čitaju i skripte izdanja ({@code dev/release-images.sh}, {@code release.yml})
+ * ({@code deploy.ImageEnsure}). Tagove čitaju i skripte izdanja ({@code dev/release/release-images.sh}, {@code release.yml})
  * grepom, pa konstanta taga ostaje u jednom retku (ime, {@code =}, string) i nigdje drugdje se ne ponavlja u tom
  * obliku.
  */
@@ -30,7 +30,7 @@ public final class SpaasImages {
      * hash.
      */
     public static final String NODE_CONTEXT_SHA256 =
-            "e8dbbae31c0efe326e7add801e6786d6a1b81a84743ad97ea9c0d93aa1a9b179";
+            "3152a164e0a5fd91d34dc1e21c6e6eb92ae010497433a28e1f7937aed113053e";
 
     /**
      * Tag Caddyja na edgeu s DNS pluginovima i L4 modulom ({@code images/caddy}). Stariji edge ima lokalno ime
@@ -40,7 +40,7 @@ public final class SpaasImages {
 
     /** sha256 build konteksta {@code images/caddy} za koji vrijedi {@link #CADDY_TAG} (provjerava ga SpaasImagesTest). */
     public static final String CADDY_CONTEXT_SHA256 =
-            "0f3b58c99e5ee1cd43050bb3502b349a83ddfffd46db2773a28a8ae1fb470a55";
+            "66323701821a7a6e846cb10102296a976d2a47f181e6eacc0c489f8b5899202e";
 
     /** Labela imagea spaas-node / spaas-caddy: sha build konteksta ({@code *_CONTEXT_SHA256}) iz kojeg je izgrađen. */
     public static final String CONTEXT_LABEL = "net.slavus.spaas.context-sha256";

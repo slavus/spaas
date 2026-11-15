@@ -134,7 +134,7 @@ class NetworkSwitchServiceTest {
             public void record(String user, String action, String object) {}
         });
 
-        byte[] caddyCompose = Files.readAllBytes(Path.of("../deploy/edge/caddy/compose.yml"));
+        byte[] caddyCompose = Files.readAllBytes(Path.of("../deploy/gateway/caddy/compose.yml"));
         edge = watched(new RecordingExecutor()).seed("/services/caddy/compose.yml", caddyCompose)
                 .seed("/services/caddy/conf/Caddyfile", "# stari\n".getBytes(StandardCharsets.UTF_8))
                 .when(c -> c.equals("docker info --format '{{json .Swarm}}'"), () -> info("edge"))

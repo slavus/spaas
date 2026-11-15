@@ -10,13 +10,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * {@code dev/image-state.sh <ref> <sha>} (release.yml i dev/release-images.sh): je li tag spaas-node/spaas-caddy već
+ * {@code dev/release/image-state.sh <ref> <sha>} (release.yml i dev/release/release-images.sh): je li tag spaas-node/spaas-caddy već
  * objavljen i iz kojeg konteksta. Samo jasno „nema ga“ je {@code absent}; svaka druga greška registryja ruši izdanje
  * (fail closed), da se nepromjenjiv tag nikad ne prepiše.
  */
 class ReleaseScriptsTest {
 
-    static final Path SCRIPT = Path.of("..", "dev", "image-state.sh").toAbsolutePath();
+    static final Path SCRIPT = Path.of("..", "dev", "release", "image-state.sh").toAbsolutePath();
     static final String SHA = "a".repeat(64);
 
     @TempDir
