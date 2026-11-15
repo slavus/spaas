@@ -84,7 +84,7 @@ Every server runs one compose project, `spaas-node`, with two containers from th
 ### Image and installation
 
 When it adds a server (and when it installs backups) the controller pulls
-`ghcr.io/slavus/spaas-node:<SpaasImages.NODE_TAG>` (prefix `spaas.images.prefix`). If the pull fails, it sends the
+`ghcr.io/slavus/spaas-node:<NODE_TAG>` (`SpaasImages.NODE_TAG`) (prefix `spaas.images.prefix`). If the pull fails, it sends the
 build context `images/node` to the server and builds the image there under the same name. The image is pulled or
 built only when the tag is missing on the server, so every change in `images/node` needs a new tag
 (`SpaasImages.NODE_TAG`, `deploy/node/compose.yml`) and a new `SpaasImages.NODE_CONTEXT_SHA256` (checked by
@@ -97,12 +97,12 @@ collector intervals, `SPAAS_NODE` and `SPAAS_AGENT_URL` in agent mode, `SPAAS_CA
 starts the project. To install it by hand, from the root of the repository:
 
 ```sh
-TAG=<node image tag>   # SpaasImages.NODE_TAG
-docker build -t ghcr.io/slavus/spaas-node:$TAG images/node   # only if the image cannot be pulled
+IMAGE=ghcr.io/slavus/spaas-node:<NODE_TAG>   # SpaasImages.NODE_TAG
+docker build -t "$IMAGE" images/node   # only if the image cannot be pulled
 BASE=/apps   # base path of services on the server (/services on older installations)
 mkdir -p /etc/spaas/node /etc/spaas/backup /etc/spaas/restic /etc/spaas/agent /backups
 cp deploy/node/compose.yml /etc/spaas/node/
-printf 'SPAAS_BASE=%s\nSPAAS_NODE_IMAGE=ghcr.io/slavus/spaas-node:%s\n' "$BASE" "$TAG" > /etc/spaas/node/.env
+printf 'SPAAS_BASE=%s\nSPAAS_NODE_IMAGE=%s\n' "$BASE" "$IMAGE" > /etc/spaas/node/.env
 docker compose -f /etc/spaas/node/compose.yml --project-name spaas-node up -d
 ```
 
