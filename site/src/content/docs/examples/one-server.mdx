@@ -1,0 +1,55 @@
+---
+title: One server, spaas and two apps
+description: The smallest spaas setup. One server runs Caddy, the controller and two services, a website from your own compose file and Garage S3.
+sidebar:
+  order: 1
+---
+import Servers from '../../../components/Servers.astro';
+import Screen from '../../../components/Screen.astro';
+
+## Goal
+
+You have one VPS and two things to run on it: a website and S3 storage for its uploads. You want HTTPS, backups and
+a git history, and no second server yet.
+
+## Servers
+
+One server is the gateway and also runs the services:
+
+<Servers servers={['gateway']} shared />
+
+## Steps
+
+1. Point a wildcard DNS record (`*.example.com`) to the server, then install spaas on it as root:
+
+   ```sh
+   curl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh
+   ```
+
+2. Open the SSH tunnel the script prints and finish the setup wizard: domain and TLS, DNS token, the git repository,
+   the admin password. See [Getting started](/spaas/docs/guide/getting-started/).
+3. **New service** → **Own compose.yml** for the website:
+
+   ```yaml title="compose.yml"
+   services:
+     web:
+       image: nginx:1.29-alpine
+       volumes:
+         - ./html:/usr/share/nginx/html:ro
+   ```
+
+   spaas moves the data under `./_data`, adds the networks, limits and a backup label, and shows what it changed.
+   Name it `www`. In **3. Placement** the gateway is the only choice.
+4. **New service** again and pick the **Garage** card. Name it `s3`. The wizard shows the admin token once.
+
+## What you get
+
+<Screen id="services" />
+
+- `www.example.com` and `s3.example.com` with certificates, both served by Caddy on the same server;
+- two folders in git, `services/www/` and `services/s3/`, each a plain compose project under `/apps/<service>` on
+  the server;
+- a backup of each service every 6 hours. Set an offsite target in Settings → **Backup**, because a backup on the same
+  server is gone with the server.
+
+When the server gets full, [add a worker](/spaas/examples/add-a-worker/).

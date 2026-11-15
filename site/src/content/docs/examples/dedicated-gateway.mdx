@@ -1,0 +1,48 @@
+---
+title: A dedicated gateway
+description: Move the services off the gateway onto workers, so the gateway runs only Caddy and the spaas controller, and stop new services landing there.
+sidebar:
+  order: 3
+---
+import Servers from '../../../components/Servers.astro';
+import Screen from '../../../components/Screen.astro';
+
+## Goal
+
+You started on one server and [added a worker](/spaas/examples/add-a-worker/). Services still run on the gateway next
+to Caddy and the controller. You want the gateway to do only routing and control, so a busy app cannot slow down HTTPS
+or the GUI for everything else.
+
+## Servers
+
+The gateway keeps Caddy and the controller; every service runs on a worker:
+
+<Servers servers={['gateway', 'worker-1']} />
+
+## Steps
+
+1. Set an offsite backup target in Settings → **Backup** if you have not yet. A move copies the data through it.
+2. For each service on the gateway: open it, go to its **Settings** tab and click **Move**. Pick the worker as the
+   **Target node**, read the steps and the expected downtime, type the service name and click **Move now**.
+
+   The job takes a full-stop backup, restores it on the worker, commits the new placement, starts the service there,
+   switches the Caddy route and checks HTTPS. Only then does it stop the old copy. If a step fails, the service goes
+   back to the gateway.
+3. When the gateway runs no services, stop new ones from landing there. In the cluster repository set
+
+   ```yaml title="cluster.yml"
+   allowServicesOnEdge: false
+   ```
+
+   and push. From then on the gateway is not offered in **3. Placement**, and a change that puts a service on it is
+   refused.
+
+## What you get
+
+<Screen id="topology" />
+
+- a gateway with Caddy and the controller only, which you can size for traffic and leave alone;
+- services on workers, reached by Caddy over WireGuard;
+- the same git repository and the same URLs: the domains do not change when a service moves.
+
+Next: [a small business on three servers](/spaas/examples/small-business-setup/).
