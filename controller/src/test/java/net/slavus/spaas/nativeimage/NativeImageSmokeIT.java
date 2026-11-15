@@ -100,7 +100,7 @@ class NativeImageSmokeIT {
     static final String VIEWER_PASSWORD = "Viewer-Lozinka-native-2026";
     static final String WEBHOOK_SECRET = "native-webhook-tajna-91ab";
     static final String REPO = "ssh://root@" + EDGE_IP + "/srv/spaas.git";
-    static final String BASE = "/services";
+    static final String BASE = net.slavus.spaas.repo.ClusterConfig.DEFAULT_BASE_PATH;
     static final String SVC = "web";
     static final long MIB = 1024L * 1024;
     /**
@@ -112,7 +112,7 @@ class NativeImageSmokeIT {
      * 500 koji dolazi od testnog noda, ne od native imagea: putanja → tekst koji greška mora sadržavati. Testni dind
      * node nema fail2ban, a {@code GET /api/nodes/{n}/fail2ban} grešku naredbe na nodeu javlja kao 500 s JSON-om.
      */
-    static final Map<String, String> ENV_500 = Map.of("/api/nodes/edge/fail2ban", "fail2ban-client: not found");
+    static final Map<String, String> ENV_500 = Map.of("/api/nodes/gateway/fail2ban", "fail2ban-client: not found");
     /** GET putanje koje namjerno ne vraćaju JSON ({@code ProfileResource}: YAML profila). */
     static final List<String> NON_JSON = List.of("/api/profiles/");
 
@@ -441,7 +441,7 @@ class NativeImageSmokeIT {
             out = out.replace("{name}", SVC).replace("{service}", SVC);
         } else if (out.startsWith("/api/nodes/") || out.startsWith("/api/metrics/nodes/")
                 || out.startsWith("/api/attention/nodes/") || out.startsWith("/api/adopt/")) {
-            out = out.replace("{name}", "edge").replace("{node}", "edge");
+            out = out.replace("{name}", "gateway").replace("{node}", "gateway");
         } else if (out.startsWith("/api/jobs/")) {
             out = out.replace("{id}", serviceJobId);
         } else if (out.startsWith("/api/history/")) {
@@ -689,7 +689,7 @@ class NativeImageSmokeIT {
         long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
         JsonPath m = null;
         while (System.nanoTime() < deadline) {
-            m = ok(as("admin").get("/api/metrics/nodes/edge"));
+            m = ok(as("admin").get("/api/metrics/nodes/gateway"));
             if (m.get("now.cpu") != null) break;
             Thread.sleep(5000);
         }
@@ -746,7 +746,7 @@ class NativeImageSmokeIT {
 
     /**
      * Slušatelj agenata na 7080: veza s adrese koja nije wg IP noda u agent načinu se zatvara; nakon što je edge (samo
-     * u testu, izravnim commitom) node u agent načinu s ključem u {@code secrets/agent/edge.age}, potpisan paket
+     * u testu, izravnim commitom) node u agent načinu s ključem u {@code secrets/agent/gateway.age}, potpisan paket
      * događaja daje 204, ponovljeni 409, krivi potpis 401.
      */
     @Test
@@ -765,12 +765,12 @@ class NativeImageSmokeIT {
                 recipients);
         Path f = tmp.resolve("edge.age");
         Files.write(f, cipher);
-        edge.copyFileToContainer(MountableFile.forHostPath(f), "/root/edge.age");
-        String head = commitOnEdge("mkdir -p secrets/agent && cp /root/edge.age secrets/agent/edge.age"
-                + " && (grep -q '^mode:' nodes/edge.yml && sed -i 's/^mode:.*/mode: agent/' nodes/edge.yml"
-                + " || echo 'mode: agent' >> nodes/edge.yml)"
-                + " && (grep -q '^wgIp:' nodes/edge.yml && sed -i 's/^wgIp:.*/wgIp: \"" + EDGE_IP + "\"/' nodes/edge.yml"
-                + " || echo 'wgIp: \"" + EDGE_IP + "\"' >> nodes/edge.yml)", "test: edge u agent načinu");
+        edge.copyFileToContainer(MountableFile.forHostPath(f), "/root/gateway.age");
+        String head = commitOnEdge("mkdir -p secrets/agent && cp /root/gateway.age secrets/agent/gateway.age"
+                + " && (grep -q '^mode:' nodes/gateway.yml && sed -i 's/^mode:.*/mode: agent/' nodes/gateway.yml"
+                + " || echo 'mode: agent' >> nodes/gateway.yml)"
+                + " && (grep -q '^wgIp:' nodes/gateway.yml && sed -i 's/^wgIp:.*/wgIp: \"" + EDGE_IP + "\"/' nodes/gateway.yml"
+                + " || echo 'wgIp: \"" + EDGE_IP + "\"' >> nodes/gateway.yml)", "test: edge u agent načinu");
         awaitHead(head);
         Thread.sleep(5000); // snimka nodeova slušatelja (svake 2 s)
 
@@ -782,7 +782,7 @@ class NativeImageSmokeIT {
         String sig = net.slavus.spaas.agent.AgentAuth.sign(key.getBytes(StandardCharsets.UTF_8), ts,
                 body.getBytes(StandardCharsets.UTF_8));
         String curl = "curl -s -o /dev/null -w '%{http_code}' -X POST " + url
-                + " -H 'X-Spaas-Node: edge' -H 'X-Spaas-Timestamp: " + ts + "' -H 'Content-Type: application/json'"
+                + " -H 'X-Spaas-Node: gateway' -H 'X-Spaas-Timestamp: " + ts + "' -H 'Content-Type: application/json'"
                 + " --data-binary @/root/events.json -H 'X-Spaas-Signature: ";
         assertEquals("204", onEdge(curl + sig + "'").strip(), "potpisan zahtjev");
         assertEquals("409", onEdge(curl + sig + "'").strip(), "ponovljen zahtjev");
@@ -928,7 +928,7 @@ class NativeImageSmokeIT {
         edge.copyFileToContainer(MountableFile.forHostPath(Path.of("../deploy/gateway/caddy/compose.yml")),
                 dir + "/compose.yml");
         onEdge("git --git-dir=/srv/spaas.git show main:caddy/Caddyfile > " + dir + "/conf/Caddyfile");
-        onEdge("docker network create edge && SPAAS_IMAGES_PREFIX=" + PREFIX + " docker compose -f " + dir + "/compose.yml up -d --pull never --wait");
+        onEdge("docker network create spaas-network && SPAAS_IMAGES_PREFIX=" + PREFIX + " docker compose -f " + dir + "/compose.yml up -d --pull never --wait");
     }
 
     /**
@@ -1095,7 +1095,7 @@ class NativeImageSmokeIT {
                 """.formatted(WHOAMI));
         m.put("env", List.of());
         m.put("name", SVC);
-        m.put("node", "edge");
+        m.put("node", "gateway");
         m.put("domain", null);
         m.put("expose", null);
         m.put("allowDraft", false);
