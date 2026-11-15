@@ -62,13 +62,13 @@ class SpaasImagesTest {
                 .withSources(new io.smallrye.config.PropertiesConfigSource(values, "test", 500)).build();
     }
 
-    /** Skripte izdanja ({@code dev/release-images.sh}, {@code release.yml}) čitaju tagove grepom iz izvora. */
+    /** Skripte izdanja ({@code dev/release/release-images.sh}, {@code release.yml}) čitaju tagove grepom iz izvora. */
     @Test
     void releaseScriptReadsTagConstants() throws IOException {
         String src = Files.readString(Path.of("src/main/java/net/slavus/spaas/SpaasImages.java"));
         assertEquals(true, src.contains("public static final String NODE_TAG = \"" + SpaasImages.NODE_TAG + "\";"));
         assertEquals(true, src.contains("public static final String CADDY_TAG = \"" + SpaasImages.CADDY_TAG + "\";"));
-        String script = Files.readString(Path.of("..", "dev", "release-images.sh"));
+        String script = Files.readString(Path.of("..", "dev", "release", "release-images.sh"));
         assertEquals(true, script.contains("NODE_TAG") && script.contains("CADDY_TAG"), script);
     }
 

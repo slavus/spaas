@@ -1,9 +1,9 @@
 #!/bin/sh
 # Lokalno isto što radi .github/workflows/release.yml, samo za arhitekturu ovog stroja i bez multi-arch manifesta:
 #
-#   dev/release-images.sh <verzija> [--push] [--skip-controller]
+#   dev/release/release-images.sh <verzija> [--push] [--skip-controller]
 #
-#   <prefiks>/spaas-controller:<verzija> (i :latest, osim za predizdanje s '-')  ← Dockerfile.native (dev/native-build.sh)
+#   <prefiks>/spaas-controller:<verzija> (i :latest, osim za predizdanje s '-')  ← Dockerfile.native (dev/release/native-build.sh)
 #   <prefiks>/spaas-node:<NODE_TAG>                                               ← images/node
 #   <prefiks>/spaas-caddy:<CADDY_TAG>                                             ← images/caddy
 #
@@ -17,7 +17,7 @@
 set -eu
 
 usage() {
-    echo "Upotreba: dev/release-images.sh <verzija> [--push] [--skip-controller]" >&2
+    echo "Upotreba: dev/release/release-images.sh <verzija> [--push] [--skip-controller]" >&2
     exit 2
 }
 
@@ -38,7 +38,7 @@ if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+
     exit 2
 fi
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 src=controller/src/main/java/net/slavus/spaas/SpaasImages.java
 node_tag="$(sed -n 's/.*NODE_TAG = "\(.*\)";/\1/p' "$src")"
@@ -85,8 +85,8 @@ note_new() {
 
 if [ "$controller" = true ]; then
     for t in $controller_tags; do note_new "$controller_img:$t"; done
-    echo "== $controller_img:$version (native, dev/native-build.sh)"
-    IMAGE="$controller_img" IMAGES_PREFIX="$prefix" dev/native-build.sh "$version"
+    echo "== $controller_img:$version (native, dev/release/native-build.sh)"
+    IMAGE="$controller_img" IMAGES_PREFIX="$prefix" dev/release/native-build.sh "$version"
     for t in $controller_tags; do
         [ "$t" = "$version" ] || docker tag "$controller_img:$version" "$controller_img:$t"
     done
@@ -111,7 +111,7 @@ if [ "$push" = true ]; then
     # kao release.yml: samo jasno "nema ga" se objavljuje; drugi kontekst ili greška registryja: prekid (fail closed)
     for pair in "$node_img $node_sha" "$caddy_img $caddy_sha"; do
         img="${pair% *}" sha="${pair#* }"
-        state="$(sh dev/image-state.sh "$img" "$sha")" || { echo "Stanje $img nije poznato, ništa se ne objavljuje" >&2; exit 1; }
+        state="$(sh dev/release/image-state.sh "$img" "$sha")" || { echo "Stanje $img nije poznato, ništa se ne objavljuje" >&2; exit 1; }
         case "$state" in
             absent) docker push "$img" ;;
             same) echo "$img je već objavljen iz istog konteksta: ne prepisuje se" ;;

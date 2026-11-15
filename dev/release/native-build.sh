@@ -1,7 +1,7 @@
 #!/bin/sh
 # Native image kontrolera u Dockeru (višefazni controller/src/main/docker/Dockerfile.native), iz korijena repoa.
 #
-#   dev/native-build.sh <tag>       → spaas/controller:<tag> (ime imagea: IMAGE, npr. ghcr.io/slavus/spaas-controller)
+#   dev/release/native-build.sh <tag>       → spaas/controller:<tag> (ime imagea: IMAGE, npr. ghcr.io/slavus/spaas-controller)
 #
 # Sloj builda, maven i npm cache (BuildKit cache mountovi spaas-m2, spaas-npm) su u Docker rootu, ne na /home.
 # Prije builda provjerava mjesto i memoriju (izlaz 3 ako ih nema dovoljno). Log: controller/target/native-build.log.
@@ -14,11 +14,11 @@ set -eu
 
 tag="${1:-}"
 if [ -z "$tag" ]; then
-    echo "Upotreba: dev/native-build.sh <tag>" >&2
+    echo "Upotreba: dev/release/native-build.sh <tag>" >&2
     exit 2
 fi
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 xmx="${NATIVE_XMX:-5g}"
 image="${IMAGE:-spaas/controller}"

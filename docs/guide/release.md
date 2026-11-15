@@ -31,8 +31,8 @@ in `deploy/`) and a new `*_CONTEXT_SHA256`; `SpaasImagesTest` checks this.
 From the repository root (current architecture only, same names as a release):
 
 ```sh
-dev/release-images.sh 0.9.0              # build and tag
-dev/release-images.sh 0.9.0 --push       # also push (needs docker login ghcr.io)
+dev/release/release-images.sh 0.9.0              # build and tag
+dev/release/release-images.sh 0.9.0 --push       # also push (needs docker login ghcr.io)
 ```
 
 The native controller build needs about 7 GB of free memory and 15 GB of Docker disk space. Pushing to

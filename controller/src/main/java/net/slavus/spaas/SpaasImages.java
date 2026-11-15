@@ -8,7 +8,7 @@ import org.eclipse.microprofile.config.ConfigProvider;
  * Imageovi spaasa u registryju: {@code <prefiks>/spaas-node:<NODE_TAG>}, {@code <prefiks>/spaas-caddy:<CADDY_TAG>} i
  * {@code <prefiks>/spaas-controller}. Prefiks je {@code spaas.images.prefix} (zadano {@value #DEFAULT_PREFIX}). Nodeovi
  * i edge image najprije povlače iz registryja, a kad to ne uspije grade ga iz build konteksta ugrađenog u kontroler
- * ({@code deploy.ImageEnsure}). Tagove čitaju i skripte izdanja ({@code dev/release-images.sh}, {@code release.yml})
+ * ({@code deploy.ImageEnsure}). Tagove čitaju i skripte izdanja ({@code dev/release/release-images.sh}, {@code release.yml})
  * grepom, pa konstanta taga ostaje u jednom retku (ime, {@code =}, string) i nigdje drugdje se ne ponavlja u tom
  * obliku.
  */
