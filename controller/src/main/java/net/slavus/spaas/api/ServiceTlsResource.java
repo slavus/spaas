@@ -89,12 +89,11 @@ public class ServiceTlsResource {
         String user = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         return Map.of("jobId", jobs.start("Isporuka certifikata " + name, user, name, job -> {
             JobStep step = job.step("Isporuka certifikata");
-            delivery.check();
-            List<String> errors = store.forService(name).stream()
-                    .flatMap(r -> java.util.stream.Stream.of(r.error(), r.reloadError()))
-                    .filter(e -> e != null && !e.isBlank()).toList();
-            if (errors.isEmpty()) step.ok(null);
-            else step.fail(String.join("; ", errors));
+            try {
+                step.ok(String.join("; ", delivery.deliverNow(name)));
+            } catch (RuntimeException e) {
+                step.fail(e.getMessage());
+            }
         }));
     }
 

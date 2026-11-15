@@ -112,7 +112,7 @@ class ServiceTlsResourceTest {
         as(login("viewer")).post("/api/services/" + X + "/tls/deliver").then().statusCode(403);
         as(login("deployer-x")).post("/api/services/" + X + "/tls/deliver").then().statusCode(200)
                 .body("jobId", notNullValue());
-        Mockito.verify(delivery, Mockito.timeout(5000)).check();
+        Mockito.verify(delivery, Mockito.timeout(5000)).deliverNow(X);
     }
 
     @Test

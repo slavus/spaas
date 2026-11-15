@@ -100,6 +100,10 @@ public class ServiceRemoval {
     private final DeletedServices deleted;
     private final Supplier<Instant> now;
 
+    /** Isporuka certifikata (null u testovima koji je ne trebaju). */
+    @Inject
+    net.slavus.spaas.tls.CertDeliveryService certs;
+
     /** Javni ključ kontrolera za skriptu edgea kad brisanje mijenja L4 portove ({@code l4Allow}). */
     private Supplier<String> controlKey = () -> "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJzZXN0ZXN0ZXN0ZXN0ZXN0ZXN0"
             + "ZXN0ZXN0ZXN0ZXN0 " + net.slavus.spaas.provision.ClusterKeys.CONTROL;
@@ -290,6 +294,16 @@ public class ServiceRemoval {
                                     now.get().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()));
                             return "";
                         });
+
+                // certifikati (spaas.tls.*) servisa: direktorij na nodeu i stanje isporuke; ime ostaje u Caddyju dok
+                // ga traži drugi servis
+                if (certs != null) {
+                    afterCommit(job, "Brisanje isporučenih certifikata", remaining,
+                            "direktorij " + svcDir + "/_data/certs na nodeu " + spec.node(), () -> {
+                                certs.onRemoved(svc, spec.node(), base);
+                                return "";
+                            });
+                }
 
                 // Caddy (neuspjeh ponavlja watcher)
                 afterCommit(job, "Caddy reload", remaining, "Caddy ruta (primjena se ponavlja automatski)", () -> {
