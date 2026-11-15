@@ -94,3 +94,4 @@ Next steps:
 - [Maintenance](maintenance.md): what to look after once it runs.
 - [Backup and restore](backup-restore.md): setting an offsite target, so backups survive the loss of a server.
 - [Users and access](users-access.md): accounts for the rest of the team.
+- [LDAP](ldap.md): log in with an existing directory instead of, or next to, local accounts.

@@ -38,6 +38,7 @@ export default defineConfig({
 						'docs/guide/backup-restore',
 						'docs/guide/service-upgrades',
 						'docs/guide/users-access',
+						'docs/guide/ldap',
 						'docs/guide/monitoring',
 						'docs/guide/nodes',
 						'docs/guide/adopt-server',
