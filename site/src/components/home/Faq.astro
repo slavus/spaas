@@ -15,8 +15,8 @@ import { LICENSE } from '../../data/site';
 	<details>
 		<summary>How many servers do I need?</summary>
 		<p>
-			An edge and one node is the smallest useful setup. Add nodes when you run out of room. The example
-			at the top of this page shows what three small VPS cost.
+			One. The gateway, the controller and your services can share a single server. Add worker servers when you
+			run out of room, and later leave the gateway to Caddy and the controller alone.
 		</p>
 	</details>
 	<details>
@@ -29,7 +29,7 @@ import { LICENSE } from '../../data/site';
 	<details>
 		<summary>Do I have to use a specific cloud?</summary>
 		<p>
-			No. Any Linux server with a public IP for the edge, and anything that can reach it over WireGuard for nodes,
+			No. Any Linux server with a public IP for the gateway, and anything that can reach it over WireGuard for workers,
 			including a box at home.
 		</p>
 	</details>

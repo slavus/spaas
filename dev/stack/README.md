@@ -3,7 +3,7 @@
 Pravi klaster na jednoj mašini, bez lažnih nodeova. Sastoji se od:
 
 - **edge**: kontejner s Dockerom (docker-in-docker) i sshd-om. Kontroler na njega ulazi SSH-om kao na pravi server.
-  Na njemu rade Caddy (`/services/caddy`, TLS internal), servisi i `spaas-node`.
+  Na njemu rade Caddy (`/apps/caddy`; stari dev klaster `/services/caddy`, TLS internal), servisi i `spaas-node`.
 - **restic**: `restic/rest-server` kao cilj backupa, na `rest:http://10.250.77.10:8000/` (bez autentikacije).
 - **kontroler** na hostu, u `quarkus:dev` s profilom `stack`. Ima live reload Jave i GUI-ja.
 - **git remote**: lokalni bare repo u `dev/stack/.data/remote.git`.

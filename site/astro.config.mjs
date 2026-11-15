@@ -26,13 +26,14 @@ export default defineConfig({
 			sidebar: [
 				{
 					label: 'Getting started',
-					items: ['docs', 'docs/guide/getting-started', 'docs/guide/install', 'docs/guide/gui-tour', 'docs/guide/repo-format'],
+					items: ['docs', 'docs/guide/architecture', 'docs/guide/getting-started', 'docs/guide/install', 'docs/guide/gui-tour', 'docs/guide/repo-format'],
 				},
 				{
 					label: 'Guides',
 					items: [
 						'docs/guide/services',
 						'docs/guide/domains-routes',
+						'docs/guide/caddy',
 						'docs/guide/tls-delivery',
 						'docs/guide/backup-restore',
 						'docs/guide/service-upgrades',
@@ -47,7 +48,16 @@ export default defineConfig({
 						'docs/guide/translations',
 					],
 				},
-				{ label: 'Operations', items: ['docs/guide/upgrade', 'docs/guide/manual-operation', 'docs/guide/release'] },
+				{
+					label: 'Operations',
+					items: [
+						'docs/guide/maintenance',
+						'docs/guide/upgrade',
+						'docs/guide/manual-operation',
+						'docs/guide/release',
+						'docs/guide/where-to-run',
+					],
+				},
 				{ label: 'Examples', items: [{ autogenerate: { directory: 'examples' } }] },
 				{ label: 'Reference', items: [{ autogenerate: { directory: 'reference' } }] },
 			],

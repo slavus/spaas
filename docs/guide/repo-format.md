@@ -22,7 +22,7 @@ directly: pushes from outside the controller are picked up by the repository wat
 | `profiles/<name>.yml`, `profiles/hooks/*` | Node profiles and hook scripts ([Profiles](profiles.md)) |
 | `bootstrap/<node>.sh` | Generated preparation script of each node (can be run by hand) |
 | `caddy/Caddyfile` | Generated part plus a manual part below the line `# --- ručno ---` |
-| `caddy/conf/` | Extra Caddy files (e.g. imported from an old Caddyfile), on the edge in `<basePath>/<caddy dir>/conf/` |
+| `caddy/conf/` | Extra Caddy files (e.g. imported from an old Caddyfile), on the gateway in `<basePath>/<caddy dir>/conf/` |
 | `routes/<name>.yml` | External routes (Routes page) |
 | `services/<svc>/compose.yml` | Compose file of the service |
 | `services/<svc>/app.yml` | Service settings ([below](#appyml)) |
@@ -38,7 +38,7 @@ directly: pushes from outside the controller are picked up by the repository wat
 | `secrets/ldap.age` | LDAP bind password (`BIND_PASSWORD=`) |
 | `secrets/notify.age`, `secrets/webhook.age` | Notification and webhook secrets |
 
-Nothing in the repository is a plain-text secret. DNS provider credentials are only in Caddy's `.env` on the edge.
+Nothing in the repository is a plain-text secret. DNS provider credentials are only in Caddy's `.env` on the gateway.
 
 ## `cluster.yml`
 
@@ -53,13 +53,13 @@ a newer format than the controller supports is read leniently). Fields marked *s
 | `dnsProvider` | `hetzner`, `cloudflare` or `route53` (credentials are in Caddy's `.env`, not here) |
 | `tlsMode` | `dns` (default, wildcard certificate via DNS-01) or `internal` (Caddy's CA) |
 | `network` | `wireguard` (default) or `swarm` ([Network](network.md)) |
-| `edgeNode` | Name of the edge node |
-| `basePath` | Default base path for services on nodes (default `/services`) |
-| `allowServicesOnEdge` | Whether services may run on the edge |
+| `edgeNode` | Name of the gateway |
+| `basePath` | Default base path for services on nodes (default `/apps`) |
+| `allowServicesOnEdge` | Whether services may run on the gateway |
 | `defaultLanguage` | Default GUI language (`hr`, `en`, `zh`, `hi`, `es`, `fr`, `ar`, `pt`, `ru`, `de`, `ja`, `it`; default `hr`). An unknown value falls back to `hr` |
 | `wgSubnet` | WireGuard subnet (default `10.10.0.0/24`) |
-| `hostPortStart` | First host port assigned to exposed containers on non-edge nodes (default 18000) |
-| `caddy` | State of spaas Caddy on the edge |
+| `hostPortStart` | First host port assigned to exposed containers on workers (default 18000) |
+| `caddy` | State of spaas Caddy on the gateway |
 | `caddy.takenOver` | *spaas*: an existing Caddy was taken over |
 | `caddy.oldProject` | *spaas*: compose project of the old Caddy |
 | `caddy.oldContainer` | *spaas*: container of the old Caddy (when it was not a compose project) |
@@ -94,7 +94,7 @@ a newer format than the controller supports is read leniently). Fields marked *s
 | `swarm.mtu` | Overlay MTU, 576–9000 (default 1370) |
 | `swarm.overlay` | Overlay network name (default `spaas-overlay`; not `edge` or `internal`) |
 | `swarm.clusterId` | *spaas*: ID of the swarm spaas created |
-| `swarm.members` | *spaas*: non-edge nodes that joined |
+| `swarm.members` | *spaas*: workers that joined |
 | `networkMigration` | *spaas*: network switch in progress; removed by the final commit |
 | `networkMigration.from` | `wireguard` or `swarm` |
 | `networkMigration.to` | `wireguard` or `swarm` |
@@ -105,6 +105,7 @@ a newer format than the controller supports is read leniently). Fields marked *s
 | `networkMigration.startedBy` | User who started it |
 | `networkMigration.startedAt` | When it started |
 | `formatVersion` | Repository format version ([below](#format-versions)); missing means 1 |
+| `gatewayNetwork` | Docker network on the gateway that Caddy, the controller and exposed containers share. New clusters write `spaas-network`; without the field the network is `edge` (clusters set up before the rename). It is not changed on a running cluster |
 
 ## `nodes/<node>.yml`
 
@@ -112,13 +113,13 @@ a newer format than the controller supports is read leniently). Fields marked *s
 |---|---|
 | `name` | Node name (same as the file name) |
 | `address` | Address the controller uses for SSH |
-| `publicAddress` | Public IPv4 address or host name where other nodes reach the node. On the edge it is the WireGuard endpoint of all other nodes and the address DNS records should point to; an edge installed with `install.sh` has `address: host.docker.internal` (SSH from the controller container) and the detected public address here. Without the field `address` is used (clusters created before plan 9) |
+| `publicAddress` | Public IPv4 address or host name where workers reach the node. On the gateway it is the WireGuard endpoint of all workers and the address DNS records should point to; a gateway installed with `install.sh` has `address: host.docker.internal` (SSH from the controller container) and the detected public address here. Without the field `address` is used (clusters created before plan 9) |
 | `sshPort` | SSH port |
 | `sshUser` | SSH user (root) |
 | `hostKey` | Host key fingerprint (`SHA256:…`), checked on every connection |
 | `wgIp` | WireGuard IP |
 | `labels` | Labels (placement, permission scopes) |
-| `profiles` | Profiles applied after `base` (and `edge` on the edge), in order |
+| `profiles` | Profiles applied after `base` (and `edge` on the gateway), in order |
 | `mode` | `ssh` or `agent` ([Agent mode](agent.md)); format 2 always writes it |
 | `basePath` | Base path for services on this node |
 | `extraPackages` | Extra host packages for this node only |
@@ -142,7 +143,7 @@ a newer format than the controller supports is read leniently). Fields marked *s
 | `backupSshKey` | Public key of the node's backup SSH key (add it to the SFTP target) |
 | `schedulable` | `false` excludes the node from placement suggestions for new services |
 | `scriptStale` | *spaas*: why `bootstrap/<node>.sh` was not re-rendered after a cluster key change |
-| `l4Allow` | *spaas*: firewall ports of L4 routes on the edge |
+| `l4Allow` | *spaas*: firewall ports of L4 routes on the gateway |
 | `driftAccepted` | Accepted deviations from the profile |
 | `driftAccepted[].step` | Script step |
 | `driftAccepted[].item` | Item within the step |
@@ -163,7 +164,7 @@ a newer format than the controller supports is read leniently). Fields marked *s
 | `expose` | Exposed container |
 | `expose.container` | Container name in compose |
 | `expose.port` | Container port |
-| `hostPort` | *spaas*: host port on the wg IP (non-edge nodes) |
+| `hostPort` | *spaas*: host port on the wg IP (workers) |
 | `backup` | Backup plan |
 | `backup.mode` | `online`, `app-stop` or `full-stop` |
 | `backup.schedule` | Cron expression (default: every 6 h for data under 100 GB, otherwise daily at 03:00) |
@@ -183,13 +184,13 @@ a newer format than the controller supports is read leniently). Fields marked *s
 | `adoption.composeFiles` | Original compose files |
 | `adoption.originalPorts` | `ports` entries before conversion |
 | `l4` | L4 routes |
-| `l4[].port` | Port Caddy listens on at the edge |
+| `l4[].port` | Port Caddy listens on at the gateway |
 | `l4[].protocol` | `tcp` or `udp` |
 | `l4[].container` | Target container |
 | `l4[].containerPort` | Target port |
 | `l4[].tls` | `none`, `terminate` (Caddy holds the certificate for `sni`) or `passthrough` (routes by `sni`) |
 | `l4[].sni` | Server name for `terminate` and `passthrough` |
-| `l4[].hostPort` | *spaas*: host port on the wg IP (non-edge nodes) |
+| `l4[].hostPort` | *spaas*: host port on the wg IP (workers) |
 
 ### Container labels in `compose.yml`
 

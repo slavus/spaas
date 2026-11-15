@@ -630,7 +630,7 @@ class NetworkSwitchServiceTest {
         assertNull(swarmOf.get("edge"), "edge nije ostao u swarmu bez zapisa");
         assertNull(cluster().swarmSettings().clusterId());
         assertEquals("edge", cluster().networkMigration().failedNode());
-        assertTrue(cluster().networkMigration().error().contains("swarm na edgeu je ugašen"),
+        assertTrue(cluster().networkMigration().error().contains("swarm na gatewayu je ugašen"),
                 cluster().networkMigration().error());
         // leave dok posao drži edge (nitko drugi nije mogao ništa spojiti na novi swarm)
         assertEquals(List.of("edge"), claims);

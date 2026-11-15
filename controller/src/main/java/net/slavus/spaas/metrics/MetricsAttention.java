@@ -197,7 +197,7 @@ public class MetricsAttention implements NodeRemoved {
         List<Sample.Fs> byMount = n.fs().stream().sorted(java.util.Comparator.comparingInt((Sample.Fs f) ->
                 f.mount().length()).thenComparing(Sample.Fs::mount)).toList();
         for (Sample.Fs f : byMount) {
-            // isti datotečni sustav pod više mountova (npr. / i /opt/spaas): jedna stavka
+            // isti datotečni sustav pod više mountova (npr. / i /apps/spaas): jedna stavka
             if (f.size() <= 0 || !seen.add(f.total() + "/" + f.used() + "/" + f.avail())) continue;
             String mount = displayMount(f.mount());
             mounts.add(mount);

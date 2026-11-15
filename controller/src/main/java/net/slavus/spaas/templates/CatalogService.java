@@ -828,8 +828,9 @@ public class CatalogService {
         try {
             TemplateRenderer.Rendered rendered = TemplateRenderer.render(t, t.id(),
                     t.expose() == null ? null : t.id() + "." + base, base);
-            ComposeFile compose = ComposeFile.parse(rendered.compose());
-            String edge = cluster.edgeNode() == null ? "edge" : cluster.edgeNode();
+            ComposeFile compose = ComposeFile.parse(
+                    net.slavus.spaas.compose.GatewayNetwork.rename(rendered.compose(), cluster.gatewayNetworkName()));
+            String edge = cluster.edgeNode() == null ? "gateway" : cluster.edgeNode();
             NodeConfig node = new NodeConfig(edge, "192.0.2.1", 22, "root", "SHA256:x", "10.10.0.1", null, null,
                     null, null);
             for (Violation v : ComposeValidator.validate(compose, rendered.appSpec(), cluster, node)) {

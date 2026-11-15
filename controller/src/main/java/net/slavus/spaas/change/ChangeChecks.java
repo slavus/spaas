@@ -183,7 +183,7 @@ public final class ChangeChecks {
             v.add(new Violation("NODE_NOT_FOUND", null, "Node ne postoji u nodes/: " + spec.node()));
         } else if (node.name().equals(state.cluster().edgeNode()) && !state.cluster().allowServicesOnEdge()) {
             v.add(new Violation("EDGE_SERVICES_DISABLED", null,
-                    "Servisi na edge nodeu nisu dopušteni (allowServicesOnEdge: false)"));
+                    "Servisi na gatewayu nisu dopušteni (allowServicesOnEdge: false)"));
         }
         if (node != null && spec.isManaged() && node.provisioning() != null) {
             v.add(new Violation("NODE_PROVISIONING", null, NodeConfig.PROVISIONING_RUNNING.equals(node.provisioning())
@@ -194,7 +194,7 @@ public final class ChangeChecks {
         if (node != null && spec.domain() != null && ComposeValidator.isRemote(state.cluster(), node)
                 && (node.wgIp() == null || node.wgIp().isBlank())) {
             v.add(new Violation("NODE_NO_WG", null, "Node " + node.name() + " nema WireGuard adresu (wgIp), pa Caddy"
-                    + " na edge nodeu ne može doći do servisa. Najprije pripremi WireGuard na nodeu."));
+                    + " na gatewayu ne može doći do servisa. Najprije pripremi WireGuard na nodeu."));
         }
         if (node != null && ComposeValidator.isRemote(state.cluster(), node)) {
             List<Integer> own = hostPortsOf(spec);
@@ -286,7 +286,7 @@ public final class ChangeChecks {
 
     /** Novi L4 zapis dok edge pokreće Caddy bez L4 modula ({@code image}). */
     public static Violation l4ImageOutdated(String image) {
-        return new Violation("L4_IMAGE_OUTDATED", null, "Caddy na edgeu (" + image + ") nema L4 modul, pa se L4 ruta ne "
+        return new Violation("L4_IMAGE_OUTDATED", null, "Caddy na gatewayu (" + image + ") nema L4 modul, pa se L4 ruta ne "
                 + "bi primijenila; najprije pokreni nadogradnju Caddyja na stranici Rute");
     }
 

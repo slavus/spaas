@@ -1,5 +1,5 @@
 ---
-// „How it works“: git repo → kontroler na edgeu → nodeovi preko WireGuarda, u stilu GUI topologije.
+// „How it works“: git repo → kontroler na gatewayu → workeri preko WireGuarda, u stilu GUI topologije.
 ---
 
 <section class="how" aria-labelledby="how-title">
@@ -8,8 +8,8 @@
 		<figure class="diagram">
 			<svg viewBox="0 0 644 300" role="img" aria-labelledby="how-svg-title">
 				<title id="how-svg-title">
-					A git repository feeds the spaas controller on the edge server. The edge runs Caddy and reaches node-1 and node-2
-					over WireGuard.
+					A git repository feeds the spaas controller on the gateway. The gateway runs Caddy and reaches worker-1 and
+					worker-2 over WireGuard.
 				</title>
 				<g class="link">
 					<path d="M150 150 H238" />
@@ -25,10 +25,10 @@
 					<text class="mu" x="38" y="162">compose.yml</text>
 					<text class="mu" x="38" y="178">per service</text>
 				</g>
-				<g class="box edge">
+				<g class="box gateway">
 					<rect x="238" y="85" width="164" height="130" rx="3" />
 					<circle class="led or" cx="258" cy="111" r="4.5" />
-					<text class="nm" x="272" y="117">edge</text>
+					<text class="nm" x="272" y="117">gateway</text>
 					<text class="mu" x="256" y="148">spaas controller</text>
 					<text class="mu" x="256" y="166">Caddy, HTTPS</text>
 					<text class="mu" x="256" y="184">metrics, backups</text>
@@ -36,13 +36,13 @@
 				<g class="box">
 					<rect x="478" y="30" width="156" height="80" rx="3" />
 					<circle class="led" cx="496" cy="54" r="4.5" />
-					<text class="nm" x="510" y="60">node-1</text>
+					<text class="nm" x="510" y="60">worker-1</text>
 					<text class="mu" x="496" y="88">web, api, postgres</text>
 				</g>
 				<g class="box">
 					<rect x="478" y="190" width="156" height="80" rx="3" />
 					<circle class="led" cx="496" cy="214" r="4.5" />
-					<text class="nm" x="510" y="220">node-2</text>
+					<text class="nm" x="510" y="220">worker-2</text>
 					<text class="mu" x="496" y="248">garage, mail</text>
 				</g>
 			</svg>
@@ -53,11 +53,11 @@
 				to learn first.
 			</li>
 			<li>
-				<b>The controller reads the repo.</b> It runs on the edge next to Caddy, deploys each service to its node and
+				<b>The controller reads the repo.</b> It runs on the gateway next to Caddy, deploys each service to its server and
 				writes the routes.
 			</li>
 			<li>
-				<b>Nodes run plain Docker.</b> They join over WireGuard and run docker compose. If spaas goes away, your
+				<b>Workers run plain Docker.</b> They join over WireGuard and run docker compose. If spaas goes away, your
 				services keep running and stay readable by hand.
 			</li>
 		</ol>
@@ -94,7 +94,7 @@
 		fill: var(--how-box);
 		stroke: var(--site-border);
 	}
-	.box.edge rect {
+	.box.gateway rect {
 		stroke: var(--or);
 	}
 	.nm {

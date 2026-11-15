@@ -4,7 +4,7 @@ You probably already have a VPS running a few compose projects. spaas can take i
 without a maintenance window: first it only looks, then it copies the projects into git, and only when you ask does it
 move them into its own layout. Each step can be stopped or rolled back.
 
-To install spaas on a server that already runs things (as the edge), see
+To install spaas on a server that already runs things (as the gateway), see
 [Installing spaas](install.md#existing-server). This guide is about adding such a server as a node.
 
 ## 1. Add the server

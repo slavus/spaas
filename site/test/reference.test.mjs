@@ -1,6 +1,6 @@
 // Task 6b: primjeri i reference. Generirane reference (kodovi grešaka, install.sh, polja yml datoteka) pokrivaju sve iz
 // koda, ručno pisane (spaas init) prate zastavice iz Jave, a primjeri imaju compose koji prolazi `docker compose config`
-// i cijene samo iz src/data/pricing.yml.
+// i poslužitelje (uloga i veličina, bez cijena) samo iz src/data/servers.yml.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -23,11 +23,12 @@ import {
 const SITE = fileURLToPath(new URL('../', import.meta.url));
 const REPO = join(SITE, '..');
 const EXAMPLES_DIR = join(SITE, 'src/content/docs/examples');
-const EXAMPLES = ['garage', 'web-app-with-domain', 'backup-and-restore', 'add-a-node', 'adopt-existing-server',
-	'small-business-setup'];
+/** Redom od jednostavnog prema složenom (sidebar.order u frontmatteru). */
+const EXAMPLES = ['one-server', 'add-a-worker', 'dedicated-gateway', 'small-business-setup', 'web-app-with-domain',
+	'garage', 'backup-and-restore', 'adopt-existing-server'];
 const REFERENCES = ['install-sh', 'spaas-init', 'cluster-yml', 'node-yml', 'app-yml', 'error-codes',
 	'ports-and-firewall', 'environment'];
-const pricing = parse(readFileSync(join(SITE, 'src/data/pricing.yml'), 'utf8'));
+const { servers } = parse(readFileSync(join(SITE, 'src/data/servers.yml'), 'utf8'));
 const readExample = (name) => readFileSync(join(EXAMPLES_DIR, `${name}.mdx`), 'utf8');
 
 test('pagesExist', () => {
@@ -114,22 +115,28 @@ test('examplesUseRealCompose', (t) => {
 	}
 });
 
-test('examplesCostFromPricing', () => {
-	const names = new Set(pricing.nodes.map((n) => n.name));
+test('examplesServersFromData', () => {
+	const names = new Set(servers.map((n) => n.name));
 	for (const n of EXAMPLES) {
 		const text = readExample(n);
-		const cost = text.match(/<Cost\s+nodes=\{\[([^\]]*)\]\}/);
-		assert.ok(cost, `${n}: nema <Cost nodes={[…]} />`);
-		const used = [...cost[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
-		assert.ok(used.length > 0 && used.every((u) => names.has(u)), `${n}: nodeovi ${used} nisu u pricing.yml`);
-		assert.doesNotMatch(text, /€\s?\d|\d\s?€|\bEUR\s?\d|\d\s?EUR\b/, `${n}: iznos upisan rukom`);
+		const m = text.match(/<Servers\s+servers=\{\[([^\]]*)\]\}/);
+		assert.ok(m, `${n}: nema <Servers servers={[…]} />`);
+		const used = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+		assert.ok(used.length > 0 && used.every((u) => names.has(u)), `${n}: poslužitelji ${used} nisu u servers.yml`);
+		// bez cijena: preporuke pružatelja su samo u where-to-run.md
+		assert.doesNotMatch(text, /€\s?\d|\d\s?€|\$\s?\d|\bEUR\b|\bUSD\b|per month|\bHetzner\b|\bnetcup\b/i, `${n}: cijena ili pružatelj`);
 	}
+});
+
+test('examplesOrderedSimpleToComplex', () => {
+	const order = EXAMPLES.map((n) => Number(readExample(n).match(/\n\s+order:\s*(\d+)/)?.[1]));
+	assert.deepEqual(order, EXAMPLES.map((_, i) => i + 1));
 });
 
 test('examplesHaveSections', () => {
 	for (const n of EXAMPLES) {
 		const text = readExample(n);
-		for (const h of ['## Goal', '## Cost', '## Steps', '## What you get'])
+		for (const h of ['## Goal', '## Servers', '## Steps', '## What you get'])
 			assert.ok(text.includes(`\n${h}\n`), `${n}: nema odjeljka ${h}`);
 		assert.match(text, /<Screen id="[a-z0-9-]+"/, `${n}: nema screenshota`);
 	}

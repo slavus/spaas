@@ -81,7 +81,7 @@ public final class EdgeFirewall {
         if (NodeConfig.FIREWALL_ALLOW.equals(policy)) return new Plan(false, null, added, removed);
         if (!NodeConfig.FIREWALL_DENY.equals(policy)) {
             if (added.isEmpty() && removed.isEmpty()) return new Plan(false, null, added, removed);
-            return new Plan(false, "Vatrozid edge noda " + edge.name() + " je odgođen (firewallPolicy: " + policy
+            return new Plan(false, "Vatrozid gatewaya " + edge.name() + " je odgođen (firewallPolicy: " + policy
                     + "): L4 portovi " + String.join(", ", after.isEmpty() ? removed : after) + " nisu upisani u "
                     + "vatrozid; vatrozid servera (ako ga ima) ih mora propustiti", added, removed);
         }
@@ -101,11 +101,11 @@ public final class EdgeFirewall {
                 authorizedKeys.get(), failed, writes);
         String script = RepoPaths.bootstrapScript(edge.name());
         if (failed.containsKey(edge.name())) {
-            return new Plan(false, "Skripta edge noda se ne može iscrtati (" + failed.get(edge.name())
+            return new Plan(false, "Skripta gatewaya se ne može iscrtati (" + failed.get(edge.name())
                     + "): l4Allow je upisan, a vatrozid se primjenjuje ponovnom primjenom profila", added, removed);
         }
         if (!writes.containsKey(script) && git.read(script).isEmpty()) {
-            return new Plan(false, "Edge node nema " + script + " u repou: l4Allow je upisan, ali vatrozid na nodeu "
+            return new Plan(false, "Gateway nema " + script + " u repou: l4Allow je upisan, ali vatrozid na nodeu "
                     + "nije promijenjen", added, removed);
         }
         return new Plan(true, null, added, removed);
@@ -149,7 +149,7 @@ public final class EdgeFirewall {
     public static String applyPendingHeld(GitStore git, net.slavus.spaas.change.NodeExecutors executors,
             net.slavus.spaas.node.NodeOps nodeOps, net.slavus.spaas.change.ApplyState applyState, String edgeName) {
         try {
-            return nodeOps.hold(edgeName, "vatrozid edgea (L4 portovi)", () -> {
+            return nodeOps.hold(edgeName, "vatrozid gatewaya (L4 portovi)", () -> {
                 try (NodeExecutor ex = executors.forNode(edgeName)) {
                     String e = applyPending(git, ex, edgeName);
                     if (e == null) applyState.setEdgeFirewallPending(false);
@@ -157,7 +157,7 @@ public final class EdgeFirewall {
                 }
             });
         } catch (RuntimeException e) {
-            return "Vatrozid edgea nije primijenjen (čeka): " + e.getMessage();
+            return "Vatrozid gatewaya nije primijenjen (čeka): " + e.getMessage();
         }
     }
 
@@ -177,22 +177,22 @@ public final class EdgeFirewall {
                 return b;
             });
         } catch (RuntimeException e) {
-            return "Vatrozid edgea nije primijenjen: " + e.getMessage();
+            return "Vatrozid gatewaya nije primijenjen: " + e.getMessage();
         }
         if (script == null) return null;
         try {
             ExecResult mk = edge.exec("mkdir -p /etc/spaas && chmod 700 /etc/spaas", Duration.ofSeconds(30));
-            if (!mk.ok()) return "Vatrozid edgea nije primijenjen: /etc/spaas nije stvoren: " + mk.stderr().strip();
+            if (!mk.ok()) return "Vatrozid gatewaya nije primijenjen: /etc/spaas nije stvoren: " + mk.stderr().strip();
             edge.write(ProvisionService.SCRIPT, script, "700");
             ExecResult r = edge.exec("bash " + ProvisionService.SCRIPT + " --step firewall", STEP_TIMEOUT);
             if (!r.ok()) {
                 String err = r.stderr().strip().isEmpty() ? r.stdout().strip() : r.stderr().strip();
-                return "Vatrozid edgea nije primijenjen (izlaz " + r.exitCode() + "): " + tail(err)
-                        + "; ponovi ponovnom primjenom profila edge noda";
+                return "Vatrozid gatewaya nije primijenjen (izlaz " + r.exitCode() + "): " + tail(err)
+                        + "; ponovi ponovnom primjenom profila gatewaya";
             }
             return null;
         } catch (RuntimeException e) {
-            return "Vatrozid edgea nije primijenjen: " + e.getMessage();
+            return "Vatrozid gatewaya nije primijenjen: " + e.getMessage();
         }
     }
 

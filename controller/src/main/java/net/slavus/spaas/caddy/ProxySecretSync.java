@@ -57,9 +57,9 @@ public class ProxySecretSync {
         Thread.ofVirtual().name("spaas-proxy-secret-sync").start(() -> {
             try {
                 Outcome o = check();
-                LOG.infof("Tajna proxyja na edgeu: %s", o);
+                LOG.infof("Tajna proxyja na gatewayu: %s", o);
             } catch (RuntimeException e) {
-                LOG.warnf(e, "Provjera tajne proxyja na edgeu nije uspjela");
+                LOG.warnf(e, "Provjera tajne proxyja na gatewayu nije uspjela");
             }
         });
     }
@@ -104,7 +104,7 @@ public class ProxySecretSync {
                 return Outcome.UP_TO_DATE;
             }
         } catch (RuntimeException e) {
-            LOG.warnf("Tajna proxyja na edgeu se ne može pročitati (%s); Caddyfile se ponovno primjenjuje",
+            LOG.warnf("Tajna proxyja na gatewayu se ne može pročitati (%s); Caddyfile se ponovno primjenjuje",
                     e.getMessage());
         }
         markPending.run();

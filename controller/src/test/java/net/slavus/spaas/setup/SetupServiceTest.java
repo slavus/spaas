@@ -94,7 +94,7 @@ class SetupServiceTest {
         SetupState none = new SetupState(Optional.empty(), tmp.toString(), Optional.of("  "), "../x", 0, Optional.empty(),
                 Optional.of("host.docker.internal"));
         assertFalse(none.tokenMatches(""));
-        assertEquals("/services", none.basePath());
+        assertEquals("/apps", none.basePath());
         assertEquals(22, none.edgePort());
         // javna adresa iz install.sh se nudi u čarobnjaku; neispravna (npr. host.docker.internal) se ne nudi
         assertEquals("203.0.113.10", state.publicAddress());

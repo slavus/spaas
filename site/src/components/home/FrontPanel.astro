@@ -1,61 +1,47 @@
 ---
-// „Prednja ploča“ primjernog klastera: edge i dva noda kao kućišta s LED-icama, što radi na kojem
-// i mjesečna cijena iz src/data/pricing.yml (s datumom provjere i izvorima).
+// „Prednja ploča“ primjernog klastera: gateway i dva workera kao kućišta s LED-icama, što radi na kojem i koliki je
+// (vCPU, RAM, disk) iz src/data/servers.yml. Bez cijena; pružatelji su u docs/guide/where-to-run.md.
 import { parse } from 'yaml';
-import raw from '../../data/pricing.yml?raw';
+import raw from '../../data/servers.yml?raw';
+import { withBase } from '../../data/site';
 
-interface Node {
+interface Server {
 	name: string;
-	provider: string;
-	plan: string;
+	role: 'gateway' | 'worker';
 	vcpu: number;
 	ramGb: number;
 	diskGb: number;
-	monthly: number;
-	source: string;
 	runs: string[];
-	/** ugovorni rok uz koji vrijedi cijena (npr. netcup VPS: 12 mjeseci) */
-	term?: string;
 }
-const pricing = parse(raw) as { checked: string; currency: string; nodes: Node[] };
-const eur = (n: number) => `€${n.toFixed(2)}`;
-const total = pricing.nodes.reduce((s, n) => s + n.monthly, 0);
-/** „netcup prices are for a 12-month term“ za svakog pružatelja čija cijena vrijedi uz ugovorni rok */
-const terms = [...new Map(pricing.nodes.filter((n) => n.term).map((n) => [n.provider, n.term!])).entries()];
-const sources = [...new Map(pricing.nodes.map((n) => [n.source, n.provider])).entries()];
+const { servers } = parse(raw) as { servers: Server[] };
+const total = (k: 'vcpu' | 'ramGb' | 'diskGb') => servers.reduce((s, n) => s + n[k], 0);
 ---
 
 <section class="front-panel" aria-labelledby="fp-title">
-	<p class="cap" id="fp-title">An example cluster, per month</p>
+	<p class="cap" id="fp-title">An example cluster</p>
 	<ul class="units">
 		{
-			pricing.nodes.map((n) => (
+			servers.map((n) => (
 				<li class="unit">
-					<span class:list={['led', { edge: n.name === 'edge' }]} aria-hidden="true" />
+					<span class:list={['led', { gateway: n.role === 'gateway' }]} aria-hidden="true" />
 					<span class="nm">{n.name}</span>
 					<span class="what">
 						<span class="runs">{n.runs.join(', ')}</span>
 						<span class="spec">
-							{n.provider} {n.plan} · {n.vcpu} vCPU · {n.ramGb} GB
+							{n.vcpu} vCPU · {n.ramGb} GB RAM · {n.diskGb} GB disk
 						</span>
 					</span>
-					<b class="price">{eur(n.monthly)}</b>
 				</li>
 			))
 		}
 	</ul>
 	<p class="sum">
-		<span>Three servers, a total you can read</span>
-		<b class="total">{eur(total)}</b>
+		<span>Three small servers, in total</span>
+		<b class="total">{total('vcpu')} vCPU · {total('ramGb')} GB</b>
 	</p>
 	<p class="note">
-		Prices without VAT, checked on <time datetime={pricing.checked}>{pricing.checked}</time> at{' '}
-		{sources.map(([url, name], i) => (
-			<>
-				{i > 0 && ' and '}
-				<a href={url}>{name}</a>
-			</>
-		))}.{terms.map(([provider, term]) => ` ${provider} prices are for a ${term}.`)} They change; check before you buy.
+		Start with one server and add workers later. Any VPS or your own hardware works:{' '}
+		<a href={withBase('docs/guide/where-to-run/')}>where to run it</a>.
 	</p>
 </section>
 
@@ -90,7 +76,7 @@ const sources = [...new Map(pricing.nodes.map((n) => [n.source, n.provider])).en
 	}
 	.unit {
 		display: grid;
-		grid-template-columns: auto 4.5rem 1fr auto;
+		grid-template-columns: auto 5.5rem 1fr;
 		align-items: center;
 		gap: 0.75rem;
 		margin: 0;
@@ -107,7 +93,7 @@ const sources = [...new Map(pricing.nodes.map((n) => [n.source, n.provider])).en
 		background: var(--ok);
 		box-shadow: 0 0 4px var(--ok);
 	}
-	.led.edge {
+	.led.gateway {
 		background: var(--or);
 		box-shadow: 0 0 4px var(--or);
 	}
@@ -125,9 +111,6 @@ const sources = [...new Map(pricing.nodes.map((n) => [n.source, n.provider])).en
 		color: var(--site-muted);
 		font-size: 0.75rem;
 	}
-	.price {
-		font-variant-numeric: tabular-nums;
-	}
 	.sum {
 		display: flex;
 		justify-content: space-between;
@@ -141,7 +124,7 @@ const sources = [...new Map(pricing.nodes.map((n) => [n.source, n.provider])).en
 	}
 	.total {
 		font-family: var(--cond);
-		font-size: 1.75rem;
+		font-size: 1.375rem;
 		color: var(--site-text);
 		font-variant-numeric: tabular-nums;
 	}
@@ -157,7 +140,7 @@ const sources = [...new Map(pricing.nodes.map((n) => [n.source, n.provider])).en
 	}
 	@media (max-width: 30rem) {
 		.unit {
-			grid-template-columns: auto 1fr auto;
+			grid-template-columns: auto 1fr;
 		}
 		.what {
 			grid-column: 2 / -1;

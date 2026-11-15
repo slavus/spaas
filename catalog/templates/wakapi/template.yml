@@ -13,7 +13,7 @@ env:
   WAKAPI_INSECURE_COOKIES: "false"
   WAKAPI_DB_TYPE: sqlite3
   WAKAPI_DB_NAME: /data/wakapi.db
-  # Caddy reaches the container from a private address (edge network or WireGuard): take the client address from
+  # Caddy reaches the container from a private address (spaas-network or WireGuard): take the client address from
   # X-Forwarded-For, so the sign-up and login rate limits count each client, not Caddy
   WAKAPI_TRUST_REVERSE_PROXY_IPS: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
 minMemoryMb: 320

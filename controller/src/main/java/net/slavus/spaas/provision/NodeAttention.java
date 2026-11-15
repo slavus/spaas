@@ -173,7 +173,7 @@ public class NodeAttention implements NodeRemoved {
         if (stale != null) out.add(new Issue("script-stale", "error", stale));
         if (peers.noPeerKey().contains(node)) {
             out.add(new Issue("wg-peer-missing", "error", "node ima wgIp, ali u gitu nema javnog WireGuard ključa ("
-                    + RepoPaths.wgPeer(node) + "), pa nije peer na edgeu i promet prema njemu ne radi; ponovi korak "
+                    + RepoPaths.wgPeer(node) + "), pa nije peer na gatewayu i promet prema njemu ne radi; ponovi korak "
                     + "WireGuard pripreme noda"));
         }
         out.addAll(drift.attention(node));
@@ -254,10 +254,10 @@ public class NodeAttention implements NodeRemoved {
         }
         Optional<Duration> age = h.ages().getOrDefault(peerKey, Optional.empty());
         if (age.isEmpty()) {
-            return Optional.of(new Issue("wg-handshake", "error", "nema WireGuard handshakea s edgeom"));
+            return Optional.of(new Issue("wg-handshake", "error", "nema WireGuard handshakea s gatewayem"));
         }
         if (age.get().compareTo(HANDSHAKE_MAX_AGE) > 0) {
-            return Optional.of(new Issue("wg-handshake", "error", "zadnji WireGuard handshake s edgeom prije "
+            return Optional.of(new Issue("wg-handshake", "error", "zadnji WireGuard handshake s gatewayem prije "
                     + age.get().toMinutes() + " min"));
         }
         return Optional.empty();

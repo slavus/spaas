@@ -49,6 +49,8 @@ import org.jboss.logging.Logger;
 @ApplicationScoped
 public class ChangeService {
 
+    /** Direktorij kontrolera nove instalacije ({@code /apps/spaas}, uz servise u {@code /apps/<ime>}). */
+
     static final String AUDIT_ACTION = "servis spremljen";
     public static final String AUDIT_DISCARDED = "lokalni commit odbačen";
     /** Sufiks projekta kopije tjedne provjere vraćanja ({@code backup.VerifyService}): {@code <svc>-verify}. */
@@ -188,7 +190,7 @@ public class ChangeService {
                 return net.slavus.spaas.caddy.EdgePortCheck.check(ex, e.ssh(), e.compose(), e.caddy(), fresh);
             }
         } catch (RuntimeException ex) {
-            LOG.infof("Portovi edgea nisu pročitani za L4 servisa %s: %s", spec.name(), ex.getMessage());
+            LOG.infof("Portovi gatewaya nisu pročitani za L4 servisa %s: %s", spec.name(), ex.getMessage());
             return List.of();
         }
     }
@@ -206,7 +208,7 @@ public class ChangeService {
         if (!r.applied()) {
             // watcher primjenjuje vatrozid kad Caddy bude primijenjen
             return r.applyError() == null ? r : new ChangeResult(r.commit(), false, r.applyError()
-                    + "; vatrozid edgea čeka primjenu nakon Caddyja", r.warnings());
+                    + "; vatrozid gatewaya čeka primjenu nakon Caddyja", r.warnings());
         }
         String err = EdgeFirewall.applyPendingHeld(git, executors, nodeOps, applyState, s.edge());
         return err == null ? r : new ChangeResult(r.commit(), false, err, r.warnings());
@@ -247,6 +249,7 @@ public class ChangeService {
                     "Ime " + svc + " rezervirano je za kopiju tjedne provjere vraćanja servisa "
                             + svc.substring(0, svc.length() - VERIFY_SUFFIX.length()) + ". Odaberi drugo ime.")));
         }
+        if (r.create()) ReservedNames.check(svc, state.cluster());
         ServiceSpec requested = r.spec();
         ServiceSpec existing = state.services().get(svc);
         if (!requested.isManaged() || (existing != null && !existing.isManaged())) {
@@ -426,7 +429,7 @@ public class ChangeService {
             if (l4Containers.isEmpty()) return new Placed(onEdge, compose);
             try {
                 ComposeFile parsed = ComposeFile.parse(compose);
-                byte[] out = parsed.withEdgeNetwork(l4Containers).toYaml();
+                byte[] out = parsed.withGatewayNetwork(state.cluster().gatewayNetworkName(), l4Containers).toYaml();
                 return new Placed(onEdge, java.util.Arrays.equals(out, parsed.toYaml()) ? compose : out);
             } catch (RuntimeException e) {
                 return new Placed(onEdge, compose); // neispravan compose prijavljuje validateCompose
@@ -585,7 +588,7 @@ public class ChangeService {
         ClusterConfig c = state.cluster();
         NodeConfig edge = state.nodes().get(c.edgeNode());
         if (edge == null) {
-            return "Edge node ne postoji u nodes/: " + c.edgeNode();
+            return "Gateway ne postoji u nodes/: " + c.edgeNode();
         }
         DeployResult reloaded;
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {

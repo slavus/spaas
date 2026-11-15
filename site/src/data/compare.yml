@@ -82,7 +82,7 @@ rows:
     better: [kubernetes]
     note: Kubernetes schedules and scales replicas across very large clusters. spaas runs each service on one node you pick and can move it, nothing more.
     values:
-      spaas: Edge plus nodes over WireGuard
+      spaas: A gateway plus workers over WireGuard
       kubernetes: 'yes'
       coolify: Independent servers, no shared cluster
       dokploy: Docker Swarm, needs a registry

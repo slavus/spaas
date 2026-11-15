@@ -129,7 +129,7 @@ class NodeUpdateJobTest {
         assertEquals("caddy radi", step(s, "Health check: Caddy").detail());
         // edge: handshakeovi peerova noviji od restarta (stari, mlađi od 3 min, se ne računaju)
         assertEquals("4 od 4 peerova ima handshake nakon restarta",
-                step(s, "WireGuard handshakeovi peerova na edgeu").detail());
+                step(s, "WireGuard handshakeovi peerova na gatewayu").detail());
         assertTrue(f.sleeps.stream().filter(d -> d.equals(Duration.ofSeconds(10))).count() >= 4);
     }
 
@@ -243,8 +243,8 @@ class NodeUpdateJobTest {
         assertEquals("rade: shop", step(s, "Health check: shop").detail());
         List<String> names = s.steps().stream().map(Job.StepView::name).toList();
         assertTrue(names.indexOf("Restart noda") < names.indexOf("Čekanje SSH-a (do 10 min)"));
-        assertTrue(names.indexOf("Čekanje SSH-a (do 10 min)") < names.indexOf("WireGuard handshake s edgeom (do 3 min)"));
-        assertTrue(names.indexOf("WireGuard handshake s edgeom (do 3 min)") < names.indexOf("Health check: shop"));
+        assertTrue(names.indexOf("Čekanje SSH-a (do 10 min)") < names.indexOf("WireGuard handshake s gatewayem (do 3 min)"));
+        assertTrue(names.indexOf("WireGuard handshake s gatewayem (do 3 min)") < names.indexOf("Health check: shop"));
     }
 
     @Test

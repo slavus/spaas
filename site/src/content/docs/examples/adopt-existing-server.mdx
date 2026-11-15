@@ -1,8 +1,10 @@
 ---
 title: Adopt a server you already run
 description: Bring an existing VPS with hand-made compose projects into spaas without downtime. First it only looks, then it copies to git, then it converts.
+sidebar:
+  order: 8
 ---
-import Cost from '../../../components/Cost.astro';
+import Servers from '../../../components/Servers.astro';
 import Screen from '../../../components/Screen.astro';
 
 ## Goal
@@ -10,11 +12,11 @@ import Screen from '../../../components/Screen.astro';
 You have a VPS with a few compose projects under `/apps`, started by hand over the years. You want them in git with
 backups and a GUI, without reinstalling the server or planning a maintenance window.
 
-## Cost
+## Servers
 
-Nothing new to rent: the server you already pay for becomes a node. The edge is the only extra server.
+Nothing new for the services: the server you already run becomes a worker. The gateway is the only extra server, and its size is enough for Caddy and the controller.
 
-<Cost nodes={['edge']} />
+<Servers servers={['gateway']} />
 
 ## Steps
 
@@ -56,5 +58,5 @@ services:
 - drift detection: a change made on the server by hand shows up in the GUI;
 - a server that is hardened at your pace, not all at once.
 
-More in [Adopting an existing server](/spaas/docs/guide/adopt-server/). To install the edge itself on a server that
+More in [Adopting an existing server](/spaas/docs/guide/adopt-server/). To install the gateway itself on a server that
 already runs things, see [Installing spaas](/spaas/docs/guide/install/#existing-server).

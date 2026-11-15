@@ -98,15 +98,15 @@ docker cp "$ROOT/deploy/install/install.sh" spaas-demo-edge-1:/root/install.sh
 # Prije install.sh (koji odmah pokreće kontroler; restart odmah nakon njega može prekinuti prvi push): GUI na svim
 # adresama edge kontejnera (na hostu je to samo 127.0.0.1:18080) i demo prijava bez TOTP-a (screenshotovi).
 # install.sh postojeći .env dopunjuje, a compose.override.yml uzima u obzir.
-on edge mkdir -p /opt/spaas
-on edge sh -c 'cat > /opt/spaas/compose.override.yml' <<'EOF'
+on edge mkdir -p /apps/spaas
+on edge sh -c 'cat > /apps/spaas/compose.override.yml' <<'EOF'
 services:
   controller:
     ports: !override
       - "0.0.0.0:8080:8080"
       - "0.0.0.0:7080:7080"
 EOF
-on edge sh -c 'umask 077 && echo SPAAS_AUTH_TOTP_REQUIRED=false > /opt/spaas/.env'
+on edge sh -c 'umask 077 && echo SPAAS_AUTH_TOTP_REQUIRED=false > /apps/spaas/.env'
 HOST_KEY=$(on edge cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)
 on edge sh -c "sh /root/install.sh --yes --images-archive /root/spaas-images.tar --images-archive-sha256 $SHA \
   --controller-image $CONTROLLER_IMAGE --base-domain northwind.example --acme-email ops@northwind.example \
@@ -138,24 +138,24 @@ for i in $(seq 1 90); do
 done
 rm -f "$JAR"
 [ -n "$synced" ] || die "prva sinkronizacija nije gotova (nodeovi: ${st:-?}, backupi: ${nb:-?})"
-on edge sh -c 'cd /opt/spaas && docker compose stop controller' >/dev/null 2>&1
+on edge sh -c 'cd /apps/spaas && docker compose stop controller' >/dev/null 2>&1
 WORK="$DATA/seed-work"
 rm -rf "$WORK" && mkdir -p "$WORK"
-on edge tar -C /opt/spaas/_data -cf - state | tar -C "$WORK" -xf -
+on edge tar -C /apps/spaas/_data -cf - state | tar -C "$WORK" -xf -
 # ključ TOTP tajni (ako ga kontroler već ima): ana dobiva uključen TOTP zapečaćen tim ključem (zaslon korisnika: MFA)
 mkdir -p -m 700 "$WORK/keys"
-on edge sh -c '[ ! -f /opt/spaas/_data/keys/totp.key ] || cat /opt/spaas/_data/keys/totp.key' >"$WORK/keys/totp.key"
+on edge sh -c '[ ! -f /apps/spaas/_data/keys/totp.key ] || cat /apps/spaas/_data/keys/totp.key' >"$WORK/keys/totp.key"
 [ -s "$WORK/keys/totp.key" ] || rm -f "$WORK/keys/totp.key"
 jrun net.slavus.spaas.demo.DemoHistorySeeder "$WORK/state" "$WORK/backups" "$SEED" "$WORK/keys"
 tar -C "$WORK/state" -cf - $(cd "$WORK/state" && ls metrics.db* spaas.db*) \
-  | on edge sh -c 'cd /opt/spaas/_data/state && rm -f metrics.db* spaas.db* && tar -xf - && chown 1001:0 metrics.db* spaas.db*'
-on edge sh -c 'umask 077 && cat > /opt/spaas/_data/keys/totp.key && chown 1001:0 /opt/spaas/_data/keys/totp.key' \
+  | on edge sh -c 'cd /apps/spaas/_data/state && rm -f metrics.db* spaas.db* && tar -xf - && chown 1001:0 metrics.db* spaas.db*'
+on edge sh -c 'umask 077 && cat > /apps/spaas/_data/keys/totp.key && chown 1001:0 /apps/spaas/_data/keys/totp.key' \
   <"$WORK/keys/totp.key"
 tar -C "$WORK/backups" -cf - . | on node-1 sh -c 'mkdir -p /backups && tar -C /backups -xf -'
 rm -rf "$WORK"
 # demo: bez upozorenja o početnoj lozinci breakglassa na svakom zaslonu (račun se u demu ne koristi)
-on edge rm -f /opt/spaas/_data/keys/breakglass-initial.txt
-on edge sh -c 'cd /opt/spaas && docker compose start controller' >/dev/null 2>&1
+on edge rm -f /apps/spaas/_data/keys/breakglass-initial.txt
+on edge sh -c 'cd /apps/spaas && docker compose start controller' >/dev/null 2>&1
 for i in $(seq 1 90); do
   curl -sf -o /dev/null "http://127.0.0.1:$GUI_PORT/api/public" && break
   [ "$i" = 90 ] && die "kontroler se nije ponovno pokrenuo"

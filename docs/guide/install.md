@@ -1,20 +1,32 @@
 # Installing spaas
 
-spaas runs on the **edge node**: the server that receives HTTP(S) traffic. The edge runs two Docker Compose
+spaas runs on the gateway: the server that receives HTTP(S) traffic. The gateway runs two Docker Compose
 projects:
 
-- the controller in `/opt/spaas` (outside the service base path, so spaas never manages itself);
-- Caddy in `<base path>/caddy` (default `/services/caddy`).
+- the controller in `/apps/spaas`;
+- Caddy in `<base path>/caddy` (default `/apps/caddy`).
 
-Other nodes need only a supported operating system (the same list as the edge) and sshd that lets root in, with a key
+Both sit next to the services under `/apps`. The service names `spaas` and `caddy` are therefore reserved, and
+discovery never offers the controller's own project for adoption.
+
+Installations made before this layout keep the controller in `/opt/spaas`, the services in `/services` and the Docker
+network `edge`. Nothing is moved: running `install.sh` again on such a server only prints the state, and a
+`cluster.yml` without `gatewayNetwork` keeps using `edge`. Such an install has no `SPAAS_NETWORK` and
+`SPAAS_SELF_COMPOSE_DIR` in `/opt/spaas/.env`, so the controller stays on `edge` and self-upgrade keeps using
+`/opt/spaas`; new installs write `SPAAS_NETWORK=spaas-network` and `SPAAS_SELF_COMPOSE_DIR=/apps/spaas`.
+
+`GET /api/status` reports the gateway as `gatewayNode` (the older field `edgeNode` holds the same name), together
+with the cluster's `basePath` and `gatewayNetwork`.
+
+Workers need only a supported operating system (the same list as the gateway) and sshd that lets root in, with a key
 or a one-time password. The controller installs Docker and everything else over SSH (Nodes → Add node, see
 [Nodes](nodes.md)).
 
-Supported edge operating systems: Ubuntu 22.04 and 24.04, Debian 12, Rocky Linux 9 and AlmaLinux 9.
+Supported gateway operating systems: Ubuntu 22.04 and 24.04, Debian 12, Rocky Linux 9 and AlmaLinux 9.
 
 ## One-command install
 
-As root on the edge:
+As root on the gateway:
 
 ```sh
 curl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh
@@ -30,20 +42,20 @@ The script first checks the server and changes nothing if a check fails:
 - `sshd -T` allows key login for root (`PermitRootLogin` `yes`, `prohibit-password` or `without-password`, and
   `PubkeyAuthentication` not `no`). The controller manages its own host over SSH;
 - the SSH host keys of this server exist (from `sshd -T`, otherwise `/etc/ssh/ssh_host_*_key.pub`). Their fingerprints
-  go to the controller, which accepts no other key for the edge (no trust on first use).
+  go to the controller, which accepts no other key for the gateway (no trust on first use).
 
 The script prints a summary and asks for confirmation. Then it:
 
 1. installs Docker from Docker's own repository, but only if Docker is missing. An existing Docker is never upgraded;
-2. pulls the images (or loads `--images-archive`) and creates the Docker network `edge`;
-3. writes `/opt/spaas/compose.yml` and `/opt/spaas/.env` (mode 0600);
+2. pulls the images (or loads `--images-archive`) and creates the Docker network `spaas-network`;
+3. writes `/apps/spaas/compose.yml` and `/apps/spaas/.env` (mode 0600);
 4. adds the controller's public SSH key to `/root/.ssh/authorized_keys` (comment `spaas-controller`);
 5. prepares spaas Caddy in `<base path>/caddy`, but only when that directory does not exist and ports 80/tcp,
    443/tcp and 443/udp are free. Otherwise nothing under the base path is touched (see
    [Existing server](#existing-server));
 6. starts the controller in *setup mode* and waits until it is ready.
 
-Running the script again on an installed server (`/opt/spaas/compose.yml` exists) changes nothing. It only prints the
+Running the script again on an installed server (`/apps/spaas/compose.yml` exists) changes nothing. It only prints the
 state and, while setup is not finished, the tunnel command and the setup link again.
 
 The agent port is published on all interfaces (Docker), but nodes in agent mode only send over WireGuard. The script
@@ -56,10 +68,10 @@ starts:
 - without `nft`, with `iptables`: one rule in Docker's `DOCKER-USER` chain. It does not survive a reboot; persist it
   with your distribution's tool (`iptables-save`, `netfilter-persistent`);
 - with neither: the script prints a warning. Restrict the port with your own firewall or set `SPAAS_AGENT_BIND` in
-  `/opt/spaas/.env` (see [Agent mode](agent.md)).
+  `/apps/spaas/.env` (see [Agent mode](agent.md)).
 
 To remove the rule: `systemctl disable --now spaas-agent-firewall.service && nft delete table inet spaas_agent`. The rule
-stays when spaas later applies its own firewall to the edge (see [Network](network.md#firewall)); both allow the port
+stays when spaas later applies its own firewall to the gateway (see [Network](network.md#firewall)); both allow the port
 from `wg0`.
 
 ### Options
@@ -67,7 +79,7 @@ from `wg0`.
 | Option | Meaning |
 |---|---|
 | `--yes` (`-y`) | Do not ask for confirmation. Required without a terminal (cloud-init): `curl -fsSL …/install.sh \| sh -s -- --yes` |
-| `--base-path <dir>` | Base path for services on the edge (default `/services`). Absolute, without `..` |
+| `--base-path <dir>` | Base path for services on the gateway (default `/apps`). Absolute, without `..` |
 | `--controller-image <ref>` | Controller image (default: the release's `ghcr.io/slavus/spaas-controller:<version>`). A fork or mirror uses its own; the registry prefix for `spaas-node` and `spaas-caddy` follows it |
 | `--images-archive <tar>` | Load images from a `docker save` archive instead of pulling (server without registry access) |
 | `--images-archive-sha256 <hex>` | Checksum of the archive. Without it the script looks for `SHA256SUMS` next to the archive; with neither it refuses |
@@ -79,11 +91,11 @@ from `wg0`.
 | `--tls internal` | Certificates from Caddy's internal CA (testing without DNS); replaces `--dns-provider` |
 | `--repo <url>` | SSH URL of an empty git repository for the cluster (`git@host:path` or `ssh://…`) |
 | `--repo-host-key "<type> <base64>"` | The git server's SSH host key, confirmed by you (required with `--repo`) |
-| `--public-address <IPv4 or host>` | Address where other nodes reach this server (WireGuard endpoint, DNS records); written as `publicAddress` of the edge. Default: the source address of the default route (`ip route get`). Pass it behind NAT. Without a detectable address, `--yes` and the `init` flags refuse to install; the setup wizard asks for it |
+| `--public-address <IPv4 or host>` | Address where workers reach this server (WireGuard endpoint, DNS records); written as `publicAddress` of the gateway. Default: the source address of the default route (`ip route get`). Pass it behind NAT. Without a detectable address, `--yes` and the `init` flags refuse to install; the setup wizard asks for it |
 
 With `--base-domain … --repo …` the DNS credentials are read from the environment: `DNS_API_TOKEN` for `hetzner`
 and `cloudflare`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION` for `route53`. They are written only
-to `<base path>/caddy/.env` (0600). A random admin password is printed once and stored in `/opt/spaas/.env` as
+to `<base path>/caddy/.env` (0600). A random admin password is printed once and stored in `/apps/spaas/.env` as
 `SPAAS_ADMIN_PASSWORD`. Change it after the first login and remove the line.
 
 ### Exit codes
@@ -116,7 +128,7 @@ Pass the git key line (`ssh-ed25519 AAAA…`) to `--repo-host-key`, for example
 ## Setup mode and the SSH tunnel
 
 Without the init options the controller starts in setup mode. The wizard is published *only* on
-`127.0.0.1:<GUI port>` of the edge and needs the one-time token printed by `install.sh`:
+`127.0.0.1:<GUI port>` of the gateway and needs the one-time token printed by `install.sh`:
 
 ```sh
 # on your computer
@@ -144,23 +156,23 @@ The wizard asks for:
 
 **Set up** runs the same initialisation as `spaas init`. Nothing is written to the repository before every check
 passes. Then the controller starts spaas Caddy (only when `<base path>/caddy` holds a spaas Caddy that is not
-running), removes the setup token from `/opt/spaas/.env` and restarts in normal mode. The wizard waits for the restart
+running), removes the setup token from `/apps/spaas/.env` and restarts in normal mode. The wizard waits for the restart
 and opens the login page. Local accounts set up TOTP at the first login.
 
 The GUI is then at `https://spaas.<base domain>`. The tunnel keeps working as a fallback.
 
-## Files on the edge
+## Files on the gateway
 
 | Path | Content |
 |---|---|
-| `/opt/spaas/compose.yml` | Controller compose. *Maintained by spaas*: install and self-upgrade overwrite it |
-| `/opt/spaas/compose.override.yml` | Your own changes to the controller compose (used by install and self-upgrade) |
-| `/opt/spaas/.env` | Settings (0600): `SPAAS_CONTROLLER_IMAGE`, `SPAAS_IMAGES_PREFIX`, `SPAAS_GUI_PORT`, `SPAAS_AGENT_PORT`, `SPAAS_AGENT_BIND`; during setup `SPAAS_SETUP_*`; without the wizard `SPAAS_REPO_URL`, `SPAAS_ADMIN_PASSWORD` |
-| `/opt/spaas/_data/state/` | `spaas.db`, `metrics.db`, `repo-url`, the git working copy, self-upgrade backups (`upgrade/<id>/`) |
-| `/opt/spaas/_data/keys/` | `id_ed25519` (controller SSH key), `age.key` (cluster key), `known_hosts`; owner 1001, 0700 |
+| `/apps/spaas/compose.yml` | Controller compose. *Maintained by spaas*: install and self-upgrade overwrite it |
+| `/apps/spaas/compose.override.yml` | Your own changes to the controller compose (used by install and self-upgrade) |
+| `/apps/spaas/.env` | Settings (0600): `SPAAS_CONTROLLER_IMAGE`, `SPAAS_IMAGES_PREFIX`, `SPAAS_GUI_PORT`, `SPAAS_AGENT_PORT`, `SPAAS_AGENT_BIND`; during setup `SPAAS_SETUP_*`; without the wizard `SPAAS_REPO_URL`, `SPAAS_ADMIN_PASSWORD` |
+| `/apps/spaas/_data/state/` | `spaas.db`, `metrics.db`, `repo-url`, the git working copy, self-upgrade backups (`upgrade/<id>/`) |
+| `/apps/spaas/_data/keys/` | `id_ed25519` (controller SSH key), `age.key` (cluster key), `known_hosts`; owner 1001, 0700 |
 | `<base path>/caddy/` | spaas Caddy: `compose.yml`, `.env` (DNS credentials, 0600), `conf/Caddyfile` |
 
-The controller runs as user 1001. Its container is `spaas-controller-1` on the `edge` network; Caddy proxies
+The controller runs as user 1001. Its container is `spaas-controller-1` on the `spaas-network` network; Caddy proxies
 `spaas.<base domain>` to it.
 
 ## Existing server
@@ -169,18 +181,20 @@ A server that already runs services (for example `/apps/<name>/compose.yml` with
 own Caddy (for example `/apps/caddy`) is taken over without downtime. spaas first only reads; the old Caddy keeps
 serving until you take it over in the GUI.
 
-1. Install with the base path of the existing services:
+1. Install with the base path of the existing services. `/apps` is the default; for services elsewhere pass it, for
+   example `--base-path /srv`:
 
    ```sh
-   curl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh -s -- --base-path /apps
+   curl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh
    ```
 
-   Because `/apps/caddy` exists or ports 80/443 are taken, the script prepares no Caddy and touches nothing under
-   `/apps`. The controller goes to `/opt/spaas`, never into the base path.
+   Because `/apps/caddy` exists or ports 80/443 are taken, the script prepares no Caddy and touches nothing else under
+   `/apps`. The controller goes to `/apps/spaas` (with another base path it is still `/apps/spaas`), so a project of
+   your own must not be called `spaas`.
 2. Finish the wizard through the SSH tunnel. It reports Caddy as `skipped`.
 3. Until Caddy is taken over, the old Caddy does not know `spaas.<base domain>`: keep using the tunnel
    (`http://localhost:8080`).
-4. In the GUI: Nodes → edge → discovery → **Take over Caddy**. The old Caddyfile becomes the manual part of the spaas
+4. In the GUI: Nodes → gateway → discovery → **Take over Caddy**. The old Caddyfile becomes the manual part of the spaas
    Caddyfile. spaas Caddy goes to `/apps/spaas-caddy` (because `/apps/caddy` is taken) and gets all published ports
    and other mounts of the old Caddy. `{env.X}` variables of the old Caddyfile are copied from the old container's
    environment to `/apps/spaas-caddy/.env`. A Caddyfile with a literal secret (for example `dns cloudflare <token>`)
@@ -218,18 +232,18 @@ docker run --rm --entrypoint cat ghcr.io/slavus/spaas-controller:<version> /work
 From a checkout of this repository:
 
 ```sh
-docker network create edge
-mkdir -p /services /opt/spaas
-cp -r deploy/edge/caddy /services/
-cp deploy/edge/spaas/compose.yml /opt/spaas/
-mkdir -p /opt/spaas/_data/state /opt/spaas/_data/keys /services/caddy/conf
-chown -R 1001 /opt/spaas/_data
-chmod 700 /opt/spaas/_data/keys
+docker network create spaas-network
+mkdir -p /apps/spaas
+cp -r deploy/edge/caddy /apps/
+cp deploy/edge/spaas/compose.yml /apps/spaas/
+mkdir -p /apps/spaas/_data/state /apps/spaas/_data/keys /apps/caddy/conf
+chown -R 1001 /apps/spaas/_data
+chmod 700 /apps/spaas/_data/keys
 ```
 
-On an [existing server](#existing-server) skip everything about `/services/caddy`.
+On an [existing server](#existing-server) skip everything about `/apps/caddy`.
 
-`/opt/spaas/.env` (mode 0600):
+`/apps/spaas/.env` (mode 0600):
 
 ```
 SPAAS_CONTROLLER_IMAGE=ghcr.io/slavus/spaas-controller:<version>
@@ -240,7 +254,7 @@ SPAAS_ADMIN_PASSWORD=<password of the local admin>
 
 `SPAAS_IMAGES_PREFIX` is the registry of `spaas-node` and `spaas-caddy`; a fork sets its own `ghcr.io/<owner>`.
 
-`/services/caddy/.env` (mode 0600), for example for Hetzner DNS:
+`/apps/caddy/.env` (mode 0600), for example for Hetzner DNS:
 
 ```
 DNS_API_TOKEN=<token>
@@ -249,7 +263,7 @@ DNS_API_TOKEN=<token>
 ### 3. Initialise the cluster
 
 The git repository must exist and be empty. Get and verify the host keys as in
-[Verifying host keys](#verifying-host-keys), then in `/opt/spaas`:
+[Verifying host keys](#verifying-host-keys), then in `/apps/spaas`:
 
 ```sh
 docker compose run --rm controller init \
@@ -258,7 +272,7 @@ docker compose run --rm controller init \
   --dns-provider hetzner \
   --repo git@git.example.com:infra/cluster.git \
   --repo-host-key "$(awk '{print $2" "$3}' /tmp/git.key)" \
-  --public-address <public IPv4 or host name of the edge> \
+  --public-address <public IPv4 or host name of the gateway> \
   --edge-host-keys "$(for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f" | awk '{print $2}'; done | paste -sd,)"
 ```
 
@@ -270,23 +284,23 @@ docker compose run --rm controller init \
 | `--dns-provider <id>` | Required unless `--tls internal` |
 | `--tls internal` | Caddy's internal CA |
 | `--repo-host-key "<type> <base64>"` | Confirmed git server key (SSH repositories) |
-| `--edge-host-keys "SHA256:…,SHA256:…"` | Fingerprints the edge's host key must match |
-| `--edge-address <host>` | Where the controller reaches the edge over SSH (default `host.docker.internal`, the container's host) |
-| `--public-address <host>` | Public address of the edge (`publicAddress` in `nodes/edge.yml`): the WireGuard endpoint of other nodes. Without it `--edge-address` is used. Required when the edge address is `host.docker.internal` (the default): `init` exits with 2 otherwise |
-| `--edge-port <port>` | SSH port of the edge (default `22`) |
-| `--base-path <dir>` | Base path for services on the edge (default `/services`) |
+| `--edge-host-keys "SHA256:…,SHA256:…"` | Fingerprints the gateway's host key must match |
+| `--edge-address <host>` | Where the controller reaches the gateway over SSH (default `host.docker.internal`, the container's host) |
+| `--public-address <host>` | Public address of the gateway (`publicAddress` in `nodes/edge.yml`): the WireGuard endpoint of workers. Without it `--edge-address` is used. Required when the gateway address is `host.docker.internal` (the default): `init` exits with 2 otherwise |
+| `--edge-port <port>` | SSH port of the gateway (default `22`) |
+| `--base-path <dir>` | Base path for services on the gateway (default `/apps`) |
 
 `init` creates `_data/keys/id_ed25519` and `_data/keys/age.key` (both 0600; an existing SSH key is reused), stores the
 confirmed git key in `_data/keys/known_hosts`, writes `cluster.yml`, `nodes/edge.yml`, `cluster/recipients.txt` and
 the initial `caddy/Caddyfile`, commits (`spaas: init klastera`) and pushes, then prints the controller's public key.
-Add that key to `/root/.ssh/authorized_keys` on the edge (and every other node) and to the repository as a deploy key
+Add that key to `/root/.ssh/authorized_keys` on the gateway (and every other node) and to the repository as a deploy key
 with write access. On the first run the deploy key is not there yet, so `init` exits with 3: add it and run the same
 command again.
 
 | Exit | Meaning |
 |---|---|
 | `0` | Done |
-| `2` | Wrong or missing option (for example `--public-address` with the default edge address); nothing changed |
+| `2` | Wrong or missing option (for example `--public-address` with the default gateway address); nothing changed |
 | `3` | The repository could not be cloned or pushed (usually the deploy key) |
 | `5` | The repository already has a `cluster.yml`; nothing changed |
 | `6` | The repository has the cluster that this controller pushed earlier (interrupted install); `install.sh` continues |
@@ -294,12 +308,12 @@ command again.
 
 ### 4. Start
 
-Copy the initial Caddyfile from the repository (`caddy/Caddyfile`) to `/services/caddy/conf/Caddyfile`; afterwards the
+Copy the initial Caddyfile from the repository (`caddy/Caddyfile`) to `/apps/caddy/conf/Caddyfile`; afterwards the
 controller maintains it. Then:
 
 ```sh
-cd /services/caddy && docker compose up -d
-cd /opt/spaas && docker compose up -d
+cd /apps/caddy && docker compose up -d
+cd /apps/spaas && docker compose up -d
 ```
 
 The GUI is at `https://spaas.<base domain>`.
@@ -314,14 +328,14 @@ Settings → Cluster (permission `cluster.settings`) changes what `init` or the 
   then Caddy is applied. Changing the base domain warns about services still on the old domain and moves the GUI to
   `spaas.<new domain>`.
 - **DNS**: provider `hetzner` or `cloudflare` (`DNS_API_TOKEN`) or `route53` (`AWS_ACCESS_KEY_ID`,
-  `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`). Values are written only to Caddy's `.env` on the edge (0600) and are never
+  `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`). Values are written only to Caddy's `.env` on the gateway (0600) and are never
   shown again (the GUI shows only whether they are set). Caddy validates the configuration with the new environment
   and is recreated; if it does not become healthy, the old `.env` is restored and the provider change is reverted in
   git. Cloudflare and Route 53 need `spaas-caddy` 0.6.0 or newer: upgrade Caddy on the Routes page first.
 - **Git**: shows the remote, HEAD and the last sync. **Change remote** takes an SSH URL (HTTPS is refused): fetch the
   host key fingerprint, confirm it, add the deploy key, check. The new remote must be empty or contain the current
   commit (a remote that is behind is fast-forwarded). Then the controller pushes, stores the URL in
-  `/opt/spaas/_data/state/repo-url` and restarts; until the restart every change gets 409 `RESTART_PENDING`. It is
+  `/apps/spaas/_data/state/repo-url` and restarts; until the restart every change gets 409 `RESTART_PENDING`. It is
   refused while jobs run (`JOBS_RUNNING`). The probe only reaches the current remote's host, hosts listed in
   `git.probeAllow` in `cluster.yml`, or public hosts on ports 22, 443 or 2222.
 - **Runtime**: Docker (versions per node). Podman and k3s are not supported.

@@ -1,8 +1,10 @@
 ---
 title: 'Garage: S3 storage for your own apps'
 description: Run Garage, a small S3-compatible object store, as a spaas service from the built-in template, for app uploads and backups.
+sidebar:
+  order: 6
 ---
-import Cost from '../../../components/Cost.astro';
+import Servers from '../../../components/Servers.astro';
 import Screen from '../../../components/Screen.astro';
 
 ## Goal
@@ -10,11 +12,11 @@ import Screen from '../../../components/Screen.astro';
 Your apps need S3 for uploads, and you do not want a cloud bucket for it. Garage is a small S3 server. spaas ships a
 built-in template for it.
 
-## Cost
+## Servers
 
-Garage needs at least 256 MB of RAM, so it fits next to other services on a small node.
+Garage needs at least 256 MB of RAM, so it fits next to other services on a small worker.
 
-<Cost nodes={['edge', 'node-1']} />
+<Servers servers={['gateway', 'worker-1']} />
 
 ## Steps
 
@@ -50,7 +52,7 @@ services:
     configs:
       - source: garage_toml
         target: /etc/garage.toml
-    networks: [internal, edge]
+    networks: [internal, spaas-network]
     labels:
       spaas.backup: files
     healthcheck:
@@ -80,7 +82,7 @@ configs:
       api_bind_addr = "[::]:3903"
 networks:
   internal: {}
-  edge:
+  spaas-network:
     external: true
 ```
 

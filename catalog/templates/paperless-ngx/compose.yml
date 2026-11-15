@@ -12,7 +12,7 @@ services:
       - ./_data/data:/usr/src/paperless/data
       - ./_data/media:/usr/src/paperless/media
       - ./_data/consume:/usr/src/paperless/consume
-    networks: [internal, edge]
+    networks: [internal, spaas-network]
     labels:
       spaas.backup: files
       spaas.owner: "1000:1000"
@@ -53,5 +53,5 @@ services:
         limits: {cpus: "0.5", memory: 128M}
 networks:
   internal: {}
-  edge:
+  spaas-network:
     external: true

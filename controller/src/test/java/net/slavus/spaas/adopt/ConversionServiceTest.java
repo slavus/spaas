@@ -337,6 +337,19 @@ class ConversionServiceTest {
     }
 
     @Test
+    void reservedNameIsNotConverted() throws Exception {
+        ServiceSpec spaas = new ServiceSpec("spaas", "edge", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/app", "myapp",
+                        List.of("compose.yml"), List.of()));
+        remoteCommit(Map.of("services/spaas/app.yml", RepoYaml.write(spaas)));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service().plan("spaas", "app.test.local", "web", 80));
+        assertEquals("SERVICE_NAME_RESERVED", e.violations().get(0).code());
+    }
+
+    @Test
     void requiresUnmanagedService() throws Exception {
         ServiceSpec managed = new ServiceSpec("app", "edge", null, null, null, null, null, null);
         remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(managed)));

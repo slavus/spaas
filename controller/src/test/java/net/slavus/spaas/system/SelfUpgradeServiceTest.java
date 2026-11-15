@@ -349,6 +349,16 @@ class SelfUpgradeServiceTest {
     }
 
     @Inject
+    SelfUpgradeService selfUpgrade;
+
+    /** Nova instalacija: pomoćni kontejner ide na mrežu gatewaya klastera (spaas-network), stara ostaje na edge. */
+    @Test
+    void helperUsesGatewayNetworkOfCluster() {
+        assertTrue(selfUpgrade.helperCommand("x", TO, TO_ID, "spaas-network").contains(" --network spaas-network "));
+        assertTrue(selfUpgrade.helperCommand("x", TO, TO_ID, "edge").contains(" --network edge "));
+    }
+
+    @Inject
     net.slavus.spaas.node.NodeOps nodeOps;
 
     /** I1: od ponovne provjere do restarta izmjene i novi poslovi dobivaju 409 RESTART_PENDING. */

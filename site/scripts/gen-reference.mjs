@@ -87,8 +87,8 @@ export function installPage() {
 	const missing = flags.filter((f) => !described.has(f));
 	if (missing.length) throw new Error(`install.md Options: nema opisa za ${missing}`);
 	return (
-		frontmatter('install.sh', 'Options and exit codes of install.sh, the one-command installer of the spaas edge server.') +
-		'`install.sh` installs the controller on the edge server. It is attached to every release:\n\n' +
+		frontmatter('install.sh', 'Options and exit codes of install.sh, the one-command installer of the spaas gateway server.') +
+		'`install.sh` installs the controller on the gateway server. It is attached to every release:\n\n' +
 		'```sh\ncurl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh\n```\n\n' +
 		'Pass options after `sh -s --`. The [install guide](/spaas/docs/guide/install/) explains each step.\n\n' +
 		'## Usage\n\nThe output of `install.sh --help`:\n\n```text\n' + help.trimEnd() + '\n```\n\n' +

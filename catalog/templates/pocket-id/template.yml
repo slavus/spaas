@@ -9,7 +9,7 @@ secrets: [ENCRYPTION_KEY]
 env:
   APP_URL: https://${domain}
   ENCRYPTION_KEY: ${secret:ENCRYPTION_KEY}
-  # Caddy on the edge passes the client address
+  # Caddy on the gateway passes the client address
   TRUST_PROXY: "true"
   ANALYTICS_DISABLED: "true"
 minMemoryMb: 64

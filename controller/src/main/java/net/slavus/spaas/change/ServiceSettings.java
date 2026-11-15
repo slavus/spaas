@@ -36,7 +36,6 @@ public class ServiceSettings {
 
     static final BigDecimal MIN_CPUS = new BigDecimal("0.1");
     static final long MIN_MEMORY_MB = 64;
-    private static final String EDGE = "edge";
 
     /** Limit kontejnera: {@code cpus} (jezgre) i {@code memoryMb} (MiB). */
     public record Limit(BigDecimal cpus, Long memoryMb) {}
@@ -179,7 +178,8 @@ public class ServiceSettings {
                         domain != null && !converting ? exposed : null);
             }
         } else if (node != null) {
-            editable &= moveEdgeNetwork(edit, parsed, exposed, domain != null, l4Containers);
+            editable &= moveEdgeNetwork(edit, parsed, state.cluster().gatewayNetworkName(), exposed, domain != null,
+                    l4Containers);
         }
         if (!editable || !edit.matchesModel()) {
             throw new ValidationException(List.of(new Violation("COMPOSE_NOT_EDITABLE", null,
@@ -276,19 +276,19 @@ public class ServiceSettings {
     }
 
     /**
-     * Mreža {@code edge} samo na izloženom kontejneru s domenom (pravila EDGE_ON_NON_EXPOSED i EXPOSED_NOT_ON_EDGE);
+     * Mreža gatewaya samo na izloženom kontejneru s domenom (pravila EDGE_ON_NON_EXPOSED i EXPOSED_NOT_ON_EDGE);
      * na kontejneru koji već odgovara ništa se ne dira.
      */
-    private static boolean moveEdgeNetwork(ComposeEdit edit, ComposeFile parsed, String exposed, boolean hasDomain,
-            java.util.Set<String> l4Containers) {
+    private static boolean moveEdgeNetwork(ComposeEdit edit, ComposeFile parsed, String gw, String exposed,
+            boolean hasDomain, java.util.Set<String> l4Containers) {
         boolean ok = true;
         for (String c : parsed.containers()) {
-            boolean on = parsed.networks(c).contains(EDGE);
+            boolean on = parsed.networks(c).contains(gw);
             boolean wanted = (c.equals(exposed) && hasDomain) || l4Containers.contains(c);
             if (on && !c.equals(exposed) && !l4Containers.contains(c)) {
-                ok &= edit.removeNetwork(c, EDGE);
+                ok &= edit.removeNetwork(c, gw);
             } else if (!on && wanted) {
-                ok &= edit.addNetwork(c, EDGE) && edit.ensureExternalNetwork(EDGE);
+                ok &= edit.addNetwork(c, gw) && edit.ensureExternalNetwork(gw);
             }
         }
         return ok;

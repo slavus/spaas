@@ -328,7 +328,7 @@ public class UpgradeService {
         }
         s.add(cmd + " up -d za ostale kontejnere i čekanje da su spremni");
         if (t.spec().domain() != null) {
-            s.add("Provjera https://" + t.spec().domain() + " s edgea (do " + httpsAttempts * httpsDelay.toSeconds()
+            s.add("Provjera https://" + t.spec().domain() + " s gatewaya (do " + httpsAttempts * httpsDelay.toSeconds()
                     + " s); odlučuje o povratku samo ako je HTTPS radio prije nadogradnje");
         }
         s.add("Commit „" + svc + ": " + k + " " + t.from().tag() + " na " + t.to().tag() + "“"

@@ -141,7 +141,7 @@ public final class WgConfig {
 
     private static void requireEdgeIp(String edgeIp, WgAddressing.Subnet s) {
         if (WgAddressing.parse(edgeIp) != s.network() + 1) {
-            throw new IllegalArgumentException("Edge mora imati prvu adresu podmreže: " + edgeIp);
+            throw new IllegalArgumentException("Gateway mora imati prvu adresu podmreže: " + edgeIp);
         }
     }
 
@@ -159,13 +159,13 @@ public final class WgConfig {
     /** IPv4 adresa ili ime domene (bez razmaka, novih redova i dvotočke). */
     private static void requireEndpoint(String endpoint) {
         if (endpoint == null) {
-            throw new IllegalArgumentException("Nedostaje edge endpoint");
+            throw new IllegalArgumentException("Nedostaje gateway endpoint");
         }
         boolean ipv4 = endpoint.matches("^\\d{1,3}(\\.\\d{1,3}){3}$");
         if (ipv4) {
             WgAddressing.parse(endpoint);
         } else if (!HOST.matcher(endpoint).matches() || endpoint.length() > 253) {
-            throw new IllegalArgumentException("Neispravan edge endpoint: " + endpoint);
+            throw new IllegalArgumentException("Neispravan gateway endpoint: " + endpoint);
         }
     }
 }

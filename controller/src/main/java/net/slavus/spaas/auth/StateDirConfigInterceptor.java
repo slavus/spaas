@@ -26,7 +26,10 @@ public class StateDirConfigInterceptor implements ConfigSourceInterceptor {
         ConfigValue value = context.proceed(name);
         if (URL_PROPERTIES.contains(name) && value != null && value.getValue() != null
                 && value.getValue().startsWith(PREFIX)) {
-            String file = value.getValue().substring(PREFIX.length());
+            String file = expand(context, value.getValue().substring(PREFIX.length()));
+            if (file == null) {
+                return value;
+            }
             int q = file.indexOf('?');
             if (q >= 0) {
                 file = file.substring(0, q);
@@ -51,4 +54,19 @@ public class StateDirConfigInterceptor implements ConfigSourceInterceptor {
         }
         return value;
     }
+
+    /** Izraze {@code ${ime}} (npr. {@code ${spaas.state-dir}}) zamjenjuje vrijednošću; null kad neki nije poznat. */
+    private static String expand(ConfigSourceInterceptorContext context, String s) {
+        java.util.regex.Matcher m = EXPR.matcher(s);
+        StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            ConfigValue v = context.restart(m.group(1));
+            if (v == null || v.getValue() == null || v.getValue().contains("${")) return null;
+            m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(v.getValue()));
+        }
+        m.appendTail(out);
+        return out.toString();
+    }
+
+    private static final java.util.regex.Pattern EXPR = java.util.regex.Pattern.compile("\\$\\{([^}:]+)}");
 }

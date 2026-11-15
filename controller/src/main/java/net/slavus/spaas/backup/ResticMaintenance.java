@@ -106,7 +106,7 @@ public class ResticMaintenance {
     private static final Pattern UNREACHABLE = Pattern.compile("(?i)dial tcp|connection refused|no such host"
             + "|i/o timeout|network is unreachable|no route to host|TLS handshake timeout");
     static final String UNREACHABLE_HINT = "Fatal: cilj backupa nije dostupan s kontrolera (restic se za S3 i rest"
-            + " izvodi u kontroleru na edge nodeu; cilj u klasteru mora biti dostupan preko wg rute hosta)";
+            + " izvodi u kontroleru na gatewayu; cilj u klasteru mora biti dostupan preko wg rute hosta)";
     /**
      * Ključevi administratorskih vjerodajnica koji idu u okolinu restica: točno vjerodajnice i regija S3 te
      * rest-servera. Ostalo (npr. {@code RESTIC_PASSWORD_COMMAND}, {@code LD_PRELOAD}, {@code AWS_*_FILE},
@@ -258,18 +258,18 @@ public class ResticMaintenance {
                 }
             }
             if (in.edgeNode() == null || in.edgeNode().isBlank()) {
-                throw new IllegalStateException("edge node nije postavljen u cluster.yml");
+                throw new IllegalStateException("gateway nije postavljen u cluster.yml");
             }
             String name = tempNames.get();
             NodeTempDir.validate(name);
             try (NodeExecutor ex = executors.forNode(in.edgeNode())) {
                 try {
-                    String dir = NodeTempDir.create(ex, name, "edge nodeu");
+                    String dir = NodeTempDir.create(ex, name, "gatewayu");
                     return forgetAll(edgeRestic(ex, dir, s, password), job, List.of(passwordText(password)));
                 } catch (RuntimeException e) {
                     throw new IllegalStateException(redact(message(e), List.of(passwordText(password))));
                 } finally {
-                    NodeTempDir.remove(ex, name, "edge nodeu");
+                    NodeTempDir.remove(ex, name, "gatewayu");
                 }
             }
         } finally {
@@ -453,7 +453,7 @@ public class ResticMaintenance {
         try {
             NodeTempDir.validate(name);
             if (edgeNode == null || edgeNode.isBlank()) {
-                throw new IllegalStateException("edge node nije postavljen u cluster.yml");
+                throw new IllegalStateException("gateway nije postavljen u cluster.yml");
             }
         } catch (RuntimeException e) {
             failRemaining(kind, job, services, result, message(e));
@@ -461,7 +461,7 @@ public class ResticMaintenance {
         }
         try (NodeExecutor ex = executors.forNode(edgeNode)) {
             try {
-                String dir = NodeTempDir.create(ex, name, "edge nodeu");
+                String dir = NodeTempDir.create(ex, name, "gatewayu");
                 for (Svc svc : services) {
                     runService(kind, job, svc, List.of(), result, password -> edgeRestic(ex, dir, svc, password));
                 }
@@ -469,7 +469,7 @@ public class ResticMaintenance {
                 failRemaining(kind, job, services, result, message(e));
             } finally {
                 // ime je poznato unaprijed, pa se briše i kad stvaranje nije uspjelo ili je izlaz bio neočekivan
-                NodeTempDir.remove(ex, name, "edge nodeu");
+                NodeTempDir.remove(ex, name, "gatewayu");
             }
         } catch (RuntimeException e) {
             failRemaining(kind, job, services, result, message(e));

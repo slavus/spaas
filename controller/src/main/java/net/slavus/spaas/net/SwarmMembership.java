@@ -73,7 +73,7 @@ public final class SwarmMembership {
         NodeConfig n = s.nodes().get(node);
         NodeConfig edge = s.nodes().get(s.cluster().edgeNode());
         if (n == null || n.wgIp() == null) throw new SwarmOps.SwarmException("Node " + node + " nema wg IP");
-        if (edge == null || edge.wgIp() == null) throw new SwarmOps.SwarmException("Edge nema wg IP");
+        if (edge == null || edge.wgIp() == null) throw new SwarmOps.SwarmException("Gateway nema wg IP");
         try (NodeExecutor ex = executors.forNode(node)) {
             SwarmOps.SwarmInfo info = SwarmOps.info(ex);
             if (!info.inactive()) {
@@ -85,7 +85,7 @@ public final class SwarmMembership {
                 SwarmOps.SwarmInfo m = SwarmOps.info(e);
                 String known = s.cluster().swarmSettings().clusterId();
                 if (!m.manager() || known == null || !known.equals(m.clusterId())) {
-                    throw new SwarmOps.SwarmException("Edge nije manager spaasovog swarma");
+                    throw new SwarmOps.SwarmException("Gateway nije manager spaasovog swarma");
                 }
                 token = SwarmOps.joinToken(e);
             }

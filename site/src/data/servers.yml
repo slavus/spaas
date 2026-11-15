@@ -1,0 +1,21 @@
+# Primjerni klaster na naslovnici (FrontPanel) i u primjerima (<Servers>): samo veličine poslužitelja, bez cijena i
+# pružatelja. Preporučeni pružatelji su na jednom mjestu, u docs/guide/where-to-run.md.
+servers:
+  - name: gateway
+    role: gateway
+    vcpu: 2
+    ramGb: 4
+    diskGb: 40
+    runs: [Caddy, spaas controller]
+  - name: worker-1
+    role: worker
+    vcpu: 2
+    ramGb: 4
+    diskGb: 80
+    runs: [web, api, postgres]
+  - name: worker-2
+    role: worker
+    vcpu: 2
+    ramGb: 4
+    diskGb: 80
+    runs: [garage, mail, backups]

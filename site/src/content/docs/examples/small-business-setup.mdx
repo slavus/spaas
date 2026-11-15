@@ -1,8 +1,10 @@
 ---
 title: A small business on three servers
-description: The cluster from the spaas front page. An edge and two nodes run a website, an API, Postgres, S3 storage, mail and backups.
+description: The cluster from the spaas front page. A gateway and two workers run a website, an API, Postgres, S3 storage, mail and backups.
+sidebar:
+  order: 4
 ---
-import Cost from '../../../components/Cost.astro';
+import Servers from '../../../components/Servers.astro';
 import Screen from '../../../components/Screen.astro';
 
 ## Goal
@@ -10,21 +12,22 @@ import Screen from '../../../components/Screen.astro';
 A small company needs a website, an internal API with its database, file storage for both, mail, and backups that
 leave the building. It has no one who wants to run Kubernetes.
 
-## Cost
+## Servers
 
-Three small servers:
+A dedicated gateway and two workers, the cluster from the front page:
 
-<Cost nodes={['edge', 'node-1', 'node-2']} />
+<Servers servers={['gateway', 'worker-1', 'worker-2']} />
 
 ## Steps
 
-1. Install spaas on the edge with one command and finish the setup wizard through the SSH tunnel. See
+1. Install spaas on the gateway with one command and finish the setup wizard through the SSH tunnel. See
    [Installing spaas](/spaas/docs/guide/install/).
-2. Add `node-1` and `node-2` as new servers with the `small` profile, and `db` on `node-1`. See
-   [Add a second node](/spaas/examples/add-a-node/).
+2. Add `worker-1` and `worker-2` as new servers with the `small` profile, and `db` on `worker-1`. See
+   [Add a worker](/spaas/examples/add-a-worker/). Keep the gateway free of services, as in
+   [A dedicated gateway](/spaas/examples/dedicated-gateway/).
 3. Create the services, one directory each in git:
-   - on `node-1`: `web`, `api` and `postgres`;
-   - on `node-2`: `garage` from the built-in template (see [Garage](/spaas/examples/garage/)) and `mail`.
+   - on `worker-1`: `web`, `api` and `postgres`;
+   - on `worker-2`: `garage` from the built-in template (see [Garage](/spaas/examples/garage/)) and `mail`.
 
    The website, for example:
 
@@ -36,7 +39,7 @@ Three small servers:
        restart: unless-stopped
        volumes:
          - ./_data/site:/usr/share/nginx/html:ro
-       networks: [internal, edge]
+       networks: [internal, spaas-network]
        labels:
          spaas.backup: files
        deploy:
@@ -44,7 +47,7 @@ Three small servers:
            limits: {cpus: "0.5", memory: 128M}
    networks:
      internal: {}
-     edge:
+     spaas-network:
        external: true
    ```
 
@@ -57,7 +60,7 @@ Three small servers:
 <Screen id="topology" />
 
 - one git repository with the desired state of the whole cluster and its full history;
-- HTTPS for every service through Caddy on the edge, and WireGuard between the servers;
+- HTTPS for every service through Caddy on the gateway, and WireGuard between the servers;
 - charts, logs, alerts and upgrade checks in one GUI;
 - each service still a plain `docker compose` project you can run by hand if spaas is gone. See
   [Operating without spaas](/spaas/docs/guide/manual-operation/).

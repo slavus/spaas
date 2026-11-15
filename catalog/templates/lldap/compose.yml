@@ -11,7 +11,7 @@ services:
       LLDAP_LDAPS_OPTIONS__CERT_FILE: /certs/fullchain.pem
       LLDAP_LDAPS_OPTIONS__KEY_FILE: /certs/privkey.pem
     volumes: ["./_data/data:/data", "./_data/certs/${domain}:/certs:ro"]
-    networks: [internal, edge]
+    networks: [internal, spaas-network]
     labels:
       spaas.backup: sqlite
       spaas.backup.sqlite: /data/users.db
@@ -23,5 +23,5 @@ services:
         limits: {cpus: "0.5", memory: 256M}
 networks:
   internal: {}
-  edge:
+  spaas-network:
     external: true

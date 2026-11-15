@@ -114,7 +114,7 @@ class SetupResourceTest {
     void setUp() throws Exception {
         state.resetForTests();
         resource.resetLimitForTests();
-        edge = new RecordingExecutor().seed("/services/caddy/compose.yml", RecordingExecutor.SPAAS_CADDY_COMPOSE);
+        edge = new RecordingExecutor().seed("/apps/caddy/compose.yml", RecordingExecutor.SPAAS_CADDY_COMPOSE);
         Mockito.when(executors.forConfig(Mockito.any())).thenReturn(edge);
         service.hostKeys = (h, p) -> new SetupService.HostKey(TestKeys.PUBLIC, EDGE_FINGERPRINT);
         service.remoteCheck = SetupService.REAL_REMOTE_CHECK;
@@ -152,7 +152,7 @@ class SetupResourceTest {
         given().get("/api/public").then().statusCode(200).body("setupRequired", equalTo(true));
         api().get("/api/setup").then().statusCode(200)
                 .body("sshPublicKey", notNullValue())
-                .body("basePath", equalTo("/services"))
+                .body("basePath", equalTo("/apps"))
                 .body("edgeAddress", equalTo("host.docker.internal"))
                 .body("dnsProviders.id", org.hamcrest.Matchers.hasItem("hetzner"));
         // ključ koji je stvorio install.sh (keygen)
@@ -300,8 +300,8 @@ class SetupResourceTest {
             String cluster = Files.readString(clone.resolve("cluster.yml"));
             assertTrue(cluster.contains("defaultLanguage: en"), cluster);
             assertTrue(cluster.contains("baseDomain: apps.example.hr"), cluster);
-            String edgeYml = Files.readString(clone.resolve("nodes/edge.yml"));
-            assertTrue(edgeYml.contains("basePath: /services"), edgeYml);
+            String edgeYml = Files.readString(clone.resolve("nodes/gateway.yml"));
+            assertTrue(edgeYml.contains("basePath: /apps"), edgeYml);
             // isti (provjereni) otisak kojim se čarobnjak spojio na edge
             assertTrue(edgeYml.contains("hostKey: " + EDGE_FINGERPRINT), edgeYml);
             // SSH iz kontrolera ide na host kontejnera, a ostali nodeovi edge dosežu na javnoj adresi (wg endpoint)
@@ -311,19 +311,20 @@ class SetupResourceTest {
 
         // edge: .env Caddyja (0600) s DNS varijablom, početni Caddyfile, pa compose up
         RecordingExecutor.Event env = edge.events().stream()
-                .filter(e -> e.isWrite() && e.path().equals("/services/caddy/.env")).findFirst().orElseThrow();
+                .filter(e -> e.isWrite() && e.path().equals("/apps/caddy/.env")).findFirst().orElseThrow();
         assertEquals("0600", env.mode());
         String envText = new String(env.content(), StandardCharsets.UTF_8);
         assertTrue(envText.contains("DNS_API_TOKEN='" + DNS_SECRET + "'"), envText);
         // prefiks registryja za ${SPAAS_IMAGES_PREFIX:-…} u compose.yml Caddyja, isti kao za kontroler i node
         assertTrue(envText.contains("SPAAS_IMAGES_PREFIX=" + net.slavus.spaas.SpaasImages.prefix() + "\n"), envText);
         assertTrue(edge.events().stream().anyMatch(e -> e.isWrite()
-                && e.path().equals("/services/caddy/conf/Caddyfile")
+                && e.path().equals("/apps/caddy/conf/Caddyfile")
                 && new String(e.content(), StandardCharsets.UTF_8).contains("*.apps.example.hr {")));
-        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("/services/caddy/compose.yml") && c.contains(" up -d")),
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("/apps/caddy/compose.yml") && c.contains(" up -d")),
                 String.valueOf(edge.commands()));
-        // token se briše iz /opt/spaas/.env (po imenu varijable, vrijednost nije u naredbi)
-        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("SPAAS_SETUP_TOKEN") && c.contains("/opt/spaas/.env")),
+        // token se briše iz /apps/spaas/.env (i stare /opt/spaas/.env), po imenu varijable, vrijednost nije u naredbi
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("SPAAS_SETUP_TOKEN") && c.contains("/apps/spaas/.env")
+                && c.contains("/opt/spaas/.env")),
                 String.valueOf(edge.commands()));
 
         // lozinka admina iz čarobnjaka (ulogu admin mu nakon restarta daje RbacBootstrap, kad repo postoji)
@@ -337,12 +338,12 @@ class SetupResourceTest {
     @Test
     void existingCaddyIsNotTouched() {
         // stari Caddy (ili ništa) u <base>/caddy: install.sh nije pripremio spaas Caddy, pa ga ni postavljanje ne dira
-        edge.remove("/services/caddy/compose.yml");
-        edge.seed("/services/caddy/compose.yml", "services:\n  caddy:\n    image: caddy:2\n".getBytes(StandardCharsets.UTF_8));
+        edge.remove("/apps/caddy/compose.yml");
+        edge.seed("/apps/caddy/compose.yml", "services:\n  caddy:\n    image: caddy:2\n".getBytes(StandardCharsets.UTF_8));
 
         api().body(request()).post("/api/setup").then().statusCode(202).body("caddy", equalTo("skipped"));
 
-        assertTrue(edge.events().stream().noneMatch(e -> e.isWrite() && e.path().startsWith("/services/caddy")),
+        assertTrue(edge.events().stream().noneMatch(e -> e.isWrite() && e.path().startsWith("/apps/caddy")),
                 String.valueOf(edge.events()));
         assertTrue(edge.commands().stream().noneMatch(c -> c.contains(" up -d")), String.valueOf(edge.commands()));
         assertTrue(Files.exists(ROOT.resolve("state/setup.done")));

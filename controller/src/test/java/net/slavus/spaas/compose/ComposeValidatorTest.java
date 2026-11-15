@@ -74,6 +74,30 @@ class ComposeValidatorTest {
         assertTrue(check(VALID, spec("n8n.example.com", null), EDGE).isEmpty());
     }
 
+    /** Nova instalacija: mreža gatewaya je spaas-network; stara mreža edge tada nije mreža gatewaya. */
+    @Test
+    void newClusterUsesSpaasNetwork() {
+        ClusterConfig fresh = CLUSTER.withGatewayNetwork("spaas-network");
+        String onNew = VALID.replace("networks: [internal, edge]", "networks: [internal, spaas-network]")
+                .replace("  edge:\n    external: true\n", "  spaas-network:\n    external: true\n");
+        assertTrue(ComposeValidator.validate(ComposeFile.parse(onNew.getBytes(StandardCharsets.UTF_8)),
+                spec("n8n.example.com", null), fresh, EDGE).isEmpty());
+        List<String> old = ComposeValidator.validate(ComposeFile.parse(VALID.getBytes(StandardCharsets.UTF_8)),
+                spec("n8n.example.com", null), fresh, EDGE).stream().map(Violation::code).toList();
+        assertEquals(List.of("EXPOSED_NOT_ON_EDGE"), old);
+        List<Violation> internal = ComposeValidator.validate(ComposeFile.parse(onNew.replace(
+                "postgresql/data\"]\n    networks: [internal]",
+                "postgresql/data\"]\n    networks: [internal, spaas-network]")
+                .getBytes(StandardCharsets.UTF_8)), spec("n8n.example.com", null), fresh, EDGE);
+        assertEquals(List.of("EDGE_ON_NON_EXPOSED"), internal.stream().map(Violation::code).toList());
+        assertTrue(internal.get(0).message().contains("spaas-network"), internal.get(0).message());
+        // ni stara ni nova mreža gatewaya ne smije na radni server
+        String remoteNew = onNew.replace("networks: [internal, spaas-network]", "networks: [internal, spaas-network]");
+        assertTrue(ComposeValidator.validate(ComposeFile.parse(remoteNew.getBytes(StandardCharsets.UTF_8)),
+                spec("n8n.example.com", 18001), fresh, REMOTE).stream()
+                .anyMatch(v -> v.code().equals("EDGE_NETWORK_ON_REMOTE_NODE")));
+    }
+
     @Test
     void volumeNotUnderData() {
         assertEquals(List.of("VOLUME_NOT_UNDER_DATA"), codes(VALID.replace("./_data/db:", "pgdata:")));

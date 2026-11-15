@@ -183,7 +183,7 @@ public class NodeSecurity {
         }
         if (exposed.isEmpty()) {
             return new Check("docker-ports", true, "objavljeni portovi samo na wg IP-u " + (wgIp == null ? "(nema)"
-                    : wgIp) + (edge ? " (i 80/443 na edgeu)" : ""));
+                    : wgIp) + (edge ? " (i 80/443 na gatewayu)" : ""));
         }
         return new Check("docker-ports", false, "objavljeno mimo wg IP-a: " + String.join(", ", exposed));
     }

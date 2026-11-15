@@ -11,13 +11,13 @@ spaas: a small PaaS for Docker Compose on your own servers, state in git, web GU
 We run a few services on a few cheap VPSes, and we got tired of SSHing into each one. spaas is what came out of it.
 
 - You keep compose files in a git repository. spaas deploys them to your nodes over SSH.
-- One edge server runs Caddy for HTTPS and the controller. Nodes talk over WireGuard.
+- One gateway server runs Caddy for HTTPS and the controller. Nodes talk over WireGuard.
 - Backups with restic to any S3 bucket (Garage works), restores from the GUI.
 - Metrics, live logs, alerts, and a warning when a node no longer matches git.
 - Templates for common apps, and you can adopt compose projects that already run on a server.
 - Users and roles, optional external LDAP. No telemetry, no account, no cloud.
 
-Install on the edge server:
+Install on the gateway server:
 
 ```sh
 curl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh

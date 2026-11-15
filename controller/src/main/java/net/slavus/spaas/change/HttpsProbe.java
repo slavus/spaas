@@ -37,7 +37,7 @@ public final class HttpsProbe {
     public record Unreachable(String domain, String error) implements Result {
         @Override
         public String message() {
-            return "provjera https://" + domain + " s edgea nije izvedena: " + error;
+            return "provjera https://" + domain + " s gatewaya nije izvedena: " + error;
         }
     }
 

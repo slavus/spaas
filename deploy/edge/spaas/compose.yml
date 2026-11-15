@@ -1,4 +1,4 @@
-# spaas kontroler na edge nodeu (/opt/spaas, izvan bazne putanje servisa). Kontejner se zove
+# spaas kontroler na gatewayu (/apps/spaas; instalacije prije plana 13: /opt/spaas). Kontejner se zove
 # spaas-controller-1, pod tim ga imenom Caddy proxyja (spaas.<bazna domena>).
 # Na nodeove, pa i na vlastiti host, ulazi SSH-om.
 #
@@ -19,22 +19,22 @@ services:
       - ./_data/state:/data/state
       - ./_data/keys:/data/keys
     extra_hosts:
-      - "host.docker.internal:host-gateway" # edge node = host ovog kontejnera
+      - "host.docker.internal:host-gateway" # gateway = host ovog kontejnera
     ports:
       # GUI i čarobnjak postavljanja samo na localhostu hosta (SSH tunel: ssh -L 8080:127.0.0.1:8080 root@<server>);
-      # nikad javno. Javni pristup je kroz Caddy (spaas.<bazna domena>) na mreži edge. SPAAS_GUI_PORT u .env mijenja
+      # nikad javno. Javni pristup je kroz Caddy (spaas.<bazna domena>) na mreži gatewaya. SPAAS_GUI_PORT u .env mijenja
       # port na hostu kad je 8080 zauzet (install.sh: --gui-port). Adresa je namjerno zakucana na loopback: GUI i
       # čarobnjak se nikad ne objavljuju javno mimo Caddyja.
       - "127.0.0.1:${SPAAS_GUI_PORT:-8080}:8080"
-      # Slušatelj agenata (nodeovi u agent načinu šalju metrike i događaje preko wg0 na <wg IP edgea>:7080). Nije GUI ni
-      # API: samo POST /agent/v1/{samples,events}, HMAC ključem noda i provjera izvorne wg adrese. Na edgeu koji je
+      # Slušatelj agenata (nodeovi u agent načinu šalju metrike i događaje preko wg0 na <wg IP gatewaya>:7080). Nije GUI ni
+      # API: samo POST /agent/v1/{samples,events}, HMAC ključem noda i provjera izvorne wg adrese. Na gatewayu koji je
       # pripremio spaas vatrozid (tablica inet spaas) nove veze na objavljene portove pušta samo s wg0; na preuzetom
-      # serveru (vatrozid deferred) port je dostupan i izvana, pa SPAAS_AGENT_BIND može suziti objavu na wg IP edgea
+      # serveru (vatrozid deferred) port je dostupan i izvana, pa SPAAS_AGENT_BIND može suziti objavu na wg IP gatewaya
       # (tada wg0 mora postojati prije Dockera, inače se kontroler ne pokrene). SPAAS_AGENT_PORT u .env mijenja port na
       # hostu kad je 7080 zauzet (kontroler ga čita iz istog .env za adresu koju nodeovi zovu; install.sh: --agent-port).
       - "${SPAAS_AGENT_BIND:-0.0.0.0}:${SPAAS_AGENT_PORT:-7080}:7080"
     networks:
-      - edge
+      - gateway
     # Veličina: kontroler (native, heap ograničen s -Xmx256m u Dockerfile.native) ~320M; restic check i forget --prune
     # S3/rest repozitorija izvode se u ovom kontejneru (backup/ResticProcess) s mekanom granicom GOMEMLIMIT=512MiB
     # (indeks repozitorija je u memoriji i raste s brojem blobova); ostatak je rezerva.
@@ -46,5 +46,8 @@ services:
           memory: 1G
 
 networks:
-  edge:
+  # mreža gatewaya: spaas-network (SPAAS_NETWORK u .env upisuje install.sh); instalacija prije plana 13 nema zapis i
+  # ostaje na mreži edge (nadogradnja ovu datoteku prepisuje, a .env ne dira)
+  gateway:
+    name: ${SPAAS_NETWORK:-edge}
     external: true
