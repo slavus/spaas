@@ -42,6 +42,7 @@ class CertDeliveryServiceTest {
     final Map<String, List<String>> cmds = new LinkedHashMap<>();
     final Set<String> running = new java.util.HashSet<>(Set.of("ldap"));
     final List<String> lockViolations = new CopyOnWriteArrayList<>();
+    final Map<String, Duration> timeouts = new HashMap<>();
     final NodeOps nodeOps = new NodeOps();
     boolean checkOwnership;
 
@@ -87,7 +88,7 @@ class CertDeliveryServiceTest {
             }
         };
         CertDeliveryService.Source source = (ex, e, name) -> {
-            ex.exec("read " + name, Duration.ofSeconds(1));
+            ex.exec("read " + name, CaddyCertSource.TIMEOUT);
             if (sourceOverride != null) return sourceOverride.read(ex, e, name);
             return Optional.ofNullable(caddy.get(name));
         };
@@ -128,6 +129,7 @@ class CertDeliveryServiceTest {
                 lockViolations.add("bez NodeOps " + name + ": " + command);
             }
             cmds.computeIfAbsent(name, k -> new ArrayList<>()).add(command);
+            timeouts.put(name + "|" + command, timeout);
             if (command.endsWith(" ps --format json")) {
                 StringBuilder sb = new StringBuilder();
                 running.forEach(c -> sb.append("{\"Service\":\"").append(c).append("\",\"State\":\"running\"}\n"));
@@ -416,5 +418,96 @@ class CertDeliveryServiceTest {
         svc.check();
         assertEquals(before, cmds("node1").size());
         nodeOps.release("node1");
+    }
+
+    @Test
+    void pendingWaitSurvivesControllerRestart() {
+        assertEquals(Set.of("ldap"), start("ldap", "node1", compose(NAME, null)));
+        assertEquals(1, jobs.size());
+        // restart kontrolera prije nego što je posao čekanja završio: posao iz memorije je izgubljen
+        jobs.clear();
+        clock.now = clock.now.plus(Duration.ofMinutes(3));
+        newService();
+        svc.resumePending();
+        assertEquals(1, jobs.size(), "čekanje nastavljeno iz baze");
+        caddy.put(NAME, pair("h1", 90));
+        jobs.get(0).run();
+        assertTrue(ran("node1", "up -d ldap"), cmds("node1").toString());
+        assertFalse(applyStatus.failed("ldap"));
+
+        // završeno čekanje se ne nastavlja ponovno
+        jobs.clear();
+        newService();
+        svc.resumePending();
+        assertTrue(jobs.isEmpty());
+    }
+
+    @Test
+    void resumedWaitKeepsOriginalDeadline() {
+        start("ldap", "node1", compose(NAME, null));
+        jobs.clear();
+        clock.now = clock.now.plus(Duration.ofMinutes(9));
+        newService();
+        svc.resumePending();
+        jobs.get(0).run();
+        assertTrue(sleeps <= 5, "preostala minuta, ne novih 10 min: " + sleeps);
+        assertTrue(applyStatus.failed("ldap"));
+        assertFalse(ran("node1", " up -d"));
+    }
+
+    @Test
+    void resumeDropsWaitOfRemovedService() {
+        start("ldap", "node1", compose(NAME, null));
+        jobs.clear();
+        targets.clear(); // servis obrisan dok kontroler nije radio
+        newService();
+        svc.resumePending();
+        assertTrue(jobs.isEmpty());
+        newService();
+        svc.resumePending();
+        assertTrue(jobs.isEmpty());
+    }
+
+    @Test
+    void dependentsOfDeferredContainerAreDeferredToo() {
+        byte[] compose = ("""
+                services:
+                  ldap:
+                    image: x:1
+                    volumes: ["./_data/certs/%s:/certs:ro"]
+                    labels:
+                      spaas.tls.name: "%s"
+                      spaas.tls.dir: /certs
+                  app:
+                    image: y:1
+                    depends_on: [ldap]
+                  web:
+                    image: z:1
+                    depends_on:
+                      app: {condition: service_started}
+                  other:
+                    image: o:1
+                """.formatted(NAME, NAME)).getBytes(StandardCharsets.UTF_8);
+        assertEquals(Set.of("ldap", "app", "web"), start("ldap", "node1", compose),
+                "compose bi ovisnost podigao bez certifikata");
+        caddy.put(NAME, pair("h1", 90));
+        jobs.get(0).run();
+        assertTrue(ran("node1", "up -d ldap app web"), cmds("node1").toString());
+    }
+
+    @Test
+    void deployHookBoundsEdgeReadUnderRepoLock() {
+        caddy.put(NAME, pair("h1", 30));
+        target("ldap", "node1", compose(NAME, null));
+        Set<String> deferred = RepoLock.run(() -> {
+            try (NodeExecutor ex = new Fake("node1")) {
+                return svc.beforeStart(ex, BASE, spec("ldap", "node1"), compose(NAME, null), null,
+                        new StringBuilder());
+            }
+        });
+        assertEquals(Set.of(), deferred);
+        Duration t = timeouts.get("edge1|read " + NAME);
+        assertTrue(t != null && t.compareTo(CertDeliveryService.HOOK_EDGE_TIMEOUT) <= 0
+                && CertDeliveryService.HOOK_EDGE_TIMEOUT.toSeconds() <= 10, "čitanje edgea pod RepoLockom: " + t);
     }
 }
