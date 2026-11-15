@@ -87,7 +87,7 @@ class SpaasImagesTest {
     /** Kontroler na edgeu pokreće image iz {@code .env} (instalacija i nadogradnja ga upisuju); bez njega ne kreće. */
     @Test
     void edgeControllerComposeUsesImageFromEnv() throws IOException {
-        String compose = Files.readString(Path.of("..", "deploy", "edge", "spaas", "compose.yml"));
+        String compose = Files.readString(Path.of("..", "deploy", "gateway", "spaas", "compose.yml"));
         assertEquals(true, compose.contains("image: ${SPAAS_CONTROLLER_IMAGE:?"), compose);
     }
 
@@ -103,7 +103,7 @@ class SpaasImagesTest {
 
     @Test
     void edgeCaddyComposeUsesCurrentTag() throws IOException {
-        String compose = Files.readString(Path.of("..", "deploy", "edge", "caddy", "compose.yml"));
+        String compose = Files.readString(Path.of("..", "deploy", "gateway", "caddy", "compose.yml"));
         assertEquals(true, compose.contains("image: ${SPAAS_IMAGES_PREFIX:-" + SpaasImages.DEFAULT_PREFIX + "}/"
                 + SpaasImages.CADDY_REPO + ":" + SpaasImages.CADDY_TAG + "\n"), compose);
         assertEquals(SpaasImages.caddy(), net.slavus.spaas.caddy.CaddyCompose.image(compose));

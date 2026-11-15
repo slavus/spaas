@@ -92,14 +92,17 @@ RUN mkdir -p /data/state /data/keys \
 COPY --from=restic --chmod=0755 /usr/local/bin/restic /usr/local/bin/restic
 COPY --from=restic /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build --chown=1001:root --chmod=0755 /code/application /work/application
-# compose datoteke i upute (deploy/edge/{spaas,caddy}, deploy/node): instalacija i nadogradnja spaasa ih uzimaju iz
+# compose datoteke i upute (deploy/gateway/{spaas,caddy}, deploy/node): instalacija i nadogradnja spaasa ih uzimaju iz
 # imagea koji instaliraju (docker cp / docker run --entrypoint cat), pa compose uvijek odgovara verziji kontrolera
 COPY deploy/ /work/deploy/
+# compat: installed install.sh copies and the self-upgrade helper of older node images read /work/deploy/edge/...
+# (deploy/edge was renamed to deploy/gateway). TODO(compat): remove one release after the rename (DeployLayoutTest).
+COPY deploy/gateway/ /work/deploy/edge/
 
 VOLUME ["/data/state", "/data/keys"]
 EXPOSE 8080
 USER 1001
 
 # -Xmx256m: native heap bi inače rastao do ~80 % limita kontejnera, a restic (check, forget --prune) dijeli isti
-# cgroup (deploy/edge/spaas/compose.yml: limit 1G = kontroler ~320M + restic GOMEMLIMIT 512MiB + rezerva).
+# cgroup (deploy/gateway/spaas/compose.yml: limit 1G = kontroler ~320M + restic GOMEMLIMIT 512MiB + rezerva).
 ENTRYPOINT ["./application", "-Xmx256m", "-Dquarkus.http.host=0.0.0.0"]

@@ -11,7 +11,7 @@ Instructions for coding agents working on this repository. User documentation is
 - `controller/src/main/webui/`: the GUI, SvelteKit + Svelte 5, built into the controller by Quinoa.
   Translations: 12 catalogues in `src/lib/i18n/*.json`.
 - `catalog/`: template catalogue (`index.yml`, `templates/<id>/{template.yml,compose.yml}`).
-- `images/`: `caddy` and `node` images. `deploy/`: gateway (directory `deploy/edge/`), node and
+- `images/`: `caddy` and `node` images. `deploy/`: gateway (`deploy/gateway/`), node and
   `install/install.sh`.
 - `dev/stack/`: local development cluster. `dev/demo/`: demo cluster with invented data (screenshots,
   catalogue E2E). `dev/release/`: release helper scripts (`release-images.sh`, `native-build.sh`, `image-state.sh`).

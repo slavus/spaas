@@ -272,7 +272,7 @@ public final class CaddyCompose {
     }
 
     /**
-     * {@code ${VAR:-zadano}} u imenu imagea (predložak {@code deploy/edge/caddy/compose.yml}:
+     * {@code ${VAR:-zadano}} u imenu imagea (predložak {@code deploy/gateway/caddy/compose.yml}:
      * {@code ${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}/spaas-caddy:<tag>}): zadana vrijednost, kao docker compose kad
      * varijabla nije postavljena.
      */

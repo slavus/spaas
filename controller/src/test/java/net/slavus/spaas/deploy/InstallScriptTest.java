@@ -52,9 +52,11 @@ class InstallScriptTest {
               "image inspect"*"Config.Env"*) echo "PATH=/usr/bin"; [ -n "${IMAGE_PREFIX:-}" ] && echo "SPAAS_IMAGES_PREFIX=$IMAGE_PREFIX" ;;
               "image inspect"*) echo "${IMAGE_VERSION-0.9.0}" ;;
               "create "*) echo cid123 ;;
-              "cp cid123:/work/deploy/edge/spaas/compose.yml "*)
+              "cp cid123:/work/deploy/gateway/"*) [ -z "${OLD_LAYOUT:-}" ] || exit 1 ;;&
+              "cp cid123:/work/deploy/edge/"*) [ -n "${OLD_LAYOUT:-}" ] || exit 1 ;;&
+              "cp cid123:/work/deploy/"*"/spaas/compose.yml "*)
                 printf 'name: spaas\\nservices:\\n  controller:\\n    image: ${SPAAS_CONTROLLER_IMAGE}\\n' > "${!#}" ;;
-              "cp cid123:/work/deploy/edge/caddy/compose.yml "*)
+              "cp cid123:/work/deploy/"*"/caddy/compose.yml "*)
                 printf 'name: caddy\\nservices:\\n  caddy:\\n    image: ${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}/spaas-caddy:0.6.0\\n' > "${!#}" ;;
               *" run "*" keygen"*) echo "$FAKE_PUBKEY" ;;
               *" run "*" init "*)
@@ -476,6 +478,16 @@ class InstallScriptTest {
     }
 
     /** Fork ili mirror: prefiks iz imagea kontrolera vrijedi i za Caddy (i node, kroz SPAAS_IMAGES_PREFIX u .env). */
+    /** Images older than the deploy/edge -> deploy/gateway rename only have /work/deploy/edge. */
+    @Test
+    void olderImageWithEdgeLayout() throws Exception {
+        env.put("OLD_LAYOUT", "1");
+        Run r = install("--yes");
+        assertEquals(0, r.code(), r.out() + "\n" + r.log());
+        assertTrue(r.log().contains("cp cid123:/work/deploy/edge/caddy/compose.yml"), r.log());
+        assertTrue(read(spaas("compose.yml")).contains("name: spaas"));
+    }
+
     @Test
     void imagesPrefixFollowsControllerImage() throws Exception {
         env.put("IMAGE_PREFIX", "registry.local:5000/spaas");
@@ -499,7 +511,7 @@ class InstallScriptTest {
     /** GUI i čarobnjak samo na localhostu hosta (SSH tunel); 2019 (Caddy admin) se nikad ne objavljuje. */
     @Test
     void controllerComposePublishesGuiOnlyOnLocalhost() throws Exception {
-        String compose = read(SCRIPT.getParent().getParent().resolve("edge/spaas/compose.yml"));
+        String compose = read(SCRIPT.getParent().getParent().resolve("gateway/spaas/compose.yml"));
         List<String> published = compose.lines().map(String::strip).filter(l -> l.startsWith("- \"") && l.contains(":"))
                 .toList();
         // R-m1: adresa je uvijek loopback (nema varijable kojom bi se GUI i čarobnjak objavili javno), port je promjenjiv
@@ -596,7 +608,7 @@ class InstallScriptTest {
         for (Map.Entry<String, String> e : before.entrySet()) {
             if (e.getKey().startsWith("apps/caddy")) assertEquals(e.getValue(), after.get(e.getKey()), e.getKey());
         }
-        assertFalse(r.log().contains("edge/caddy/compose.yml"), r.log());
+        assertFalse(r.log().contains("deploy/gateway/caddy/compose.yml"), r.log());
         assertFalse(r.log().contains("spaas-caddy"), r.log());
         assertTrue(r.out().contains("Existing server"), r.out());
         assertTrue(r.out().contains("docs/guide/install.md"), r.out());

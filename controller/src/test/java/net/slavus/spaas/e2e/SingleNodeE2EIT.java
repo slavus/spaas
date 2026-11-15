@@ -211,13 +211,13 @@ class SingleNodeE2EIT {
     }
 
     /**
-     * 2. Caddy na edge nodeu iz deploy/edge/caddy (image spaas-caddy, koji CaddyApplier traži); za tls internal ne
+     * 2. Caddy na edge nodeu iz deploy/gateway/caddy (image spaas-caddy, koji CaddyApplier traži); za tls internal ne
      * treba DNS plugin, pa je spaas-caddy ovdje samo tag za caddy:2.10.
      */
     private static void startCaddy() throws Exception {
-        String compose = Files.readString(Path.of("../deploy/edge/caddy/compose.yml"));
+        String compose = Files.readString(Path.of("../deploy/gateway/caddy/compose.yml"));
         assertTrue(net.slavus.spaas.SpaasImages.caddy().equals(net.slavus.spaas.caddy.CaddyCompose.image(compose)),
-                "deploy/edge/caddy/compose.yml više nema image: " + net.slavus.spaas.SpaasImages.caddy());
+                "deploy/gateway/caddy/compose.yml više nema image: " + net.slavus.spaas.SpaasImages.caddy());
 
         String dir = BASE + "/caddy";
         try (NodeExecutor edge = executors.forNode("gateway")) {
