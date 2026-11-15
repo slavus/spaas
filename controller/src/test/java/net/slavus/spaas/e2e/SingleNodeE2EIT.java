@@ -58,7 +58,7 @@ import org.testcontainers.images.builder.ImageFromDockerfile;
  */
 class SingleNodeE2EIT {
 
-    private static final String BASE = "/services";
+    private static final String BASE = "/apps";
     private static final String SVC = "whoami";
     private static final String DOMAIN = "who.test.local";
     private static final Duration T = Duration.ofMinutes(5);
@@ -69,7 +69,7 @@ class SingleNodeE2EIT {
                 image: traefik/whoami
                 restart: unless-stopped
                 env_file: [.env]
-                networks: [internal, edge]
+                networks: [internal, spaas-network]
                 labels:
                   spaas.backup: none
                 deploy:
@@ -77,7 +77,7 @@ class SingleNodeE2EIT {
                     limits: {cpus: "0.5", memory: 512M}
             networks:
               internal: {}
-              edge:
+              spaas-network:
                 external: true
             """;
 
@@ -193,7 +193,7 @@ class SingleNodeE2EIT {
         byte[] inGit = git.read(RepoPaths.caddyfile()).orElseThrow();
         git.commit(Map.of(RepoPaths.caddyfile(), concat(inGit, manual)), Set.of(), "caddy: ručni ping", "e2e");
         git.push();
-        try (NodeExecutor edge = executors.forNode("edge")) {
+        try (NodeExecutor edge = executors.forNode("gateway")) {
             byte[] onEdge = edge.read(nodeCaddyfile).orElseThrow();
             edge.write(nodeCaddyfile, concat(onEdge, manual), "0644");
         }
@@ -220,20 +220,20 @@ class SingleNodeE2EIT {
                 "deploy/edge/caddy/compose.yml više nema image: " + net.slavus.spaas.SpaasImages.caddy());
 
         String dir = BASE + "/caddy";
-        try (NodeExecutor edge = executors.forNode("edge")) {
+        try (NodeExecutor edge = executors.forNode("gateway")) {
             exec(edge, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.caddy());
             exec(edge, "mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config");
             edge.write(dir + "/compose.yml", compose.getBytes(StandardCharsets.UTF_8), "0644");
             edge.write(dir + "/.env", new byte[0], "0600");
             edge.write(dir + "/conf/Caddyfile", git.read(RepoPaths.caddyfile()).orElseThrow(), "0644");
-            exec(edge, "docker network create edge");
+            exec(edge, "docker network create spaas-network");
             exec(edge, "docker compose -f " + dir + "/compose.yml up -d --wait");
         }
     }
 
     private static ChangeResult save(List<EnvEntry> env, String message) {
         git.fetchAndFastForward();
-        ServiceSpec spec = new ServiceSpec(SVC, "edge", null, DOMAIN, new ServiceSpec.Expose(SVC, 80), null, null,
+        ServiceSpec spec = new ServiceSpec(SVC, "gateway", null, DOMAIN, new ServiceSpec.Expose(SVC, 80), null, null,
                 null);
         return changes.save(new ChangeRequest(SVC, COMPOSE.getBytes(StandardCharsets.UTF_8), spec, env, message,
                 true, git.head(), "e2e"));
