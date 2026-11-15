@@ -26,8 +26,11 @@ COPY --chown=1001:root target/quarkus-app/lib/ /deployments/lib/
 COPY --chown=1001:root target/quarkus-app/*.jar /deployments/
 COPY --chown=1001:root target/quarkus-app/app/ /deployments/app/
 COPY --chown=1001:root target/quarkus-app/quarkus/ /deployments/quarkus/
-# compose datoteke i upute (deploy/edge/{spaas,caddy}, deploy/node), kao u native imageu
+# compose datoteke i upute (deploy/gateway/{spaas,caddy}, deploy/node), kao u native imageu
 COPY --from=deploy . /work/deploy/
+# compat: old install.sh copies / self-upgrade helpers read /work/deploy/edge/...; TODO(compat): remove one release
+# after the deploy/edge -> deploy/gateway rename (DeployLayoutTest).
+COPY --from=deploy gateway/ /work/deploy/edge/
 
 VOLUME ["/data/state", "/data/keys"]
 EXPOSE 8080

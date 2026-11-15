@@ -899,7 +899,7 @@ public class CaddyTakeover {
     }
 
     /**
-     * Compose spaas Caddyja: isti raspored kao deploy/edge/caddy/compose.yml (conf → /etc/caddy, _data, .env),
+     * Compose spaas Caddyja: isti raspored kao deploy/gateway/caddy/compose.yml (conf → /etc/caddy, _data, .env),
      * uz mrežu {@code edge} i dodatne vanjske mreže starog Caddyja.
      */
     static byte[] caddyCompose(String dir, List<String> extraNetworks) {
