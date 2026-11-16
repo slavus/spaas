@@ -1480,7 +1480,7 @@
 		"uvod": "Restic: one repository per service (<target>/spaas/<service>), each with its own password. Nodes have append-only keys, while check and prune are run by the controller with the admin key. The best protection against ransomware is rest-server --append-only or S3 with object lock.",
 		"cilj": "target",
 		"ciljPod": "restic repositories",
-		"bezCilja": "No target set: snapshots stay on the nodes only.",
+		"bezCilja": "No target set: snapshots stay on the nodes only. The controller database and keys are not backed up either.",
 		"tip": "Type",
 		"tipovi": {
 			"s3": "S3",
@@ -3059,5 +3059,18 @@
 		"nijeIsporuceno": "not delivered yet",
 		"isporuciSada": "Deliver now",
 		"napomena": "Caddy obtains and renews the certificate; spaas copies it to the service's node and reloads or restarts the container when it changes. Checked every 10 minutes."
+	},
+	"kontrolerBackup": {
+		"naslov": "Controller backup",
+		"opis": "The controller database (local users, TOTP, audit log) and keys/ (cluster key, SSH key) go to <target>/spaas-controller every day at 03:30 and five minutes after a change to local users or keys. Restore: docs/guide/manual-operation.md.",
+		"zadnjiUspjeh": "Last success",
+		"snimka": "Snapshot",
+		"sljedeci": "Next run",
+		"nikad": "never",
+		"greska": "Last attempt ({vrijeme}) failed: {poruka}",
+		"bezRecovery": "This cluster has no recovery key. Without one, the controller backup cannot be restored after the gateway is lost.",
+		"dodajRecovery": "Add a recovery key",
+		"pokreni": "Back up now",
+		"radi": "Running…"
 	}
 }

@@ -3,6 +3,7 @@
 	import { api, describe, type BackupTarget, type Keep, type NodeSummary } from '#lib/api.ts';
 	import { DEFAULT_KEEP, RETENTION } from '#lib/backup/backup.ts';
 	import CredentialsForm from '#lib/backup/CredentialsForm.svelte';
+	import ControllerBackup from '#lib/settings/ControllerBackup.svelte';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { toast } from '#lib/toast.svelte.ts';
@@ -435,6 +436,8 @@
 				{/if}
 				{#if jobError}<div class="note bad job-err" role="alert">{jobError}</div>{/if}
 			</Panel>
+
+			<ControllerBackup />
 		</div>
 	</div>
 {/if}

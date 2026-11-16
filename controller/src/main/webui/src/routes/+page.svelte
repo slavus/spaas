@@ -13,6 +13,7 @@
 	import Sparkline from '#lib/charts/Sparkline.svelte';
 	import HistoryCompact from '#lib/HistoryCompact.svelte';
 	import MyServices from '#lib/home/MyServices.svelte';
+	import RecoveryKeyBanner from '#lib/home/RecoveryKeyBanner.svelte';
 	import { clusterSummary, fromServer, type HomeAttention } from '#lib/home.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { poll } from '#lib/live.svelte.ts';
@@ -131,6 +132,8 @@
 			>{/snippet}
 	</Panel>
 {/snippet}
+
+<RecoveryKeyBanner />
 
 {#if !nodeView}
 	<div class="ph">
