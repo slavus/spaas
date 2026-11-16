@@ -116,6 +116,14 @@ public final class RepoPaths {
         return wgExternalDir() + "/" + name + ".yml";
     }
 
+    /**
+     * Šifrirana lozinka restic repozitorija kontrolera (backup {@code spaas.db} i {@code keys/}); {@code _} nije
+     * dopušten u imenu servisa, pa nema sudara.
+     */
+    public static String controllerResticPassword() {
+        return "secrets/restic/_controller.age";
+    }
+
     /** Šifrirana lozinka restic repozitorija servisa. */
     public static String resticPassword(String svc) {
         ServiceName.validate(svc);

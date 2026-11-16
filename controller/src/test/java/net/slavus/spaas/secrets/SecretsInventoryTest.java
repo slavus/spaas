@@ -64,6 +64,7 @@ class SecretsInventoryTest {
         files.put("services/legacy/source/.env.age", enc("B=2", c, r));
         files.put("services/legacy/source/docker-compose.yml.age", enc("x", c, r));
         files.put("secrets/restic/n8n.age", enc("pw", c, r));
+        files.put("secrets/restic/_controller.age", enc("pw", c, r));
         files.put("secrets/backup/edge.age", enc("K=1", c, r));
         files.put("secrets/backup-reader.age", enc("K=1", c, r));
         files.put("secrets/backup-admin.age", enc("K=1", c, r));
@@ -78,8 +79,8 @@ class SecretsInventoryTest {
         Map<String, SecretFile> byPath = inventory.list().stream()
                 .collect(Collectors.toMap(SecretFile::path, f -> f));
         assertEquals(Set.of("services/n8n/.env.age", "services/legacy/source/.env.age",
-                "services/legacy/source/docker-compose.yml.age", "secrets/restic/n8n.age", "secrets/backup/edge.age",
-                "secrets/backup-reader.age", "secrets/backup-admin.age", "secrets/ldap.age",
+                "services/legacy/source/docker-compose.yml.age", "secrets/restic/n8n.age", "secrets/restic/_controller.age",
+                "secrets/backup/edge.age", "secrets/backup-reader.age", "secrets/backup-admin.age", "secrets/ldap.age",
                 "secrets/registry/ghcr.io.age", "secrets/webhook.age", "secrets/caddy.age", "secrets/notify.age",
                 "secrets/agent/n1.age"), byPath.keySet());
 
@@ -88,6 +89,8 @@ class SecretsInventoryTest {
         assertEquals(List.of("adopted", "adopted-service"),
                 kindWhere(byPath, "services/legacy/source/docker-compose.yml.age"));
         assertEquals(List.of("restic", "service-node"), kindWhere(byPath, "secrets/restic/n8n.age"));
+        assertEquals(List.of("restic-controller", "controller"),
+                kindWhere(byPath, "secrets/restic/_controller.age"));
         assertEquals(List.of("backup-node", "node-own-prefixes"), kindWhere(byPath, "secrets/backup/edge.age"));
         assertEquals(List.of("backup-reader", "target-node-copy"), kindWhere(byPath, "secrets/backup-reader.age"));
         assertEquals(List.of("backup-admin", "controller"), kindWhere(byPath, "secrets/backup-admin.age"));
