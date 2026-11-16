@@ -50,8 +50,13 @@ import org.testcontainers.containers.wait.strategy.Wait;
  * the controller after losing the gateway“): backup {@code spaas.db} i {@code keys/} kroz
  * {@link ControllerBackupService} (restic 0.18.1 kao u imageu kontrolera, kroz omotač u testnoj mreži), brisanje
  * stanja i ključeva, pa vraćanje samo s gitom i recovery ključem (dešifriranje {@code _controller.age} i
- * {@code backup-admin.age}, {@code restic restore latest --tag controller}). Nakon vraćanja lokalni korisnik prolazi
- * provjeru lozinke, TOTP tajna se otvara vraćenim {@code totp.key}, a vraćeni ključ klastera dešifrira tajne iz gita.
+ * {@code backup-admin.age}, pa doslovno ostatak shell bloka iz vodiča: {@code set -a; . ./target.env},
+ * {@code RESTIC_PASSWORD_FILE}, {@code restic restore latest --tag controller}). Nakon vraćanja lokalni korisnik
+ * prolazi provjeru lozinke, TOTP tajna se otvara vraćenim {@code totp.key}, a vraćeni ključ klastera dešifrira tajne
+ * iz gita.
+ *
+ * <p>Poznata praznina (prihvaćena): test ne pokreće kontroler (Quarkus, Flyway, prijava kroz HTTP) na vraćenim
+ * datotekama; to se provjerava ručno na pravom poslužitelju.
  *
  * <p>Sve što test stvori nosi labelu {@value #LABEL_KEY}={@value #LABEL_VALUE} (mreža, rest-server, jednokratni
  * kontejneri restica) i briše se na kraju; nikad {@code prune}.
@@ -166,19 +171,21 @@ class ControllerBackupE2EIT {
         Path guide = Files.createDirectories(tmp.resolve("guide"));
         Path clone = guide.resolve("cluster");
         Git.cloneRepository().setURI(remote).setDirectory(clone.toFile()).call().close();
+        // „age -d -i recovery.key …“ (age nije u testu; isti format, isti primatelj): restic.pass i target.env
         byte[] pass = crypto.decrypt(Files.readAllBytes(clone.resolve("secrets/restic/_controller.age")),
                 recovery.identity());
-        Path passFile = guide.resolve("restic.pass");
+        Path passFile = clone.resolve("restic.pass");
         Files.write(passFile, pass);
-        EnvFile target = EnvFile.parse(crypto.decrypt(Files.readAllBytes(clone.resolve("secrets/backup-admin.age")),
+        Path envFile = clone.resolve("target.env");
+        Files.write(envFile, crypto.decrypt(Files.readAllBytes(clone.resolve("secrets/backup-admin.age")),
                 recovery.identity()));
-        Map<String, String> env = new java.util.HashMap<>();
-        target.entries().forEach(e -> env.put(e.key(), e.value()));
-        env.put("RESTIC_REPOSITORY", "rest:http://rest:8000/spaas-controller");
-        Path restore = Files.createDirectories(guide.resolve("controller"));
-        String snapshots = guideRestic(guide, env, List.of("snapshots", "--tag", "controller", "--json"));
-        assertTrue(snapshots.contains(r.snapshotId()), snapshots);
-        guideRestic(guide, env, List.of("restore", "latest", "--tag", "controller", "--target", "/guide/controller"));
+        for (Path f : List.of(passFile, envFile)) {
+            Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-------"));
+        }
+        // ostatak bloka iz vodiča doslovno (sh u imageu restica): set -a; . ./target.env; RESTIC_PASSWORD_FILE; restore
+        String out = guideShell(clone, guideSteps("rest:http://rest:8000"));
+        assertTrue(out.contains(r.snapshotId().substring(0, 8)), out);
+        Path restore = clone.resolve("controller");
 
         // kopija na novi gateway prije prvog starta kontrolera
         Path newState = Files.createDirectories(data.resolve("state"));
@@ -277,19 +284,36 @@ class ControllerBackupE2EIT {
                 + (dockerHost == null ? "" : "export DOCKER_HOST='" + dockerHost + "'\n");
     }
 
-    /** restic iz vodiča na „drugom računalu“: {@code RESTIC_PASSWORD_FILE=./restic.pass}, vjerodajnice iz okoline. */
-    private static String guideRestic(Path guide, Map<String, String> env, List<String> args) throws Exception {
-        List<String> cmd = new ArrayList<>(List.of("docker", "run", "--rm", "--pull", "never", "--label",
-                LABEL_KEY + "=" + LABEL_VALUE, "--network", network.getId(), "--user", uid, "-v",
-                guide + ":/guide", "-w", "/guide", "-e", "RESTIC_PASSWORD_FILE=/guide/restic.pass"));
-        for (String k : env.keySet()) {
-            cmd.add("-e");
-            cmd.add(k);
+    /**
+     * Shell blok koraka 2 iz {@code docs/guide/manual-operation.md} („Restoring the controller…“) bez {@code git clone}
+     * i {@code age -d} (to radi test), s {@code <backup.url>} zamijenjenim adresom cilja.
+     */
+    static String guideSteps(String backupUrl) throws IOException {
+        String doc = Files.readString(Path.of("../docs/guide/manual-operation.md"));
+        int section = doc.indexOf("## Restoring the controller after losing the gateway");
+        assertTrue(section >= 0, "nema odjeljka u vodiču");
+        int start = doc.indexOf("```sh\n", section) + "```sh\n".length();
+        int end = doc.indexOf("```", start);
+        List<String> lines = new ArrayList<>();
+        for (String l : doc.substring(start, end).split("\n")) {
+            String line = l.strip();
+            if (line.isEmpty() || line.startsWith("git clone") || line.startsWith("age -d")) {
+                continue;
+            }
+            lines.add(line.replace("<backup.url>", backupUrl));
         }
-        cmd.add(RESTIC_IMAGE);
-        cmd.add("--no-cache");
-        cmd.addAll(args);
-        return run(cmd, env);
+        assertTrue(lines.stream().anyMatch(l -> l.startsWith("restic restore latest --tag controller")), lines.toString());
+        assertTrue(lines.contains("set -a; . ./target.env; set +a"), lines.toString());
+        return String.join("\n", lines) + "\n";
+    }
+
+    /** Skripta vodiča u imageu restica ({@code sh}), u klonu repoa, kao korisnik testa. */
+    private static String guideShell(Path clone, String script) throws Exception {
+        Path f = clone.resolve("guide.sh");
+        Files.writeString(f, "set -e\n" + script);
+        return run(List.of("docker", "run", "--rm", "--pull", "never", "--label", LABEL_KEY + "=" + LABEL_VALUE,
+                "--network", network.getId(), "--user", uid, "-e", "HOME=/tmp", "-v", clone + ":/work", "-w", "/work",
+                "--entrypoint", "sh", RESTIC_IMAGE, "./guide.sh"), Map.of());
     }
 
     private static String run(List<String> cmd, Map<String, String> env) throws Exception {

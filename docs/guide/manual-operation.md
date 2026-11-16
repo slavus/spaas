@@ -117,7 +117,10 @@ SSH key `id_ed25519`, `known_hosts`, `totp.key`). When a backup target with `s3:
 Backup), the controller copies both every day at 03:30, and five minutes after a change to local users or `keys/`,
 with restic to `<backup.url>/spaas-controller` (tag `controller`; 7 daily, 4 weekly and 6 monthly snapshots). The
 card **Controller backup** in Settings → Backup shows the last snapshot and has **Back up now**. The JVM image of the
-controller has no restic, so there it is off; an SFTP target is not supported.
+controller has no restic, so there it is off; with an SFTP target it is off and shows a warning.
+
+This only helps if the backup target survives the gateway: it must be outside the cluster (not a rest-server or
+bucket on the gateway itself) and reachable from the machine you restore from.
 
 The repository password is in git as `secrets/restic/_controller.age`, encrypted for the cluster key and every recovery
 key. The cluster key itself is in the backup, so after losing the gateway you need a **recovery key**: without one the
@@ -128,6 +131,7 @@ backup cannot be decrypted (the overview shows a red banner while the cluster ha
 2. On a machine with git, [age](https://age-encryption.org), restic and the recovery identity:
 
    ```sh
+   umask 077
    git clone <cluster repo> cluster && cd cluster
    age -d -i recovery.key secrets/restic/_controller.age > restic.pass
    age -d -i recovery.key secrets/backup-admin.age > target.env
@@ -150,12 +154,21 @@ backup cannot be decrypted (the overview shows a red banner while the cluster ha
    ```
 
 4. Let the controller in over SSH: add its public key (`ssh-keygen -y -f /apps/spaas/_data/keys/id_ed25519`) to
-   `/root/.ssh/authorized_keys` on the gateway. If the gateway is a new machine, its SSH host key is new: put its
-   fingerprint (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) in `hostKey` of `nodes/<gateway>.yml` in git and
-   push, because the controller never accepts an unknown host key.
-5. Start Caddy and the controller ([Manual install](install.md#manual-install-without-the-script) step 4). Local users
+   `/root/.ssh/authorized_keys` on the gateway.
+5. Update the gateway's node file in git and push. Its name is `edgeNode` in `cluster.yml`: `nodes/gateway.yml` on
+   installs since the rename, `nodes/edge.yml` on older ones.
+   - A new machine has a new SSH host key: put its fingerprint (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`)
+     in `hostKey`, because the controller never accepts an unknown host key.
+   - A new IP address: change `publicAddress` (the WireGuard endpoint of the workers). `address` stays
+     `host.docker.internal` on a gateway installed with `install.sh`. Point the DNS records of the base domain and
+     of custom domains at the new address.
+6. Start Caddy and the controller ([Manual install](install.md#manual-install-without-the-script) step 4). Local users
    log in with their old passwords and TOTP; the audit log continues.
-6. Delete `restic.pass`, `target.env` and `./controller` from the machine you used.
+7. The gateway's own node state (packages, firewall, WireGuard key in `/etc/wireguard/`, `spaas-node`) was on the old
+   machine. On the gateway's node page run **Provision node** again; it creates a new WireGuard key. Then set up
+   WireGuard on every worker again ([Network](network.md)) so they use the new key and endpoint, and apply the
+   services that ran on the gateway; their data comes back with a service restore.
+8. Delete `restic.pass`, `target.env` and `./controller` from the machine you used.
 
 ## Restoring a backup by hand
 
