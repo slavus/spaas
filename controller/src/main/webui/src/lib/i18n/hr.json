@@ -1481,7 +1481,7 @@
 		"uvod": "Restic: jedan repozitorij po servisu (<cilj>/spaas/<servis>), svaki sa svojom lozinkom. Nodeovi imaju ključeve koji smiju samo dodavati, a check i prune pokreće kontroler s admin ključem. Protiv ransomwarea je najbolji rest-server --append-only ili S3 s object lockom.",
 		"cilj": "cilj",
 		"ciljPod": "restic repozitoriji",
-		"bezCilja": "Cilj nije postavljen: snimke ostaju samo na nodeovima.",
+		"bezCilja": "Cilj nije postavljen: snimke ostaju samo na nodeovima. Ni baza i ključevi kontrolera se ne backupiraju.",
 		"tip": "Tip",
 		"tipovi": {
 			"s3": "S3",
@@ -3063,5 +3063,18 @@
 		"nijeIsporuceno": "još nije isporučen",
 		"isporuciSada": "Isporuči sada",
 		"napomena": "Caddy dohvaća i obnavlja certifikat; spaas ga kopira na node servisa i nakon promjene radi reload ili restart kontejnera. Provjera svakih 10 minuta."
+	},
+	"kontrolerBackup": {
+		"naslov": "Backup kontrolera",
+		"opis": "Baza kontrolera (lokalni korisnici, TOTP, audit log) i keys/ (ključ klastera, SSH ključ) idu u <cilj>/spaas-controller svaki dan u 03:30 i pet minuta nakon promjene lokalnih korisnika ili ključeva. Vraćanje: docs/guide/manual-operation.md.",
+		"zadnjiUspjeh": "Zadnji uspjeh",
+		"snimka": "Snimka",
+		"sljedeci": "Sljedeći",
+		"nikad": "nikad",
+		"greska": "Zadnji pokušaj ({vrijeme}) nije uspio: {poruka}",
+		"bezRecovery": "Ovaj klaster nema recovery ključ. Bez njega se backup kontrolera ne može vratiti nakon gubitka gatewaya.",
+		"dodajRecovery": "Dodaj recovery ključ",
+		"pokreni": "Backup odmah",
+		"radi": "Radi…"
 	}
 }

@@ -1481,7 +1481,7 @@
 		"uvod": "Restic: un repository per servizio (<target>/spaas/<service>), ognuno con la propria password. I nodi hanno chiavi append-only, mentre check e prune li esegue il controller con la chiave admin. La protezione migliore contro il ransomware è rest-server --append-only o S3 con object lock.",
 		"cilj": "destinazione",
 		"ciljPod": "repository restic",
-		"bezCilja": "Nessuna destinazione impostata: gli snapshot restano solo sui nodi.",
+		"bezCilja": "Nessuna destinazione impostata: gli snapshot restano solo sui nodi. Nemmeno il database e le chiavi del controller vengono salvati.",
 		"tip": "Tipo",
 		"tipovi": {
 			"s3": "S3",
@@ -3063,5 +3063,18 @@
 		"nijeIsporuceno": "non ancora consegnato",
 		"isporuciSada": "Consegna ora",
 		"napomena": "Caddy ottiene e rinnova il certificato; spaas lo copia sul nodo del servizio e ricarica o riavvia il container quando cambia. Controllo ogni 10 minuti."
+	},
+	"kontrolerBackup": {
+		"naslov": "Backup del controller",
+		"opis": "Il database del controller (utenti locali, TOTP, registro di audit) e keys/ (chiave del cluster, chiave SSH) vanno in <destinazione>/spaas-controller ogni giorno alle 03:30 e cinque minuti dopo una modifica di utenti locali o chiavi. Ripristino: docs/guide/manual-operation.md.",
+		"zadnjiUspjeh": "Ultimo successo",
+		"snimka": "Snapshot",
+		"sljedeci": "Prossima esecuzione",
+		"nikad": "mai",
+		"greska": "L'ultimo tentativo ({vrijeme}) non è riuscito: {poruka}",
+		"bezRecovery": "Questo cluster non ha una chiave di ripristino. Senza di essa il backup del controller non può essere ripristinato dopo la perdita del gateway.",
+		"dodajRecovery": "Aggiungi una chiave di ripristino",
+		"pokreni": "Esegui backup ora",
+		"radi": "In corso…"
 	}
 }

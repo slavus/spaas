@@ -1868,6 +1868,24 @@ export class ValidationError extends ApiError {
  * Poruka za grešku poziva: nedostupan kontroler (fetch baca) ili odgovor s greškom. Poznati kod greške prevodi se na
  * jezik sučelja, a hrvatska poruka poslužitelja ide uz njega u zagradi (`apiMessage`).
  */
+/**
+ * Backup kontrolera (`spaas.db` i `keys/`) na cilj backupa. `unavailableCode`: zašto se ne radi
+ * (CONTROLLER_BACKUP_UNAVAILABLE u JVM imageu, _NO_TARGET, _UNSUPPORTED_TARGET) ili null.
+ */
+export interface ControllerBackupStatus {
+	available: boolean;
+	unavailableCode: string | null;
+	running: boolean;
+	lastAttempt: string | null;
+	lastSuccess: string | null;
+	snapshotId: string | null;
+	errorCode: string | null;
+	errorDetail: string | null;
+	trigger: 'schedule' | 'change' | 'manual' | null;
+	recoveryKeys: number;
+	nextRun: string | null;
+}
+
 export function describe(e: unknown): string {
 	if (e instanceof ApiError) {
 		const m = apiMessage(e);
@@ -2325,6 +2343,8 @@ export const api = {
 		request<RestorePlanView>('POST', `/api/services/${enc(service)}/restore/plan`, req),
 	restore: (service: string, req: RestoreRequest) =>
 		request<{ jobId: string }>('POST', `/api/services/${enc(service)}/restore`, req),
+	controllerBackup: () => request<ControllerBackupStatus>('GET', '/api/system/controller-backup'),
+	runControllerBackup: () => request<{ jobId: string }>('POST', '/api/system/controller-backup/run'),
 	maintenance: (kind: 'check' | 'prune') => request<{ jobId: string }>('POST', `/api/backup/maintenance/${kind}`),
 	// katalozi predložaka
 	catalogs: () => request<CatalogSourceView[]>('GET', '/api/templates/catalogs'),

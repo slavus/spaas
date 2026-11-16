@@ -1481,7 +1481,7 @@
 		"uvod": "Restic : un dépôt par service (<target>/spaas/<service>), chacun avec son propre mot de passe. Les nœuds ont des clés append-only, tandis que check et prune sont exécutés par le contrôleur avec la clé admin. La meilleure protection contre les rançongiciels est rest-server --append-only ou S3 avec object lock.",
 		"cilj": "cible",
 		"ciljPod": "dépôts restic",
-		"bezCilja": "Aucune cible définie : les snapshots restent uniquement sur les nœuds.",
+		"bezCilja": "Aucune cible définie : les snapshots restent uniquement sur les nœuds. La base de données et les clés du contrôleur ne sont pas sauvegardées non plus.",
 		"tip": "Type",
 		"tipovi": {
 			"s3": "S3",
@@ -3063,5 +3063,18 @@
 		"nijeIsporuceno": "pas encore livré",
 		"isporuciSada": "Livrer maintenant",
 		"napomena": "Caddy obtient et renouvelle le certificat ; spaas le copie sur le nœud du service et recharge ou redémarre le conteneur quand il change. Vérification toutes les 10 minutes."
+	},
+	"kontrolerBackup": {
+		"naslov": "Sauvegarde du contrôleur",
+		"opis": "La base de données du contrôleur (utilisateurs locaux, TOTP, journal d'audit) et keys/ (clé du cluster, clé SSH) vont vers <cible>/spaas-controller chaque jour à 03:30 et cinq minutes après une modification des utilisateurs locaux ou des clés. Restauration : docs/guide/manual-operation.md.",
+		"zadnjiUspjeh": "Dernier succès",
+		"snimka": "Snapshot",
+		"sljedeci": "Prochaine exécution",
+		"nikad": "jamais",
+		"greska": "La dernière tentative ({vrijeme}) a échoué : {poruka}",
+		"bezRecovery": "Ce cluster n'a pas de clé de récupération. Sans elle, la sauvegarde du contrôleur ne peut pas être restaurée après la perte de la passerelle.",
+		"dodajRecovery": "Ajouter une clé de récupération",
+		"pokreni": "Sauvegarder maintenant",
+		"radi": "En cours…"
 	}
 }

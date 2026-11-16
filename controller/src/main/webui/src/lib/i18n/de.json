@@ -1480,7 +1480,7 @@
 		"uvod": "Restic: ein Repository pro Service (<target>/spaas/<service>), jedes mit eigenem Passwort. Nodes haben Append-only-Schlüssel, während check und prune vom Controller mit dem Admin-Schlüssel ausgeführt werden. Den besten Schutz gegen Ransomware bieten rest-server --append-only oder S3 mit Object Lock.",
 		"cilj": "Ziel",
 		"ciljPod": "restic-Repositories",
-		"bezCilja": "Kein Ziel festgelegt: Snapshots bleiben nur auf den Nodes.",
+		"bezCilja": "Kein Ziel festgelegt: Snapshots bleiben nur auf den Nodes. Auch Datenbank und Schlüssel des Controllers werden nicht gesichert.",
 		"tip": "Typ",
 		"tipovi": {
 			"s3": "S3",
@@ -3059,5 +3059,18 @@
 		"nijeIsporuceno": "noch nicht zugestellt",
 		"isporuciSada": "Jetzt zustellen",
 		"napomena": "Caddy bezieht und erneuert das Zertifikat; spaas kopiert es auf den Node des Dienstes und lädt den Container bei Änderungen neu oder startet ihn neu. Prüfung alle 10 Minuten."
+	},
+	"kontrolerBackup": {
+		"naslov": "Controller-Backup",
+		"opis": "Die Controller-Datenbank (lokale Benutzer, TOTP, Audit-Log) und keys/ (Cluster-Schlüssel, SSH-Schlüssel) gehen täglich um 03:30 und fünf Minuten nach einer Änderung an lokalen Benutzern oder Schlüsseln nach <Ziel>/spaas-controller. Wiederherstellung: docs/guide/manual-operation.md.",
+		"zadnjiUspjeh": "Letzter Erfolg",
+		"snimka": "Snapshot",
+		"sljedeci": "Nächster Lauf",
+		"nikad": "nie",
+		"greska": "Letzter Versuch ({vrijeme}) fehlgeschlagen: {poruka}",
+		"bezRecovery": "Dieser Cluster hat keinen Recovery-Schlüssel. Ohne ihn kann das Controller-Backup nach Verlust des Gateways nicht wiederhergestellt werden.",
+		"dodajRecovery": "Recovery-Schlüssel hinzufügen",
+		"pokreni": "Jetzt sichern",
+		"radi": "Läuft…"
 	}
 }
