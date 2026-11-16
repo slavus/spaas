@@ -123,7 +123,7 @@ This only helps if the backup target survives the gateway: it must be outside th
 bucket on the gateway itself) and reachable from the machine you restore from.
 
 The repository password is in git as `secrets/restic/_controller.age`, encrypted for the cluster key and every recovery
-key. The cluster key itself is in the backup, so after losing the gateway you need a **recovery key**: without one the
+key. The cluster key itself is in the backup, so after losing the gateway you need a *recovery key*: without one the
 backup cannot be decrypted (the overview shows a red banner while the cluster has none).
 
 1. On the new gateway follow [Manual install](install.md#manual-install-without-the-script) steps 1 and 2 (images,
