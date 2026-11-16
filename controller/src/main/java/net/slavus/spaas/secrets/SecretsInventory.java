@@ -58,6 +58,7 @@ public class SecretsInventory {
     private static final List<Rule> RULES = List.of(
             rule("services/" + SEG + "/\\.env\\.age", "env", "service-node"),
             rule("services/" + SEG + "/source/" + SEG + "\\.age", "adopted", "adopted-service"),
+            rule("secrets/restic/_controller\\.age", "restic-controller", "controller"),
             rule("secrets/restic/" + SEG + "\\.age", "restic", "service-node"),
             rule("secrets/backup/" + SEG + "\\.age", "backup-node", "node-own-prefixes"),
             rule("secrets/backup-reader\\.age", "backup-reader", "target-node-copy"),

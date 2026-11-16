@@ -1,0 +1,83 @@
+package net.slavus.spaas.backup;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.stream.Stream;
+import net.slavus.spaas.testsupport.TestDb;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.sqlite.SQLiteDataSource;
+
+class ControllerSnapshotTest {
+
+    @TempDir Path tmp;
+
+    private Path state() throws Exception {
+        return Files.createDirectories(tmp.resolve("state"));
+    }
+
+    private Path keys() throws Exception {
+        Path keys = Files.createDirectories(tmp.resolve("keys"));
+        Files.writeString(keys.resolve("age.key"), "AGE-SECRET-KEY-1TEST\n");
+        Files.writeString(keys.resolve("id_ed25519"), "ssh-kljuc\n");
+        Files.createDirectories(keys.resolve("retired"));
+        Files.writeString(keys.resolve("retired/age.key.1"), "stari\n");
+        Files.createSymbolicLink(keys.resolve("link"), Path.of("/etc/passwd"));
+        return keys;
+    }
+
+    @Test
+    void copiesConsistentDatabaseAndKeysIntoPrivateDirectory() throws Exception {
+        Path state = state();
+        SQLiteDataSource ds = TestDb.create(state.resolve("spaas.db"));
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO users(username, password_hash, created_at) VALUES ('ana', 'h1', 'x')");
+        }
+        Path dir;
+        try (ControllerSnapshot snap = ControllerSnapshot.create(ds, state, keys())) {
+            dir = snap.dir();
+            assertTrue(dir.startsWith(state));
+            assertTrue(dir.getFileName().toString().startsWith(ControllerSnapshot.PREFIX));
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(dir)));
+            Path db = dir.resolve(ControllerSnapshot.DB);
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(db)));
+            SQLiteDataSource copy = new SQLiteDataSource();
+            copy.setUrl("jdbc:sqlite:" + db);
+            try (Connection c = copy.getConnection(); Statement st = c.createStatement();
+                    ResultSet rs = st.executeQuery("SELECT username FROM users")) {
+                assertTrue(rs.next());
+                assertEquals("ana", rs.getString(1));
+            }
+            try (Connection c = copy.getConnection(); Statement st = c.createStatement();
+                    ResultSet rs = st.executeQuery("PRAGMA integrity_check")) {
+                assertTrue(rs.next());
+                assertEquals("ok", rs.getString(1));
+            }
+            Path k = dir.resolve(ControllerSnapshot.KEYS);
+            assertEquals("AGE-SECRET-KEY-1TEST\n", Files.readString(k.resolve("age.key"), StandardCharsets.UTF_8));
+            assertEquals("stari\n", Files.readString(k.resolve("retired/age.key.1")));
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(k.resolve("age.key"))));
+            assertFalse(Files.exists(k.resolve("link"), java.nio.file.LinkOption.NOFOLLOW_LINKS), "symlink se ne kopira");
+        }
+        assertFalse(Files.exists(dir), "privremena kopija se briše");
+    }
+
+    @Test
+    void removesLeftoversOfInterruptedRuns() throws Exception {
+        Path state = state();
+        Path old = Files.createDirectories(state.resolve(ControllerSnapshot.PREFIX + "abc/keys"));
+        Files.writeString(old.resolve("age.key"), "x");
+        Path other = Files.createDirectories(state.resolve("repo"));
+        ControllerSnapshot.removeStale(state);
+        try (Stream<Path> s = Files.list(state)) {
+            assertEquals(java.util.List.of(other), s.toList());
+        }
+    }
+}
