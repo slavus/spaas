@@ -1,11 +1,12 @@
 package net.slavus.spaas.testsupport;
 
 import java.time.Duration;
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import net.slavus.spaas.node.ExecResult;
@@ -28,12 +29,13 @@ public final class RecordingExecutor implements NodeExecutor {
 
     private record Rule(Predicate<String> match, Supplier<ExecResult> result) {}
 
-    private final List<Event> events = new ArrayList<>();
-    private final List<Rule> rules = new ArrayList<>();
-    private final Map<String, byte[]> files = new HashMap<>();
-    private final List<String> reads = new ArrayList<>();
+    // dretveno sigurno: tokovi (npr. LogStreams) zovu exec/stream iz drugih niti dok test čita commands()
+    private final List<Event> events = new CopyOnWriteArrayList<>();
+    private final List<Rule> rules = new CopyOnWriteArrayList<>();
+    private final Map<String, byte[]> files = Collections.synchronizedMap(new HashMap<>());
+    private final List<String> reads = new CopyOnWriteArrayList<>();
     /** Naredba → stdin, za naredbe pozvane s nepraznim stdinom. */
-    private final List<Map.Entry<String, byte[]>> stdins = new ArrayList<>();
+    private final List<Map.Entry<String, byte[]>> stdins = new CopyOnWriteArrayList<>();
     private final List<String> unknown = new java.util.concurrent.CopyOnWriteArrayList<>();
     private volatile boolean strict;
 
@@ -71,7 +73,9 @@ public final class RecordingExecutor implements NodeExecutor {
 
     /** Putanje svih datoteka u memoriji (zapisane i {@link #seed}), npr. za lažni {@code find}. */
     public java.util.Set<String> paths() {
-        return java.util.Set.copyOf(files.keySet());
+        synchronized (files) {
+            return java.util.Set.copyOf(files.keySet());
+        }
     }
 
     /** Briše datoteku iz memorije (lažni {@code rm}), bez događaja. */
