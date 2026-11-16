@@ -26,3 +26,7 @@ controller/src/main/webui/build/
 dev/stack/.data/
 dev/demo/.data/
 dev/demo/seed/credentials.txt
+
+# editor swap files
+*.kate-swp
+*.swp
