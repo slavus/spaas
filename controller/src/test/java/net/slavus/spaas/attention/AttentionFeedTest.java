@@ -333,4 +333,22 @@ class AttentionFeedTest {
         assertTrue(keys(feed.visible(access(Set.of(), Set.of(Perm.CLUSTER_SETTINGS)))).contains(newer.key()));
         assertFalse(keys(feed.visible(access(Set.of(), Set.of(Perm.USERS_MANAGE)))).contains(newer.key()));
     }
+
+    @Test
+    void controllerBackupAttentionNeedsClusterSettings() {
+        feed.controllerBackup = mock(net.slavus.spaas.backup.ControllerBackupService.class);
+        when(feed.controllerBackup.attention()).thenReturn(List.of(
+                new Attention(net.slavus.spaas.backup.ControllerBackupService.KIND_FAILED, "error", "nije uspio"),
+                new Attention(net.slavus.spaas.backup.ControllerBackupService.KIND_STALE, "warn", "48 h"),
+                new Attention(net.slavus.spaas.backup.ControllerBackupService.KIND_NO_RECOVERY, "warn", "bez")));
+        List<AttentionItem> items = feed.all().stream().filter(i -> i.kind().startsWith("controller-backup-"))
+                .toList();
+        assertEquals(3, items.size(), items.toString());
+        for (AttentionItem i : items) {
+            assertEquals("cluster", i.source());
+            assertTrue(keys(feed.visible(access(Set.of(), Set.of(Perm.CLUSTER_SETTINGS)))).contains(i.key()));
+            assertFalse(keys(feed.visible(access(Set.of(), Set.of(Perm.USERS_MANAGE, Perm.NODE_VIEW))))
+                    .contains(i.key()));
+        }
+    }
 }

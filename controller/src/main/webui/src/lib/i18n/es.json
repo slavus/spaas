@@ -1213,7 +1213,15 @@
 			"POST_INSTALL_NOT_PENDING": "El servicio no tiene ninguna ruta esperando a postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall ya se está ejecutando para este servicio; espera a que termine el trabajo.",
 			"ROUTE_AFTER_POST_INSTALL": "La ruta se activa solo cuando postInstall termina con éxito; hasta entonces el servicio no está expuesto.",
-			"POST_INSTALL_TEMPLATE_GONE": "La plantilla del servicio ya no está en el catálogo, por lo que no se puede volver a ejecutar postInstall."
+			"POST_INSTALL_TEMPLATE_GONE": "La plantilla del servicio ya no está en el catálogo, por lo que no se puede volver a ejecutar postInstall.",
+			"CONTROLLER_BACKUP_FAILED": "La copia de seguridad del controlador falló; consulta Ajustes → Backup.",
+			"CONTROLLER_BACKUP_STALE": "La copia de seguridad del controlador no se ha completado en más de 48 horas.",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "La copia del controlador necesita restic, que solo está en la imagen nativa del controlador.",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "La copia del controlador solo funciona con un destino de backup s3: o rest:.",
+			"CONTROLLER_BACKUP_NO_TARGET": "No hay destino de backup, así que el controlador no se respalda.",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "No están configuradas las credenciales de administrador del destino de backup.",
+			"CONTROLLER_BACKUP_RUNNING": "Ya hay una copia del controlador en curso; inténtalo cuando termine.",
+			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "El clúster no tiene clave de recuperación: la copia del controlador no se puede restaurar si se pierde el gateway."
 		}
 	},
 	"backup": {

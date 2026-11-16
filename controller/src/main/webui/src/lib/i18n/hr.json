@@ -1213,7 +1213,15 @@
 			"POST_INSTALL_NOT_PENDING": "Servis nema rutu koja čeka postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall servisa već radi; pričekaj kraj posla.",
 			"ROUTE_AFTER_POST_INSTALL": "Ruta se uključuje tek kad postInstall uspije; do tada servis nije izložen.",
-			"POST_INSTALL_TEMPLATE_GONE": "Predložak servisa više nije u katalogu, pa se postInstall ne može ponovno pokrenuti."
+			"POST_INSTALL_TEMPLATE_GONE": "Predložak servisa više nije u katalogu, pa se postInstall ne može ponovno pokrenuti.",
+			"CONTROLLER_BACKUP_FAILED": "Backup kontrolera nije uspio; vidi Postavke → Backup.",
+			"CONTROLLER_BACKUP_STALE": "Backup kontrolera nije uspio više od 48 sati.",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "Backup kontrolera treba restic, koji je samo u native imageu kontrolera.",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "Backup kontrolera radi samo sa s3: ili rest: ciljem backupa.",
+			"CONTROLLER_BACKUP_NO_TARGET": "Cilj backupa nije postavljen, pa se kontroler ne backupira.",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "Administratorske vjerodajnice cilja backupa nisu postavljene.",
+			"CONTROLLER_BACKUP_RUNNING": "Backup kontrolera već radi; pokušaj kad završi.",
+			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "Klaster nema recovery ključ: backup kontrolera se ne može vratiti nakon gubitka gatewaya."
 		}
 	},
 	"backup": {

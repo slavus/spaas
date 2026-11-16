@@ -1211,7 +1211,15 @@
 			"POST_INSTALL_NOT_PENDING": "このサービスには postInstall を待っているルートがありません。",
 			"POST_INSTALL_RUNNING": "このサービスの postInstall はすでに実行中です。ジョブの完了を待ってください。",
 			"ROUTE_AFTER_POST_INSTALL": "ルートは postInstall が成功した後にのみ有効になります。それまでサービスは公開されません。",
-			"POST_INSTALL_TEMPLATE_GONE": "サービスのテンプレートがカタログにないため、postInstall を再実行できません。"
+			"POST_INSTALL_TEMPLATE_GONE": "サービスのテンプレートがカタログにないため、postInstall を再実行できません。",
+			"CONTROLLER_BACKUP_FAILED": "コントローラーのバックアップに失敗しました。設定 → Backup を確認してください。",
+			"CONTROLLER_BACKUP_STALE": "コントローラーのバックアップが 48 時間以上成功していません。",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "コントローラーのバックアップには restic が必要で、ネイティブのコントローラーイメージにのみ含まれます。",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "コントローラーのバックアップは s3: または rest: のバックアップ先でのみ動作します。",
+			"CONTROLLER_BACKUP_NO_TARGET": "バックアップ先が設定されていないため、コントローラーはバックアップされません。",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "バックアップ先の管理者認証情報が設定されていません。",
+			"CONTROLLER_BACKUP_RUNNING": "コントローラーのバックアップは既に実行中です。終了後に再試行してください。",
+			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "クラスターにリカバリーキーがありません。ゲートウェイを失うとコントローラーのバックアップを復元できません。"
 		}
 	},
 	"backup": {
