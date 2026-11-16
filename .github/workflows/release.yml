@@ -61,6 +61,9 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Neispravan tag: $GITHUB_REF_NAME" >&2; exit 1; }
+          # tag mora odgovarati verziji u controller/pom.xml (bez -SNAPSHOT i bez oznake predizdanja)
+          pom="$(sed -n '0,/<version>/s|.*<version>\(.*\)</version>.*|\1|p' controller/pom.xml)"
+          [ "${pom%-SNAPSHOT}" = "${version%%-*}" ] || { echo "Tag $GITHUB_REF_NAME ne odgovara verziji $pom u controller/pom.xml" >&2; exit 1; }
           src=controller/src/main/java/net/slavus/spaas/SpaasImages.java
           const() { sed -n "s/.*$1 = \"\(.*\)\";/\1/p" "$src"; }
           node_tag="$(const NODE_TAG)"; caddy_tag="$(const CADDY_TAG)"
@@ -116,7 +119,7 @@ jobs:
           for img in node caddy; do
             tag="${{ steps.meta.outputs.node_tag }}"; sha="${{ steps.meta.outputs.node_sha }}"
             if [ "$img" = caddy ]; then tag="${{ steps.meta.outputs.caddy_tag }}"; sha="${{ steps.meta.outputs.caddy_sha }}"; fi
-            state="$(sh dev/release/image-state.sh $FIRST "$PREFIX/spaas-$img:$tag" "$sha")"
+            state="$(sh dev/release/image-state.sh ${FIRST:+"$FIRST"} "$PREFIX/spaas-$img:$tag" "$sha")"
             if [ "$state" = different ]; then
               echo "spaas-$img:$tag je objavljen iz drugog konteksta: images/$img promijenjen, povećaj ${img^^}_TAG" >&2
               exit 1
@@ -282,7 +285,7 @@ jobs:
           fixed() {
             local img="$1" tag="$2" sha="$3" desc="$4" state
             [ -f "digests/digests-amd64/$img" ] || { echo "spaas-$img:$tag je već bio objavljen, ostaje kakav jest"; return; }
-            state="$(sh dev/release/image-state.sh $FIRST "$PREFIX/spaas-$img:$tag" "$sha")"
+            state="$(sh dev/release/image-state.sh ${FIRST:+"$FIRST"} "$PREFIX/spaas-$img:$tag" "$sha")"
             case "$state" in
               absent) index "spaas-$img" "$img" "$desc" "$tag" ;;
               same) echo "spaas-$img:$tag je u međuvremenu objavljen iz istog konteksta, ostaje kakav jest" ;;
