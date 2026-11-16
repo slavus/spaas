@@ -1,4 +1,5 @@
 # Akcije u .github/workflows su pinane commitom (s verzijom u komentaru); Dependabot predlaže nove verzije kao PR.
+# Ovisnosti (maven, npm) tek nakon 14 dana (cooldown), kao pravilo "barem dva tjedna stare" u AGENTS.md.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -16,4 +17,22 @@ updates:
       default-days: 14
     groups:
       site:
+        patterns: ["*"]
+  - package-ecosystem: maven
+    directory: /controller
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      controller:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /controller/src/main/webui
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      gui:
         patterns: ["*"]
