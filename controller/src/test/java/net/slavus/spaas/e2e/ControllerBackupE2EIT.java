@@ -96,7 +96,11 @@ class ControllerBackupE2EIT {
                                 + " && exec /entrypoint.sh"))
                 .waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofMinutes(1)));
         rest.start();
-        run(List.of("docker", "pull", "-q", RESTIC_IMAGE), Map.of());
+        // pull samo kad image nije lokalno (bez mreže prema registryju test i dalje radi)
+        if (new ProcessBuilder("docker", "image", "inspect", RESTIC_IMAGE).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor() != 0) {
+            run(List.of("docker", "pull", "-q", RESTIC_IMAGE), Map.of());
+        }
     }
 
     @AfterAll
