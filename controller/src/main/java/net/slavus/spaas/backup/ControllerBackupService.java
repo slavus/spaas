@@ -387,7 +387,8 @@ public class ControllerBackupService {
             return fail(started, trigger, user, job, FAILED, message(e), secrets);
         }
         try (ControllerSnapshot snap = ControllerSnapshot.create(ds, stateDir, keysDir)) {
-            log(job, "Kopija baze (SQLite online backup) i ključeva spremna");
+            log(job, "Kopija baze (SQLite online backup) i ključeva spremna" + (snap.lockedCopy()
+                    ? "; zbog stalnih pisanja ostatak kopije baze je napravljen pod kratkim write lockom" : ""));
             ExecResult cat = restic(List.of("cat", "config"), env, null);
             if (!cat.ok()) {
                 String out = cat.stdout() + "\n" + cat.stderr();
