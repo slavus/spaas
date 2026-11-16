@@ -69,6 +69,49 @@ class ControllerSnapshotTest {
         assertFalse(Files.exists(dir), "privremena kopija se briše");
     }
 
+    /** Kopija ide u malim koracima (online backup API): pisanje drugog spoja tijekom kopije ne čeka kraj kopije. */
+    @Test
+    void writeDuringSnapshotIsNotBlocked() throws Exception {
+        Path state = state();
+        SQLiteDataSource ds = TestDb.create(state.resolve("spaas.db"));
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            c.setAutoCommit(false);
+            st.execute("CREATE TABLE ballast (b BLOB)");
+            for (int i = 0; i < 4000; i++) {
+                st.execute("INSERT INTO ballast VALUES (randomblob(4000))");
+            }
+            c.commit();
+        }
+        Path keys = keys();
+        java.util.concurrent.atomic.AtomicReference<Throwable> failed = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread t = Thread.ofVirtual().start(() -> {
+            try (ControllerSnapshot snap = ControllerSnapshot.create(ds, state, keys, 16, 8)) {
+                SQLiteDataSource copy = new SQLiteDataSource();
+                copy.setUrl("jdbc:sqlite:" + snap.dir().resolve(ControllerSnapshot.DB));
+                try (Connection c = copy.getConnection(); Statement st = c.createStatement();
+                        ResultSet rs = st.executeQuery("SELECT count(*) FROM users WHERE username = 'za-vrijeme'")) {
+                    rs.next();
+                    assertEquals(1, rs.getInt(1), "kopija je konzistentna i uključuje upis");
+                }
+            } catch (Throwable e) {
+                failed.set(e);
+            }
+        });
+        Thread.sleep(300);
+        SQLiteDataSource writer = new SQLiteDataSource();
+        writer.setUrl("jdbc:sqlite:" + state.resolve("spaas.db"));
+        writer.setBusyTimeout(1000);
+        long start = System.nanoTime();
+        try (Connection c = writer.getConnection(); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO users(username, password_hash, created_at) VALUES ('za-vrijeme', 'h', 'x')");
+        }
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        assertTrue(t.isAlive(), "kopija još traje dok pisanje uspije");
+        assertTrue(ms < 1000, "pisanje je čekalo " + ms + " ms");
+        t.join(60_000);
+        assertNull(failed.get(), String.valueOf(failed.get()));
+    }
+
     @Test
     void removesLeftoversOfInterruptedRuns() throws Exception {
         Path state = state();

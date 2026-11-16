@@ -49,7 +49,7 @@ public class ControllerBackupResource {
             throw error(422, reason, "Backup kontrolera se ne može pokrenuti (" + reason + ")");
         }
         try {
-            return Map.of("jobId", backup.start(String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY))));
+            return Map.of("jobId", backup.start(ctx.getProperty(SessionFilter.USER_PROPERTY) instanceof String u ? u : null));
         } catch (ControllerBackupService.BusyException e) {
             throw error(409, ControllerBackupService.RUNNING, e.getMessage());
         }

@@ -1219,8 +1219,7 @@
 			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "Controller backup works only with an s3: or rest: backup target.",
 			"CONTROLLER_BACKUP_NO_TARGET": "No backup target is set, so the controller is not backed up.",
 			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "The administrator credentials of the backup target are not set.",
-			"CONTROLLER_BACKUP_RUNNING": "A controller backup is already running; try again when it finishes.",
-			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "The cluster has no recovery key: the controller backup cannot be restored after the gateway is lost."
+			"CONTROLLER_BACKUP_RUNNING": "A controller backup is already running; try again when it finishes."
 		}
 	},
 	"backup": {

@@ -311,7 +311,12 @@ class ControllerBackupServiceTest {
             assertEquals(target == null ? ControllerBackupService.NO_TARGET
                     : ControllerBackupService.UNSUPPORTED_TARGET, r.code());
             assertEquals(r.code(), s.status().unavailableCode());
-            assertTrue(s.attention().isEmpty());
+            // bez cilja šuti; SFTP cilj upozorava da kontroler nema backup
+            assertEquals(target == null ? List.of() : List.of(ControllerBackupService.KIND_UNSUPPORTED),
+                    s.attention().stream().map(Attention::kind).toList());
+            if (target != null) {
+                assertEquals("warn", s.attention().get(0).severity());
+            }
             assertNull(s.status().lastAttempt());
             assertTrue(store.read(RepoPaths.controllerResticPassword()).isEmpty());
         }
@@ -430,6 +435,87 @@ class ControllerBackupServiceTest {
                 ControllerBackupService.nextDaily(Instant.parse("2026-11-16T01:00:00Z"), ZoneOffset.UTC, j));
         assertEquals(Instant.parse("2026-11-16T02:35:00Z"), ControllerBackupService.nextDaily(
                 Instant.parse("2026-11-16T01:00:00Z"), java.time.ZoneId.of("Europe/Zagreb"), j));
+    }
+
+    @Test
+    void failedMaintenanceOfControllerRepositoryRaisesAttention() throws Exception {
+        restic.answer = c -> has(c, "backup") ? new ExecResult(0, SNAPSHOT_JSON, "") : new ExecResult(0, "", "");
+        ControllerBackupService s = service();
+        assertTrue(s.run(Trigger.SCHEDULE, null, null).ok());
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO restic_maintenance VALUES ('_controller', 'check', '2026-11-15T04:00:00Z', 0,"
+                    + " 'Fatal: pack abc is damaged')");
+            st.execute("INSERT INTO restic_maintenance VALUES ('_controller', 'prune', '2026-11-01T05:00:00Z', 0, 'x')");
+            st.execute("INSERT INTO restic_maintenance VALUES ('_controller', 'prune', '2026-11-02T05:00:00Z', 1, '')");
+            st.execute("INSERT INTO restic_maintenance VALUES ('alfa', 'check', '2026-11-15T04:00:00Z', 0, 'y')");
+        }
+
+        List<Attention> att = s.attention();
+
+        assertEquals(List.of(ControllerBackupService.KIND_MAINTENANCE_FAILED),
+                att.stream().map(Attention::kind).toList());
+        assertEquals("check", att.get(0).ref());
+        assertTrue(att.get(0).message().contains("pack abc is damaged"), att.get(0).message());
+    }
+
+    @Test
+    void changeMadeWhileControllerWasDownIsBackedUpAfterRestart() throws Exception {
+        restic.answer = c -> has(c, "backup") ? new ExecResult(0, SNAPSHOT_JSON, "") : new ExecResult(0, "", "");
+        service().tick();
+        assertEquals(1, count("backup"));
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("UPDATE users SET password_hash = 'hash-novi' WHERE username = 'ana'");
+        }
+        // novi proces (restart): otisak zadnjeg uspješnog backupa je u bazi
+        ControllerBackupService restarted = service();
+        now.set(NOW.plus(Duration.ofMinutes(1)));
+        restarted.tick();
+        assertEquals(1, count("backup"));
+        now.set(NOW.plus(Duration.ofMinutes(6)));
+        restarted.tick();
+        assertEquals(2, count("backup"));
+        assertEquals("change", restarted.status().trigger());
+        now.set(NOW.plus(Duration.ofMinutes(20)));
+        service().tick();
+        assertEquals(2, count("backup"), "nakon uspjeha nema promjene");
+    }
+
+    @Test
+    void failedChangeBackupIsRetriedOnce() throws Exception {
+        restic.answer = c -> has(c, "backup") ? new ExecResult(0, SNAPSHOT_JSON, "") : new ExecResult(0, "", "");
+        ControllerBackupService s = service();
+        s.tick();
+        restic.answer = c -> has(c, "backup") ? new ExecResult(1, "", "Fatal: no") : new ExecResult(0, "", "");
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("UPDATE users SET password_hash = 'hash-3' WHERE username = 'ana'");
+        }
+        now.set(NOW.plus(Duration.ofMinutes(1)));
+        s.tick();
+        now.set(NOW.plus(Duration.ofMinutes(6)));
+        s.tick();
+        assertEquals(2, count("backup"));
+        now.set(NOW.plus(Duration.ofMinutes(10)));
+        s.tick();
+        assertEquals(2, count("backup"), "ponovni pokušaj tek nakon debouncea");
+        now.set(NOW.plus(Duration.ofMinutes(11)));
+        s.tick();
+        assertEquals(3, count("backup"), "jedan ponovni pokušaj");
+        for (int m = 16; m <= 60; m += 5) {
+            now.set(NOW.plus(Duration.ofMinutes(m)));
+            s.tick();
+        }
+        assertEquals(3, count("backup"), "samo jedan ponovni pokušaj");
+    }
+
+    @Test
+    void manualRunWithoutSessionUserIsAuditedAsSystem() throws Exception {
+        restic.answer = c -> has(c, "backup") ? new ExecResult(0, SNAPSHOT_JSON, "") : new ExecResult(0, "", "");
+        ControllerBackupService s = service();
+
+        s.start(null);
+
+        assertTrue(audits.stream().anyMatch(a -> a.user().equals(Audit.SYSTEM_USER)), audits.toString());
+        assertTrue(audits.stream().noneMatch(a -> "null".equals(a.user()) || a.user() == null), audits.toString());
     }
 
     private long count(String arg) {

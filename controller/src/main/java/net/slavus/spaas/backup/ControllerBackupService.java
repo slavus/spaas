@@ -64,7 +64,9 @@ import org.jboss.logging.Logger;
  *
  * <p>Raspored: dnevno u 03:30 lokalnog vremena kontrolera uz jitter po procesu, nadoknada kad zadnjeg pokušaja nije
  * bilo {@link #CATCH_UP}, i {@link #DEBOUNCE} nakon promjene lokalnih korisnika ili {@code keys/} (nova promjena pomiče
- * rok). Promjena se prepoznaje otiskom (SHA-256) koji postoji samo u memoriji. Najviše jedan backup u tijeku.
+ * rok; neuspjeli backup nakon promjene ponavlja se jednom). Promjena se prepoznaje otiskom (SHA-256): u memoriji
+ * zadnji viđeni, u {@code controller_backup.fingerprint} otisak zadnjeg uspješnog backupa (promjena dok kontroler ne
+ * radi). Najviše jedan backup u tijeku.
  *
  * <p>Pod {@link RepoLock} se samo čita git (i jednom commita nova lozinka); restic, kopija baze i mrežni I/O su izvan
  * njega. Tajne su samo u okolini podprocesa; izlaz restica se redigira prije zapisa ({@code controller_backup}), loga i
@@ -80,11 +82,12 @@ public class ControllerBackupService {
     public static final String NO_TARGET = "CONTROLLER_BACKUP_NO_TARGET";
     public static final String NO_ADMIN = "CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS";
     public static final String RUNNING = "CONTROLLER_BACKUP_RUNNING";
-    public static final String NO_RECOVERY_KEY = "CONTROLLER_BACKUP_NO_RECOVERY_KEY";
 
     public static final String KIND_FAILED = "controller-backup-failed";
     public static final String KIND_STALE = "controller-backup-stale";
     public static final String KIND_NO_RECOVERY = "controller-backup-no-recovery-key";
+    public static final String KIND_UNSUPPORTED = "controller-backup-unsupported-target";
+    public static final String KIND_MAINTENANCE_FAILED = "controller-backup-maintenance-failed";
 
     public static final String REPO_NAME = "spaas-controller";
     public static final String TAG = "controller";
@@ -157,6 +160,8 @@ public class ControllerBackupService {
     private final Object tickLock = new Object();
     private String lastSeen;
     private Instant changeDeadline;
+    /** Neuspjeli backup nakon promjene ponavlja se jednom (nakon još jednog debouncea). */
+    private boolean changeRetried;
     private Instant nextDaily;
 
     @Inject
@@ -203,10 +208,16 @@ public class ControllerBackupService {
         synchronized (tickLock) {
             String fp = fingerprint();
             if (lastSeen == null) {
+                // prvo otkucavanje: promjena od zadnjeg uspješnog backupa (npr. dok kontroler nije radio)
                 lastSeen = fp;
+                Row row = row();
+                if (row != null && row.fingerprint() != null && !row.fingerprint().equals(fp)) {
+                    changeDeadline = t.plus(DEBOUNCE);
+                }
             } else if (!fp.equals(lastSeen)) {
                 lastSeen = fp;
                 changeDeadline = t.plus(DEBOUNCE);
+                changeRetried = false;
             }
             if (nextDaily == null) {
                 nextDaily = nextDaily(t, zone, jitter);
@@ -228,7 +239,13 @@ public class ControllerBackupService {
         synchronized (tickLock) {
             if (!RUNNING.equals(r.code())) {
                 if (trigger == Trigger.CHANGE) {
-                    changeDeadline = null;
+                    if (!r.ok() && !changeRetried) {
+                        changeRetried = true;
+                        changeDeadline = now.get().plus(DEBOUNCE);
+                    } else {
+                        changeRetried = false;
+                        changeDeadline = null;
+                    }
                 }
                 nextDaily = nextDaily(now.get(), zone, jitter);
             }
@@ -256,11 +273,12 @@ public class ControllerBackupService {
      * @throws BusyException backup je u tijeku
      */
     public String start(String user) {
+        String who = user == null || user.isBlank() ? Audit.SYSTEM_USER : user;
         if (runLock.isLocked()) {
             throw new BusyException();
         }
-        return jobs.start("backup kontrolera", user, job -> {
-            Result r = run(Trigger.MANUAL, job, user);
+        return jobs.start("backup kontrolera", who, job -> {
+            Result r = run(Trigger.MANUAL, job, who);
             if (!r.ok()) {
                 job.code(r.code());
                 throw new IllegalStateException(r.code().equals(RUNNING) ? new BusyException().getMessage()
@@ -362,8 +380,14 @@ public class ControllerBackupService {
         } catch (RuntimeException e) {
             return fail(started, trigger, user, job, FAILED, message(e), secrets);
         }
+        String fp;
+        try {
+            fp = fingerprint();
+        } catch (RuntimeException e) {
+            return fail(started, trigger, user, job, FAILED, message(e), secrets);
+        }
         try (ControllerSnapshot snap = ControllerSnapshot.create(ds, stateDir, keysDir)) {
-            log(job, "Kopija baze (VACUUM INTO) i ključeva spremna");
+            log(job, "Kopija baze (SQLite online backup) i ključeva spremna");
             ExecResult cat = restic(List.of("cat", "config"), env, null);
             if (!cat.ok()) {
                 String out = cat.stdout() + "\n" + cat.stderr();
@@ -393,7 +417,7 @@ public class ControllerBackupService {
                 LOG.warnf("restic forget za backup kontrolera nije uspio: %s", s);
                 log(job, "restic forget nije uspio (snimka je spremljena): " + s);
             }
-            store(started, started, id, null, null, trigger);
+            store(started, started, id, null, null, trigger, fp);
             return new Result(true, null, id);
         } catch (RuntimeException e) {
             return fail(started, trigger, user, job, FAILED, message(e), secrets);
@@ -432,7 +456,7 @@ public class ControllerBackupService {
         }
         Row old = row();
         store(started, old == null ? null : old.lastSuccess(), old == null ? null : old.snapshotId(), code, detail,
-                trigger);
+                trigger, old == null ? null : old.fingerprint());
         try {
             audit.record(user == null ? Audit.SYSTEM_USER : user, AUDIT_FAILED, code);
         } catch (RuntimeException e) {
@@ -456,35 +480,37 @@ public class ControllerBackupService {
     // ---- stanje ----
 
     private record Row(String lastAttempt, String lastSuccess, String snapshotId, String errorCode,
-            String errorDetail, String trigger) {}
+            String errorDetail, String trigger, String fingerprint) {}
 
     private Row row() {
         try (Connection c = ds.getConnection(); Statement st = c.createStatement();
                 ResultSet rs = st.executeQuery("SELECT last_attempt, last_success, snapshot_id, error_code,"
-                        + " error_detail, trigger FROM controller_backup WHERE id = 1")) {
+                        + " error_detail, trigger, fingerprint FROM controller_backup WHERE id = 1")) {
             return rs.next() ? new Row(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
-                    rs.getString(5), rs.getString(6)) : null;
+                    rs.getString(5), rs.getString(6), rs.getString(7)) : null;
         } catch (SQLException e) {
             throw new IllegalStateException("Čitanje stanja backupa kontrolera nije uspjelo: " + e.getMessage(), e);
         }
     }
 
     private void store(Instant attempt, String lastSuccess, String snapshotId, String code, String detail,
-            Trigger trigger) {
-        store(attempt, lastSuccess == null ? null : Instant.parse(lastSuccess), snapshotId, code, detail, trigger);
+            Trigger trigger, String fingerprint) {
+        store(attempt, lastSuccess == null ? null : Instant.parse(lastSuccess), snapshotId, code, detail, trigger,
+                fingerprint);
     }
 
     private void store(Instant attempt, Instant lastSuccess, String snapshotId, String code, String detail,
-            Trigger trigger) {
+            Trigger trigger, String fingerprint) {
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
                 "INSERT OR REPLACE INTO controller_backup(id, last_attempt, last_success, snapshot_id, error_code,"
-                        + " error_detail, trigger) VALUES (1, ?, ?, ?, ?, ?, ?)")) {
+                        + " error_detail, trigger, fingerprint) VALUES (1, ?, ?, ?, ?, ?, ?, ?)")) {
             ps.setString(1, attempt.toString());
             ps.setString(2, lastSuccess == null ? null : lastSuccess.toString());
             ps.setString(3, snapshotId);
             ps.setString(4, code);
             ps.setString(5, detail);
             ps.setString(6, trigger.id());
+            ps.setString(7, fingerprint);
             ps.executeUpdate();
         } catch (SQLException e) {
             LOG.warn("Zapis stanja backupa kontrolera nije uspio", e);
@@ -521,7 +547,12 @@ public class ControllerBackupService {
      * {@link #STALE_AFTER} bez uspjeha, klaster bez recovery ključa (backup se tada ne može vratiti).
      */
     public List<Attention> attention() {
-        if (inactiveReason() != null) {
+        String reason = inactiveReason();
+        if (UNSUPPORTED_TARGET.equals(reason)) {
+            return List.of(new Attention(KIND_UNSUPPORTED, "warn", "Backup kontrolera (baza i ključevi) se ne radi: "
+                    + UNSUPPORTED_TARGET + " (radi samo sa s3: i rest: ciljem, a cilj je SFTP)"));
+        }
+        if (reason != null) {
             return List.of();
         }
         List<Attention> out = new ArrayList<>();
@@ -536,6 +567,7 @@ public class ControllerBackupService {
             out.add(new Attention(KIND_STALE, "warn", "Backup kontrolera (baza i ključevi) nije uspio više od 48 h;"
                     + " zadnji uspjeh " + r.lastSuccess()));
         }
+        out.addAll(maintenanceAttention());
         if (recoveryKeys() == 0) {
             out.add(new Attention(KIND_NO_RECOVERY, "warn", "Klaster nema recovery ključ: backup kontrolera se nakon"
                     + " gubitka gatewaya ne može vratiti (lozinka repozitorija je šifrirana ključem klastera koji je"
@@ -544,9 +576,35 @@ public class ControllerBackupService {
         return out;
     }
 
+    /** Zadnje održavanje repozitorija kontrolera ({@link ResticMaintenance}, {@code _controller}) po vrsti, ako nije uspjelo. */
+    private List<Attention> maintenanceAttention() {
+        List<Attention> out = new ArrayList<>();
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT m.kind, m.output FROM restic_maintenance m WHERE m.service = ? AND m.ok = 0 AND m.ts ="
+                        + " (SELECT max(ts) FROM restic_maintenance WHERE service = m.service AND kind = m.kind)"
+                        + " ORDER BY m.kind")) {
+            ps.setString(1, ResticMaintenance.CONTROLLER);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String kind = rs.getString(1);
+                    String summary = ResticMaintenance.summary(rs.getString(2));
+                    out.add(new Attention(KIND_MAINTENANCE_FAILED, "error", "Održavanje repozitorija backupa"
+                            + " kontrolera (restic " + kind + ") nije uspjelo" + (summary.isEmpty() ? "" : ": " + summary),
+                            kind));
+                }
+            }
+        } catch (SQLException e) {
+            LOG.warn("Čitanje održavanja repozitorija kontrolera nije uspjelo", e);
+        }
+        return out;
+    }
+
     // ---- otisak promjena ----
 
-    /** SHA-256 lokalnih korisnika (bez vremena prijave i TOTP koraka) i datoteka {@code keys/}; samo u memoriji. */
+    /**
+     * SHA-256 lokalnih korisnika (bez vremena prijave i TOTP koraka) i datoteka {@code keys/}. Nikad se ne logira;
+     * u bazi je samo otisak zadnjeg uspješnog backupa (jednosmjerni hash, ulazi su hashevi i ključevi visoke entropije).
+     */
     String fingerprint() {
         MessageDigest md;
         try {

@@ -1218,8 +1218,7 @@
 			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "コントローラーのバックアップは s3: または rest: のバックアップ先でのみ動作します。",
 			"CONTROLLER_BACKUP_NO_TARGET": "バックアップ先が設定されていないため、コントローラーはバックアップされません。",
 			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "バックアップ先の管理者認証情報が設定されていません。",
-			"CONTROLLER_BACKUP_RUNNING": "コントローラーのバックアップは既に実行中です。終了後に再試行してください。",
-			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "クラスターにリカバリーキーがありません。ゲートウェイを失うとコントローラーのバックアップを復元できません。"
+			"CONTROLLER_BACKUP_RUNNING": "コントローラーのバックアップは既に実行中です。終了後に再試行してください。"
 		}
 	},
 	"backup": {

@@ -1219,8 +1219,7 @@
 			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "Das Controller-Backup funktioniert nur mit einem s3:- oder rest:-Backupziel.",
 			"CONTROLLER_BACKUP_NO_TARGET": "Kein Backupziel festgelegt, daher wird der Controller nicht gesichert.",
 			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "Die Administrator-Zugangsdaten des Backupziels sind nicht festgelegt.",
-			"CONTROLLER_BACKUP_RUNNING": "Ein Controller-Backup läuft bereits; versuche es nach dessen Ende erneut.",
-			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "Der Cluster hat keinen Recovery-Schlüssel: Das Controller-Backup kann nach Verlust des Gateways nicht wiederhergestellt werden."
+			"CONTROLLER_BACKUP_RUNNING": "Ein Controller-Backup läuft bereits; versuche es nach dessen Ende erneut."
 		}
 	},
 	"backup": {
