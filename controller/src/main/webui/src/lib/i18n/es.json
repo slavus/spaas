@@ -297,7 +297,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "Tráfico",
-		"nemaOcitanja": "sin lecturas"
+		"nemaOcitanja": "sin lecturas",
+		"bezRecovery": "Este clúster no tiene clave de recuperación. Si se pierden el gateway y su clave del clúster, una clave de recuperación es la única forma de descifrar los secretos en git y restaurar la copia del controlador."
 	},
 	"servisi": {
 		"naslov": "Servicios",

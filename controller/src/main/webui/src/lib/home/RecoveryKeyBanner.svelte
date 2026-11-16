@@ -25,7 +25,7 @@
 
 {#if allowed && missing}
 	<div class="note bad banner" role="alert" data-testid="bez-recovery-kljuca">
-		{t('kontrolerBackup.bezRecovery')}
+		{t('pregled.bezRecovery')}
 		<a class="u" href="/settings/secrets">{t('kontrolerBackup.dodajRecovery')}</a>
 	</div>
 {/if}

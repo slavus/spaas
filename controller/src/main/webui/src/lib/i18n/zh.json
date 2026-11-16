@@ -295,7 +295,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "流量",
-		"nemaOcitanja": "无读数"
+		"nemaOcitanja": "无读数",
+		"bezRecovery": "此集群没有恢复密钥。如果网关及其集群密钥丢失，恢复密钥是解密 git 中的密钥并恢复控制器备份的唯一方法。"
 	},
 	"servisi": {
 		"naslov": "服务",

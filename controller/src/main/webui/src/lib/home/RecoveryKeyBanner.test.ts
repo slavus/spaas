@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
+import { t } from '#lib/i18n/t.ts';
 import { session } from '#lib/session.svelte.ts';
 import RecoveryKeyBanner from './RecoveryKeyBanner.svelte';
 
@@ -45,6 +46,7 @@ describe('banner bez recovery ključa', () => {
 		render(RecoveryKeyBanner);
 		const b = await screen.findByTestId('bez-recovery-kljuca');
 		expect(b.classList.contains('bad')).toBe(true);
+		expect(b.textContent).toContain(t('pregled.bezRecovery'));
 		expect(b.querySelector('a')?.getAttribute('href')).toBe('/settings/secrets');
 	});
 

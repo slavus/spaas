@@ -295,7 +295,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "トラフィック",
-		"nemaOcitanja": "測定値なし"
+		"nemaOcitanja": "測定値なし",
+		"bezRecovery": "このクラスターにはリカバリーキーがありません。ゲートウェイとそのクラスターキーを失った場合、git 内のシークレットを復号しコントローラーのバックアップを復元する唯一の手段がリカバリーキーです。"
 	},
 	"servisi": {
 		"naslov": "サービス",

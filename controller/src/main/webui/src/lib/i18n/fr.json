@@ -297,7 +297,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "Trafic",
-		"nemaOcitanja": "aucune mesure"
+		"nemaOcitanja": "aucune mesure",
+		"bezRecovery": "Ce cluster n'a pas de clé de récupération. Si la passerelle et sa clé de cluster sont perdues, une clé de récupération est le seul moyen de déchiffrer les secrets dans git et de restaurer la sauvegarde du contrôleur."
 	},
 	"servisi": {
 		"naslov": "Services",

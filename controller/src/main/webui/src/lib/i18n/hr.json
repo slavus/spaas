@@ -297,7 +297,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "Promet",
-		"nemaOcitanja": "nema očitanja"
+		"nemaOcitanja": "nema očitanja",
+		"bezRecovery": "Ovaj klaster nema recovery ključ. Ako se izgube gateway i njegov ključ klastera, recovery ključ je jedini način da se dešifriraju tajne u gitu i vrati backup kontrolera."
 	},
 	"servisi": {
 		"naslov": "Servisi",
