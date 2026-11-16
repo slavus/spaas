@@ -1216,7 +1216,15 @@
 			"POST_INSTALL_NOT_PENDING": "لا يوجد لدى الخدمة مسار ينتظر postInstall.",
 			"POST_INSTALL_RUNNING": "يعمل postInstall لهذه الخدمة بالفعل؛ انتظر انتهاء المهمة.",
 			"ROUTE_AFTER_POST_INSTALL": "لا يُفعَّل المسار إلا بعد نجاح postInstall؛ وحتى ذلك الحين لا تكون الخدمة مكشوفة.",
-			"POST_INSTALL_TEMPLATE_GONE": "لم يعد قالب الخدمة موجودًا في الكتالوج، لذا لا يمكن إعادة تشغيل postInstall."
+			"POST_INSTALL_TEMPLATE_GONE": "لم يعد قالب الخدمة موجودًا في الكتالوج، لذا لا يمكن إعادة تشغيل postInstall.",
+			"CONTROLLER_BACKUP_FAILED": "فشل النسخ الاحتياطي للمتحكم؛ راجع الإعدادات ← Backup.",
+			"CONTROLLER_BACKUP_STALE": "لم ينجح النسخ الاحتياطي للمتحكم منذ أكثر من 48 ساعة.",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "يحتاج النسخ الاحتياطي للمتحكم إلى restic، وهو موجود فقط في صورة المتحكم الأصلية.",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "يعمل النسخ الاحتياطي للمتحكم فقط مع هدف نسخ s3: أو rest:.",
+			"CONTROLLER_BACKUP_NO_TARGET": "لم يتم تعيين هدف للنسخ الاحتياطي، لذلك لا يُنسخ المتحكم.",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "لم يتم تعيين بيانات اعتماد المسؤول لهدف النسخ الاحتياطي.",
+			"CONTROLLER_BACKUP_RUNNING": "يجري نسخ احتياطي للمتحكم بالفعل؛ حاول مجددًا عند انتهائه.",
+			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "لا يملك العنقود مفتاح استرداد: لا يمكن استعادة نسخة المتحكم بعد فقدان البوابة."
 		}
 	},
 	"backup": {

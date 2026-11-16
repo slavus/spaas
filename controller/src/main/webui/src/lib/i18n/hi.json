@@ -1212,7 +1212,15 @@
 			"POST_INSTALL_NOT_PENDING": "सेवा का कोई रूट postInstall की प्रतीक्षा में नहीं है।",
 			"POST_INSTALL_RUNNING": "इस सेवा के लिए postInstall पहले से चल रहा है; कार्य पूरा होने तक प्रतीक्षा करें।",
 			"ROUTE_AFTER_POST_INSTALL": "रूट केवल postInstall सफल होने के बाद सक्षम होता है; तब तक सेवा उजागर नहीं है।",
-			"POST_INSTALL_TEMPLATE_GONE": "सेवा का टेम्पलेट अब कैटलॉग में नहीं है, इसलिए postInstall फिर से नहीं चलाया जा सकता।"
+			"POST_INSTALL_TEMPLATE_GONE": "सेवा का टेम्पलेट अब कैटलॉग में नहीं है, इसलिए postInstall फिर से नहीं चलाया जा सकता।",
+			"CONTROLLER_BACKUP_FAILED": "कंट्रोलर का बैकअप विफल रहा; सेटिंग्स → Backup देखें।",
+			"CONTROLLER_BACKUP_STALE": "कंट्रोलर का बैकअप 48 घंटे से अधिक समय से सफल नहीं हुआ है।",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "कंट्रोलर बैकअप के लिए restic चाहिए, जो केवल नेटिव कंट्रोलर इमेज में है।",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "कंट्रोलर बैकअप केवल s3: या rest: बैकअप लक्ष्य के साथ काम करता है।",
+			"CONTROLLER_BACKUP_NO_TARGET": "कोई बैकअप लक्ष्य सेट नहीं है, इसलिए कंट्रोलर का बैकअप नहीं होता।",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "बैकअप लक्ष्य के व्यवस्थापक क्रेडेंशियल सेट नहीं हैं।",
+			"CONTROLLER_BACKUP_RUNNING": "कंट्रोलर का बैकअप पहले से चल रहा है; समाप्त होने पर पुनः प्रयास करें।",
+			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "क्लस्टर में कोई रिकवरी कुंजी नहीं है: गेटवे खोने के बाद कंट्रोलर बैकअप बहाल नहीं किया जा सकता।"
 		}
 	},
 	"backup": {

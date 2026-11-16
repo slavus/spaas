@@ -1212,7 +1212,15 @@
 			"POST_INSTALL_NOT_PENDING": "The service has no route waiting for postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall is already running for this service; wait for the job to finish.",
 			"ROUTE_AFTER_POST_INSTALL": "The route is enabled only after postInstall succeeds; until then the service is not exposed.",
-			"POST_INSTALL_TEMPLATE_GONE": "The service's template is no longer in the catalogue, so postInstall cannot be re-run."
+			"POST_INSTALL_TEMPLATE_GONE": "The service's template is no longer in the catalogue, so postInstall cannot be re-run.",
+			"CONTROLLER_BACKUP_FAILED": "The controller backup failed; see Settings → Backup.",
+			"CONTROLLER_BACKUP_STALE": "The controller backup has not succeeded for more than 48 hours.",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "Controller backup needs restic, which is only in the native controller image.",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "Controller backup works only with an s3: or rest: backup target.",
+			"CONTROLLER_BACKUP_NO_TARGET": "No backup target is set, so the controller is not backed up.",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "The administrator credentials of the backup target are not set.",
+			"CONTROLLER_BACKUP_RUNNING": "A controller backup is already running; try again when it finishes.",
+			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "The cluster has no recovery key: the controller backup cannot be restored after the gateway is lost."
 		}
 	},
 	"backup": {

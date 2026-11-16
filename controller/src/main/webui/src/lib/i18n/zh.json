@@ -1211,7 +1211,15 @@
 			"POST_INSTALL_NOT_PENDING": "该服务没有等待 postInstall 的路由。",
 			"POST_INSTALL_RUNNING": "该服务的 postInstall 已在运行；请等待任务完成。",
 			"ROUTE_AFTER_POST_INSTALL": "只有在 postInstall 成功后才会启用路由；在此之前服务不会公开。",
-			"POST_INSTALL_TEMPLATE_GONE": "该服务的模板已不在目录中，因此无法重新运行 postInstall。"
+			"POST_INSTALL_TEMPLATE_GONE": "该服务的模板已不在目录中，因此无法重新运行 postInstall。",
+			"CONTROLLER_BACKUP_FAILED": "控制器备份失败；请查看 设置 → Backup。",
+			"CONTROLLER_BACKUP_STALE": "控制器备份已超过 48 小时未成功。",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "控制器备份需要 restic，它只包含在原生控制器镜像中。",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "控制器备份仅支持 s3: 或 rest: 备份目标。",
+			"CONTROLLER_BACKUP_NO_TARGET": "未设置备份目标，因此不会备份控制器。",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "未设置备份目标的管理员凭据。",
+			"CONTROLLER_BACKUP_RUNNING": "控制器备份正在进行；请在完成后重试。",
+			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "集群没有恢复密钥：网关丢失后无法恢复控制器备份。"
 		}
 	},
 	"backup": {

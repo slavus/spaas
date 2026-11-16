@@ -1213,7 +1213,15 @@
 			"POST_INSTALL_NOT_PENDING": "Le service n'a aucune route en attente de postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall est déjà en cours pour ce service ; attendez la fin de la tâche.",
 			"ROUTE_AFTER_POST_INSTALL": "La route n'est activée qu'après la réussite de postInstall ; d'ici là, le service n'est pas exposé.",
-			"POST_INSTALL_TEMPLATE_GONE": "Le modèle du service n'est plus dans le catalogue ; postInstall ne peut pas être relancé."
+			"POST_INSTALL_TEMPLATE_GONE": "Le modèle du service n'est plus dans le catalogue ; postInstall ne peut pas être relancé.",
+			"CONTROLLER_BACKUP_FAILED": "La sauvegarde du contrôleur a échoué ; voir Paramètres → Backup.",
+			"CONTROLLER_BACKUP_STALE": "La sauvegarde du contrôleur n'a pas réussi depuis plus de 48 heures.",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "La sauvegarde du contrôleur nécessite restic, présent uniquement dans l'image native du contrôleur.",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "La sauvegarde du contrôleur ne fonctionne qu'avec une cible de backup s3: ou rest:.",
+			"CONTROLLER_BACKUP_NO_TARGET": "Aucune cible de backup n'est définie, le contrôleur n'est donc pas sauvegardé.",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "Les identifiants administrateur de la cible de backup ne sont pas définis.",
+			"CONTROLLER_BACKUP_RUNNING": "Une sauvegarde du contrôleur est déjà en cours ; réessaie quand elle sera terminée.",
+			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "Le cluster n'a pas de clé de récupération : la sauvegarde du contrôleur ne peut pas être restaurée après la perte de la passerelle."
 		}
 	},
 	"backup": {

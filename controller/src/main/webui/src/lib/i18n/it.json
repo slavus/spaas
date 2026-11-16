@@ -1213,7 +1213,15 @@
 			"POST_INSTALL_NOT_PENDING": "Il servizio non ha alcuna rotta in attesa di postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall è già in esecuzione per questo servizio; attendi la fine del processo.",
 			"ROUTE_AFTER_POST_INSTALL": "La rotta viene attivata solo dopo il successo di postInstall; fino ad allora il servizio non è esposto.",
-			"POST_INSTALL_TEMPLATE_GONE": "Il modello del servizio non è più nel catalogo, quindi postInstall non può essere rieseguito."
+			"POST_INSTALL_TEMPLATE_GONE": "Il modello del servizio non è più nel catalogo, quindi postInstall non può essere rieseguito.",
+			"CONTROLLER_BACKUP_FAILED": "Il backup del controller non è riuscito; vedi Impostazioni → Backup.",
+			"CONTROLLER_BACKUP_STALE": "Il backup del controller non riesce da più di 48 ore.",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "Il backup del controller richiede restic, presente solo nell'immagine nativa del controller.",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "Il backup del controller funziona solo con una destinazione di backup s3: o rest:.",
+			"CONTROLLER_BACKUP_NO_TARGET": "Nessuna destinazione di backup impostata, quindi il controller non viene salvato.",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "Le credenziali di amministratore della destinazione di backup non sono impostate.",
+			"CONTROLLER_BACKUP_RUNNING": "Un backup del controller è già in corso; riprova quando termina.",
+			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "Il cluster non ha una chiave di ripristino: il backup del controller non può essere ripristinato dopo la perdita del gateway."
 		}
 	},
 	"backup": {
