@@ -109,6 +109,67 @@ The cluster key on the gateway works the same way (`age -d -i /apps/spaas/_data/
 To rebuild a controller, install a new gateway ([Install](install.md#manual-install-without-the-script)) pointing at the
 same repository with a copy of the old `age.key`, or add the new controller's key as a recipient and re-encrypt.
 
+## Restoring the controller after losing the gateway
+
+Besides git, the controller has state only on the gateway, in `/apps/spaas/_data/`: `state/spaas.db` (local users with
+password hashes and TOTP secrets, sessions, audit log, jobs) and `keys/` (the cluster key `age.key`, the controller's
+SSH key `id_ed25519`, `known_hosts`, `totp.key`). When a backup target with `s3:` or `rest:` is set (Settings →
+Backup), the controller copies both every day at 03:30, and five minutes after a change to local users or `keys/`,
+with restic to `<backup.url>/spaas-controller` (tag `controller`; 7 daily, 4 weekly and 6 monthly snapshots). The
+card **Controller backup** in Settings → Backup shows the last snapshot and has **Back up now**. The JVM image of the
+controller has no restic, so there it is off; with an SFTP target it is off and shows a warning.
+
+This only helps if the backup target survives the gateway: it must be outside the cluster (not a rest-server or
+bucket on the gateway itself) and reachable from the machine you restore from.
+
+The repository password is in git as `secrets/restic/_controller.age`, encrypted for the cluster key and every recovery
+key. The cluster key itself is in the backup, so after losing the gateway you need a **recovery key**: without one the
+backup cannot be decrypted (the overview shows a red banner while the cluster has none).
+
+1. On the new gateway follow [Manual install](install.md#manual-install-without-the-script) steps 1 and 2 (images,
+   directories, network, `.env` files), but do not run `init` and do not start the controller.
+2. On a machine with git, [age](https://age-encryption.org), restic and the recovery identity:
+
+   ```sh
+   umask 077
+   git clone <cluster repo> cluster && cd cluster
+   age -d -i recovery.key secrets/restic/_controller.age > restic.pass
+   age -d -i recovery.key secrets/backup-admin.age > target.env
+   set -a; . ./target.env; set +a
+   export RESTIC_REPOSITORY=<backup.url>/spaas-controller
+   export RESTIC_PASSWORD_FILE=./restic.pass
+   restic snapshots --tag controller
+   restic restore latest --tag controller --target ./controller
+   ```
+
+   `./controller` now has `spaas.db` and `keys/`.
+3. Copy them to the new gateway before the first start of the controller:
+
+   ```sh
+   cp controller/spaas.db /apps/spaas/_data/state/spaas.db
+   cp -a controller/keys/. /apps/spaas/_data/keys/
+   chown -R 1001 /apps/spaas/_data
+   chmod 700 /apps/spaas/_data/keys
+   chmod 600 /apps/spaas/_data/keys/* /apps/spaas/_data/state/spaas.db
+   ```
+
+4. Let the controller in over SSH: add its public key (`ssh-keygen -y -f /apps/spaas/_data/keys/id_ed25519`) to
+   `/root/.ssh/authorized_keys` on the gateway.
+5. Update the gateway's node file in git and push. Its name is `edgeNode` in `cluster.yml`: `nodes/gateway.yml` on
+   installs since the rename, `nodes/edge.yml` on older ones.
+   - A new machine has a new SSH host key: put its fingerprint (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`)
+     in `hostKey`, because the controller never accepts an unknown host key.
+   - A new IP address: change `publicAddress` (the WireGuard endpoint of the workers). `address` stays
+     `host.docker.internal` on a gateway installed with `install.sh`. Point the DNS records of the base domain and
+     of custom domains at the new address.
+6. Start Caddy and the controller ([Manual install](install.md#manual-install-without-the-script) step 4). Local users
+   log in with their old passwords and TOTP; the audit log continues.
+7. The gateway's own node state (packages, firewall, WireGuard key in `/etc/wireguard/`, `spaas-node`) was on the old
+   machine. On the gateway's node page run **Provision node** again; it creates a new WireGuard key. Then set up
+   WireGuard on every worker again ([Network](network.md)) so they use the new key and endpoint, and apply the
+   services that ran on the gateway; their data comes back with a service restore.
+8. Delete `restic.pass`, `target.env` and `./controller` from the machine you used.
+
 ## Restoring a backup by hand
 
 Each backup run makes a local snapshot `/backups/<svc>/<YYYYMMDD>T<HHMMSS>Z/` and, when a target is set, uploads it

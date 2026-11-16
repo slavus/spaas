@@ -46,7 +46,8 @@ import org.jboss.logging.Logger;
  *       i {@code metrics-cardinality} ({@link MetricsAttention}) te {@code notify-failed} (kanal obavijesti ne radi,
  *       {@link net.slavus.spaas.notify.NotifyState}) te {@code network-switch-failed} i
  *       {@code network-switch-interrupted} (prebacivanje mreže stalo, {@link net.slavus.spaas.net.NetworkSwitchService})
- *       te {@code repo-format-migration-failed} i {@code repo-format-newer} ({@link net.slavus.spaas.repo.RepoMigrator});</li>
+ *       te {@code repo-format-migration-failed} i {@code repo-format-newer} ({@link net.slavus.spaas.repo.RepoMigrator})
+ *       te {@code controller-backup-*} ({@link net.slavus.spaas.backup.ControllerBackupService});</li>
  *   <li>{@code upgrade}: jedna informativna stavka s brojem servisa s novijom verzijom.</li>
  * </ul>
  * {@link #all()} je sustavni pogled bez filtra, u predmemoriji {@code spaas.attention.cache-seconds}. Izvor koji
@@ -66,7 +67,12 @@ public class AttentionFeed {
             net.slavus.spaas.repo.RepoMigrator.KIND_FAILED, net.slavus.spaas.repo.RepoMigrator.KIND_NEWER,
             net.slavus.spaas.system.SelfUpgradeMarker.KIND_ROLLED_BACK,
             net.slavus.spaas.system.SelfUpgradeMarker.KIND_DONE,
-            net.slavus.spaas.system.SelfUpgradeMarker.KIND_FAILED);
+            net.slavus.spaas.system.SelfUpgradeMarker.KIND_FAILED,
+            net.slavus.spaas.backup.ControllerBackupService.KIND_FAILED,
+            net.slavus.spaas.backup.ControllerBackupService.KIND_STALE,
+            net.slavus.spaas.backup.ControllerBackupService.KIND_NO_RECOVERY,
+            net.slavus.spaas.backup.ControllerBackupService.KIND_UNSUPPORTED,
+            net.slavus.spaas.backup.ControllerBackupService.KIND_MAINTENANCE_FAILED);
     /** Pažnja klastera koju vidi {@code node.view} (stanje nadzora, ne korisnika). */
     static final Set<String> NODE_VIEW_KINDS = Set.of("metrics-cardinality", "metrics-disk-low");
 
@@ -123,6 +129,9 @@ public class AttentionFeed {
 
     @Inject
     net.slavus.spaas.system.SelfUpgradeMarker selfUpgrade;
+
+    @Inject
+    net.slavus.spaas.backup.ControllerBackupService controllerBackup;
 
     @ConfigProperty(name = "spaas.attention.cache-seconds", defaultValue = "15")
     long cacheSeconds;
@@ -401,6 +410,7 @@ public class AttentionFeed {
         if (clusterSettings != null) all.addAll(clusterSettings.attention());
         if (repoFormat != null) all.addAll(repoFormat.attention());
         if (selfUpgrade != null) all.addAll(selfUpgrade.attention());
+        if (controllerBackup != null) all.addAll(controllerBackup.attention());
         return all.stream().map(a -> item(AttentionItem.CLUSTER, a.kind(), severity(a.severity()), null, null, null,
                 a.ref(), a.message())).toList();
     }

@@ -115,6 +115,8 @@ public class ResticMaintenance {
      */
     static final java.util.Set<String> ADMIN_KEYS = java.util.Set.of("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
             "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION", "AWS_REGION", "RESTIC_REST_USERNAME", "RESTIC_REST_PASSWORD");
+    /** Ime repozitorija kontrolera u rezultatu i tablici održavanja ({@link ControllerBackupService}). */
+    static final String CONTROLLER = "_controller";
     static final String UNSUPPORTED = "nepodržan tip repozitorija (održavaju se samo s3:, rest: i sftp:)";
 
     private final GitStore git;
@@ -348,6 +350,13 @@ public class ResticMaintenance {
                 git.read(RepoPaths.resticPassword(d.service())).ifPresent(cipher -> services.add(
                         new Svc(d.service(), d.repository(), cipher, target.defaults())));
             }
+        }
+        // repozitorij kontrolera (spaas.db i keys/): samo s3/rest, kao i backup kontrolera
+        if (onController(target.url().strip())) {
+            git.read(RepoPaths.controllerResticPassword()).ifPresent(cipher -> services.add(new Svc(CONTROLLER,
+                    ControllerBackupService.repository(target.url()), cipher, new ServiceSpec.Keep(1,
+                            ControllerBackupService.KEEP_DAILY, ControllerBackupService.KEEP_WEEKLY,
+                            ControllerBackupService.KEEP_MONTHLY))));
         }
         return new Inputs(state.cluster().edgeNode(), git.read(RepoPaths.backupAdmin()).orElse(null),
                 List.copyOf(services));

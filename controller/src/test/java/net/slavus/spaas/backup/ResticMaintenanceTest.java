@@ -323,6 +323,31 @@ class ResticMaintenanceTest {
         assertNoAdminCredsOnNodes(false);
     }
 
+    @Test
+    void controllerRepositoryIsMaintainedWithItsOwnRetention() throws Exception {
+        Path dir = tmp.resolve("seed");
+        try (Git g = Git.open(dir.toFile())) {
+            writeBytes(dir, RepoPaths.controllerResticPassword(),
+                    crypto.encrypt(utf8("kontroler-lozinka-42"), List.of(age.recipient())));
+            g.add().addFilepattern(RepoPaths.controllerResticPassword()).call();
+            PersonIdent who = new PersonIdent("seed", "seed@x");
+            g.commit().setMessage("kontroler").setAuthor(who).setCommitter(who).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+        store.fetchAndFastForward();
+
+        Map<String, Boolean> result = maintenance.run(Kind.PRUNE, null);
+
+        assertEquals(Map.of("alfa", true, "beta", true, ResticMaintenance.CONTROLLER, true), result);
+        List<RecordingRestic.Call> calls = restic.calls().stream()
+                .filter(c -> c.repository().equals("s3:https://s3.example/bucket/spaas-controller")).toList();
+        assertFalse(calls.isEmpty(), restic.calls().toString());
+        assertEquals(List.of("forget", "--group-by", "", "--keep-daily", "7", "--keep-weekly", "4",
+                "--keep-monthly", "6", "--keep-tag", "spaas-final", "--prune"), resticArgs(calls.get(calls.size() - 1)));
+        assertEquals("kontroler-lozinka-42", calls.get(0).env().get("RESTIC_PASSWORD"));
+        assertTrue(edge.events().isEmpty() && worker.events().isEmpty());
+    }
+
     /**
      * Završna snimka ima oznake {@code spaas-final} i {@code keep-until-<datum>}: forget čuva {@code spaas-final}, a
      * prije forgeta se oznaka {@code spaas-final} skida sa snimki čiji je datum prošao, pa one idu pod uobičajena

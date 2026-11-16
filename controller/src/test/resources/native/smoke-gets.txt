@@ -41,6 +41,7 @@
 /api/services
 /api/setup
 /api/status
+/api/system/controller-backup
 /api/system/upgrade
 /api/system/upgrade/plan
 /api/templates

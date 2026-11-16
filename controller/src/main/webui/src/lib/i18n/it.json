@@ -297,7 +297,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "Traffico",
-		"nemaOcitanja": "nessuna lettura"
+		"nemaOcitanja": "nessuna lettura",
+		"bezRecovery": "Questo cluster non ha una chiave di ripristino. Se il gateway e la sua chiave del cluster vanno persi, una chiave di ripristino è l'unico modo per decifrare i segreti in git e ripristinare il backup del controller."
 	},
 	"servisi": {
 		"naslov": "Servizi",
@@ -1213,7 +1214,14 @@
 			"POST_INSTALL_NOT_PENDING": "Il servizio non ha alcuna rotta in attesa di postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall è già in esecuzione per questo servizio; attendi la fine del processo.",
 			"ROUTE_AFTER_POST_INSTALL": "La rotta viene attivata solo dopo il successo di postInstall; fino ad allora il servizio non è esposto.",
-			"POST_INSTALL_TEMPLATE_GONE": "Il modello del servizio non è più nel catalogo, quindi postInstall non può essere rieseguito."
+			"POST_INSTALL_TEMPLATE_GONE": "Il modello del servizio non è più nel catalogo, quindi postInstall non può essere rieseguito.",
+			"CONTROLLER_BACKUP_FAILED": "Il backup del controller non è riuscito; vedi Impostazioni → Backup.",
+			"CONTROLLER_BACKUP_STALE": "Il backup del controller non riesce da più di 48 ore.",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "Il backup del controller richiede restic, presente solo nell'immagine nativa del controller.",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "Il backup del controller funziona solo con una destinazione di backup s3: o rest:.",
+			"CONTROLLER_BACKUP_NO_TARGET": "Nessuna destinazione di backup impostata, quindi il controller non viene salvato.",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "Le credenziali di amministratore della destinazione di backup non sono impostate.",
+			"CONTROLLER_BACKUP_RUNNING": "Un backup del controller è già in corso; riprova quando termina."
 		}
 	},
 	"backup": {
@@ -1473,7 +1481,7 @@
 		"uvod": "Restic: un repository per servizio (<target>/spaas/<service>), ognuno con la propria password. I nodi hanno chiavi append-only, mentre check e prune li esegue il controller con la chiave admin. La protezione migliore contro il ransomware è rest-server --append-only o S3 con object lock.",
 		"cilj": "destinazione",
 		"ciljPod": "repository restic",
-		"bezCilja": "Nessuna destinazione impostata: gli snapshot restano solo sui nodi.",
+		"bezCilja": "Nessuna destinazione impostata: gli snapshot restano solo sui nodi. Nemmeno il database e le chiavi del controller vengono salvati.",
 		"tip": "Tipo",
 		"tipovi": {
 			"s3": "S3",
@@ -3055,5 +3063,18 @@
 		"nijeIsporuceno": "non ancora consegnato",
 		"isporuciSada": "Consegna ora",
 		"napomena": "Caddy ottiene e rinnova il certificato; spaas lo copia sul nodo del servizio e ricarica o riavvia il container quando cambia. Controllo ogni 10 minuti."
+	},
+	"kontrolerBackup": {
+		"naslov": "Backup del controller",
+		"opis": "Il database del controller (utenti locali, TOTP, registro di audit) e keys/ (chiave del cluster, chiave SSH) vanno in <destinazione>/spaas-controller ogni giorno alle 03:30 e cinque minuti dopo una modifica di utenti locali o chiavi. Ripristino: docs/guide/manual-operation.md.",
+		"zadnjiUspjeh": "Ultimo successo",
+		"snimka": "Snapshot",
+		"sljedeci": "Prossima esecuzione",
+		"nikad": "mai",
+		"greska": "L'ultimo tentativo ({vrijeme}) non è riuscito: {poruka}",
+		"bezRecovery": "Questo cluster non ha una chiave di ripristino. Senza di essa il backup del controller non può essere ripristinato dopo la perdita del gateway.",
+		"dodajRecovery": "Aggiungi una chiave di ripristino",
+		"pokreni": "Esegui backup ora",
+		"radi": "In corso…"
 	}
 }

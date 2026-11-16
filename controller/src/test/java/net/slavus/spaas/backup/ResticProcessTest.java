@@ -84,6 +84,24 @@ class ResticProcessTest {
     }
 
     @Test
+    void runsInGivenWorkingDirectory() throws Exception {
+        Path work = Files.createDirectories(tmp.resolve("work"));
+        ResticProcess p = process(fakeRestic("pwd > " + tmp.resolve("out/pwd")));
+
+        ExecResult r = p.run(List.of("backup", "spaas.db", "keys"), REPO, Duration.ofSeconds(30), work);
+
+        assertTrue(r.ok(), r.stderr());
+        assertEquals(work.toRealPath().toString(), out("pwd").strip());
+        assertEquals("backup\nspaas.db\nkeys\n", out("argv"));
+    }
+
+    @Test
+    void availableOnlyWithExecutableBinary() throws Exception {
+        assertTrue(process(fakeRestic("exit 0")).available());
+        assertFalse(process(tmp.resolve("nema")).available());
+    }
+
+    @Test
     void argsContainingSecretRejected() throws Exception {
         ResticProcess p = process(fakeRestic("exit 0"));
 

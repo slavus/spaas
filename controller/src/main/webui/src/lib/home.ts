@@ -57,6 +57,8 @@ function clusterHref(kind: string): string {
 	if (kind.startsWith('metrics-')) return '/nodes';
 	if (kind.startsWith('ldap') || kind.startsWith('user-keys')) return '/settings/ldap';
 	if (kind.startsWith('breakglass')) return '/settings/users';
+	// backup kontrolera (baza i ključevi): kartica u Postavke → Backup
+	if (kind.startsWith('controller-backup-')) return '/settings/backup';
 	return '/settings';
 }
 

@@ -86,6 +86,19 @@ public class ResticProcess {
      * @throws IllegalStateException restic se ne može pokrenuti
      */
     public ExecResult run(List<String> args, Map<String, String> env, Duration timeout) {
+        return run(args, env, timeout, null);
+    }
+
+    /** Je li restic dostupan (izvršni {@code spaas.restic-binary}); JVM image ga nema. */
+    public boolean available() {
+        return Files.isRegularFile(binary) && Files.isExecutable(binary);
+    }
+
+    /**
+     * Kao {@link #run(List, Map, Duration)}, u radnom direktoriju {@code workDir} (null: radni direktorij
+     * kontrolera), npr. za relativne putanje u {@code restic backup}.
+     */
+    public ExecResult run(List<String> args, Map<String, String> env, Duration timeout, Path workDir) {
         checkArgs(args, env);
         checkRepository(env);
         if (!Files.isRegularFile(binary) || !Files.isExecutable(binary)) {
@@ -103,6 +116,9 @@ public class ResticProcess {
             Files.setPosixFilePermissions(cacheDir, PosixFilePermissions.fromString("rwx------"));
             removeStaleCheckCaches();
             ProcessBuilder pb = new ProcessBuilder(cmd);
+            if (workDir != null) {
+                pb.directory(workDir.toFile());
+            }
             Map<String, String> penv = pb.environment();
             penv.clear();
             penv.putAll(env);
