@@ -1218,8 +1218,7 @@
 			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "控制器备份仅支持 s3: 或 rest: 备份目标。",
 			"CONTROLLER_BACKUP_NO_TARGET": "未设置备份目标，因此不会备份控制器。",
 			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "未设置备份目标的管理员凭据。",
-			"CONTROLLER_BACKUP_RUNNING": "控制器备份正在进行；请在完成后重试。",
-			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "集群没有恢复密钥：网关丢失后无法恢复控制器备份。"
+			"CONTROLLER_BACKUP_RUNNING": "控制器备份正在进行；请在完成后重试。"
 		}
 	},
 	"backup": {

@@ -1220,8 +1220,7 @@
 			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "O backup do controlador só funciona com um destino de backup s3: ou rest:.",
 			"CONTROLLER_BACKUP_NO_TARGET": "Nenhum destino de backup definido, por isso o controlador não tem backup.",
 			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "As credenciais de administrador do destino de backup não estão definidas.",
-			"CONTROLLER_BACKUP_RUNNING": "Já há um backup do controlador em execução; tente quando terminar.",
-			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "O cluster não tem chave de recuperação: o backup do controlador não pode ser restaurado após a perda do gateway."
+			"CONTROLLER_BACKUP_RUNNING": "Já há um backup do controlador em execução; tente quando terminar."
 		}
 	},
 	"backup": {

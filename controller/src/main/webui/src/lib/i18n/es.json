@@ -1220,8 +1220,7 @@
 			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "La copia del controlador solo funciona con un destino de backup s3: o rest:.",
 			"CONTROLLER_BACKUP_NO_TARGET": "No hay destino de backup, así que el controlador no se respalda.",
 			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "No están configuradas las credenciales de administrador del destino de backup.",
-			"CONTROLLER_BACKUP_RUNNING": "Ya hay una copia del controlador en curso; inténtalo cuando termine.",
-			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "El clúster no tiene clave de recuperación: la copia del controlador no se puede restaurar si se pierde el gateway."
+			"CONTROLLER_BACKUP_RUNNING": "Ya hay una copia del controlador en curso; inténtalo cuando termine."
 		}
 	},
 	"backup": {

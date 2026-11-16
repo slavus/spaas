@@ -9,7 +9,6 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -18,8 +17,8 @@ import javax.sql.DataSource;
 import org.jboss.logging.Logger;
 
 /**
- * Privremena kopija stanja kontrolera za backup: {@code VACUUM INTO} baze ({@value #DB}, konzistentna kopija jednim
- * čitanjem, pisanje u bazu ne čeka) i kopija {@code keys/} ({@value #KEYS}, bez symlinkova) u privatnom direktoriju
+ * Privremena kopija stanja kontrolera za backup: SQLite online backup baze ({@value #DB}, u malim koracima s pauzama,
+ * {@link #copyDatabase}; pisači čekaju najviše jedan korak, a ne cijelu kopiju) i kopija {@code keys/} ({@value #KEYS}, bez symlinkova) u privatnom direktoriju
  * {@code <state>/}{@value #PREFIX}{@code <nasumično>} (0700, datoteke 0600). {@link #close()} ga briše; ostatke
  * prekinutog izvođenja briše {@link #removeStale}.
  */
@@ -28,6 +27,11 @@ public final class ControllerSnapshot implements AutoCloseable {
     static final String PREFIX = "controller-backup.";
     static final String DB = "spaas.db";
     static final String KEYS = "keys";
+    static final int PAGES_PER_STEP = 256;
+    static final int PAUSE_MS = 5;
+    /** Zauzeta baza (pisač drži lock): čekanje između pokušaja i broj pokušaja koraka (ukupno 10 s). */
+    static final int BUSY_SLEEP_MS = 100;
+    static final int BUSY_ATTEMPTS = 100;
 
     private static final Logger LOG = Logger.getLogger(ControllerSnapshot.class);
 
@@ -45,6 +49,10 @@ public final class ControllerSnapshot implements AutoCloseable {
      * @throws IllegalStateException kopija nije uspjela (direktorij je tada već obrisan)
      */
     public static ControllerSnapshot create(DataSource ds, Path stateDir, Path keysDir) {
+        return create(ds, stateDir, keysDir, PAGES_PER_STEP, PAUSE_MS);
+    }
+
+    static ControllerSnapshot create(DataSource ds, Path stateDir, Path keysDir, int pagesPerStep, int pauseMs) {
         byte[] rnd = new byte[12];
         new SecureRandom().nextBytes(rnd);
         Path dir = stateDir.resolve(PREFIX + HexFormat.of().formatHex(rnd));
@@ -59,10 +67,7 @@ public final class ControllerSnapshot implements AutoCloseable {
         ControllerSnapshot snap = new ControllerSnapshot(dir);
         try {
             Path db = dir.resolve(DB);
-            try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("VACUUM INTO ?")) {
-                ps.setString(1, db.toAbsolutePath().toString());
-                ps.execute();
-            }
+            copyDatabase(ds, db, pagesPerStep, pauseMs);
             Files.setPosixFilePermissions(db, PosixFilePermissions.fromString("rw-------"));
             Path keys = dir.resolve(KEYS);
             Files.createDirectory(keys, PosixFilePermissions.asFileAttribute(
@@ -88,6 +93,30 @@ public final class ControllerSnapshot implements AutoCloseable {
         } catch (IOException | SQLException | RuntimeException e) {
             snap.close();
             throw new IllegalStateException("Kopija stanja kontrolera nije uspjela: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * SQLite online backup ({@code sqlite3_backup_step}) po {@code pagesPerStep} stranica: dijeljeni lock baze drži se
+     * samo tijekom jednog koraka, a između koraka pauza od {@code pauseMs} ms pušta pisače (busy_timeout im ne
+     * istječe). Kad drugi spoj upiše u bazu, SQLite kopiju počinje ispočetka, pa je rezultat uvijek konzistentna
+     * snimka; kod vrlo čestih pisanja kopija samo traje dulje.
+     */
+    static void copyDatabase(DataSource ds, Path dest, int pagesPerStep, int pauseMs) throws SQLException {
+        try (Connection c = ds.getConnection()) {
+            org.sqlite.core.DB db = c.unwrap(org.sqlite.SQLiteConnection.class).getDatabase();
+            int rc = db.backup("main", dest.toAbsolutePath().toString(), (remaining, total) -> {
+                if (remaining > 0 && pauseMs > 0) {
+                    try {
+                        Thread.sleep(pauseMs);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }, BUSY_SLEEP_MS, BUSY_ATTEMPTS, pagesPerStep);
+            if (rc != org.sqlite.SQLiteErrorCode.SQLITE_OK.code) {
+                throw new SQLException("SQLite backup baze nije uspio (kod " + rc + ")");
+            }
         }
     }
 

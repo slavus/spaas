@@ -340,10 +340,13 @@ class AttentionFeedTest {
         when(feed.controllerBackup.attention()).thenReturn(List.of(
                 new Attention(net.slavus.spaas.backup.ControllerBackupService.KIND_FAILED, "error", "nije uspio"),
                 new Attention(net.slavus.spaas.backup.ControllerBackupService.KIND_STALE, "warn", "48 h"),
-                new Attention(net.slavus.spaas.backup.ControllerBackupService.KIND_NO_RECOVERY, "warn", "bez")));
+                new Attention(net.slavus.spaas.backup.ControllerBackupService.KIND_NO_RECOVERY, "warn", "bez"),
+                new Attention(net.slavus.spaas.backup.ControllerBackupService.KIND_UNSUPPORTED, "warn", "sftp"),
+                new Attention(net.slavus.spaas.backup.ControllerBackupService.KIND_MAINTENANCE_FAILED, "error", "m",
+                        "check")));
         List<AttentionItem> items = feed.all().stream().filter(i -> i.kind().startsWith("controller-backup-"))
                 .toList();
-        assertEquals(3, items.size(), items.toString());
+        assertEquals(5, items.size(), items.toString());
         for (AttentionItem i : items) {
             assertEquals("cluster", i.source());
             assertTrue(keys(feed.visible(access(Set.of(), Set.of(Perm.CLUSTER_SETTINGS)))).contains(i.key()));

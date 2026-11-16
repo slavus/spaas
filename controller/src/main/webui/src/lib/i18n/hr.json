@@ -1220,8 +1220,7 @@
 			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "Backup kontrolera radi samo sa s3: ili rest: ciljem backupa.",
 			"CONTROLLER_BACKUP_NO_TARGET": "Cilj backupa nije postavljen, pa se kontroler ne backupira.",
 			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "Administratorske vjerodajnice cilja backupa nisu postavljene.",
-			"CONTROLLER_BACKUP_RUNNING": "Backup kontrolera već radi; pokušaj kad završi.",
-			"CONTROLLER_BACKUP_NO_RECOVERY_KEY": "Klaster nema recovery ključ: backup kontrolera se ne može vratiti nakon gubitka gatewaya."
+			"CONTROLLER_BACKUP_RUNNING": "Backup kontrolera već radi; pokušaj kad završi."
 		}
 	},
 	"backup": {

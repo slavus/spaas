@@ -70,7 +70,9 @@ public class AttentionFeed {
             net.slavus.spaas.system.SelfUpgradeMarker.KIND_FAILED,
             net.slavus.spaas.backup.ControllerBackupService.KIND_FAILED,
             net.slavus.spaas.backup.ControllerBackupService.KIND_STALE,
-            net.slavus.spaas.backup.ControllerBackupService.KIND_NO_RECOVERY);
+            net.slavus.spaas.backup.ControllerBackupService.KIND_NO_RECOVERY,
+            net.slavus.spaas.backup.ControllerBackupService.KIND_UNSUPPORTED,
+            net.slavus.spaas.backup.ControllerBackupService.KIND_MAINTENANCE_FAILED);
     /** Pažnja klastera koju vidi {@code node.view} (stanje nadzora, ne korisnika). */
     static final Set<String> NODE_VIEW_KINDS = Set.of("metrics-cardinality", "metrics-disk-low");
 
