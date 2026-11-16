@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-16
+
 ### Added
 
 - Controller (Java 25, Quarkus) that keeps the desired state of the cluster in a git repository and applies every
@@ -37,4 +39,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - New installations use `/apps` and the Docker network `spaas-network`; older installations keep `/opt/spaas`,
   `/services` and the network `edge`.
 
-[Unreleased]: https://github.com/slavus/spaas/commits/main
+[Unreleased]: https://github.com/slavus/spaas/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/slavus/spaas/releases/tag/v0.1.0
