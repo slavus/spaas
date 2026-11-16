@@ -296,7 +296,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "Traffic",
-		"nemaOcitanja": "keine Messwerte"
+		"nemaOcitanja": "keine Messwerte",
+		"bezRecovery": "Dieser Cluster hat keinen Recovery-Schlüssel. Gehen das Gateway und sein Cluster-Schlüssel verloren, ist ein Recovery-Schlüssel die einzige Möglichkeit, die Geheimnisse in git zu entschlüsseln und das Controller-Backup wiederherzustellen."
 	},
 	"servisi": {
 		"naslov": "Services",
@@ -1212,7 +1213,14 @@
 			"POST_INSTALL_NOT_PENDING": "Der Dienst hat keine Route, die auf postInstall wartet.",
 			"POST_INSTALL_RUNNING": "postInstall läuft für diesen Dienst bereits; warte, bis der Auftrag fertig ist.",
 			"ROUTE_AFTER_POST_INSTALL": "Die Route wird erst nach erfolgreichem postInstall aktiviert; bis dahin ist der Dienst nicht erreichbar.",
-			"POST_INSTALL_TEMPLATE_GONE": "Die Vorlage des Dienstes ist nicht mehr im Katalog, daher kann postInstall nicht erneut ausgeführt werden."
+			"POST_INSTALL_TEMPLATE_GONE": "Die Vorlage des Dienstes ist nicht mehr im Katalog, daher kann postInstall nicht erneut ausgeführt werden.",
+			"CONTROLLER_BACKUP_FAILED": "Das Backup des Controllers ist fehlgeschlagen; siehe Einstellungen → Backup.",
+			"CONTROLLER_BACKUP_STALE": "Das Backup des Controllers ist seit mehr als 48 Stunden nicht gelungen.",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "Das Controller-Backup braucht restic, das nur im nativen Controller-Image enthalten ist.",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "Das Controller-Backup funktioniert nur mit einem s3:- oder rest:-Backupziel.",
+			"CONTROLLER_BACKUP_NO_TARGET": "Kein Backupziel festgelegt, daher wird der Controller nicht gesichert.",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "Die Administrator-Zugangsdaten des Backupziels sind nicht festgelegt.",
+			"CONTROLLER_BACKUP_RUNNING": "Ein Controller-Backup läuft bereits; versuche es nach dessen Ende erneut."
 		}
 	},
 	"backup": {
@@ -1472,7 +1480,7 @@
 		"uvod": "Restic: ein Repository pro Service (<target>/spaas/<service>), jedes mit eigenem Passwort. Nodes haben Append-only-Schlüssel, während check und prune vom Controller mit dem Admin-Schlüssel ausgeführt werden. Den besten Schutz gegen Ransomware bieten rest-server --append-only oder S3 mit Object Lock.",
 		"cilj": "Ziel",
 		"ciljPod": "restic-Repositories",
-		"bezCilja": "Kein Ziel festgelegt: Snapshots bleiben nur auf den Nodes.",
+		"bezCilja": "Kein Ziel festgelegt: Snapshots bleiben nur auf den Nodes. Auch Datenbank und Schlüssel des Controllers werden nicht gesichert.",
 		"tip": "Typ",
 		"tipovi": {
 			"s3": "S3",
@@ -3051,5 +3059,18 @@
 		"nijeIsporuceno": "noch nicht zugestellt",
 		"isporuciSada": "Jetzt zustellen",
 		"napomena": "Caddy bezieht und erneuert das Zertifikat; spaas kopiert es auf den Node des Dienstes und lädt den Container bei Änderungen neu oder startet ihn neu. Prüfung alle 10 Minuten."
+	},
+	"kontrolerBackup": {
+		"naslov": "Controller-Backup",
+		"opis": "Die Controller-Datenbank (lokale Benutzer, TOTP, Audit-Log) und keys/ (Cluster-Schlüssel, SSH-Schlüssel) gehen täglich um 03:30 und fünf Minuten nach einer Änderung an lokalen Benutzern oder Schlüsseln nach <Ziel>/spaas-controller. Wiederherstellung: docs/guide/manual-operation.md.",
+		"zadnjiUspjeh": "Letzter Erfolg",
+		"snimka": "Snapshot",
+		"sljedeci": "Nächster Lauf",
+		"nikad": "nie",
+		"greska": "Letzter Versuch ({vrijeme}) fehlgeschlagen: {poruka}",
+		"bezRecovery": "Dieser Cluster hat keinen Recovery-Schlüssel. Ohne ihn kann das Controller-Backup nach Verlust des Gateways nicht wiederhergestellt werden.",
+		"dodajRecovery": "Recovery-Schlüssel hinzufügen",
+		"pokreni": "Jetzt sichern",
+		"radi": "Läuft…"
 	}
 }

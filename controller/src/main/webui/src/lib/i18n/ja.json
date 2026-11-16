@@ -295,7 +295,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "トラフィック",
-		"nemaOcitanja": "測定値なし"
+		"nemaOcitanja": "測定値なし",
+		"bezRecovery": "このクラスターにはリカバリーキーがありません。ゲートウェイとそのクラスターキーを失った場合、git 内のシークレットを復号しコントローラーのバックアップを復元する唯一の手段がリカバリーキーです。"
 	},
 	"servisi": {
 		"naslov": "サービス",
@@ -1211,7 +1212,14 @@
 			"POST_INSTALL_NOT_PENDING": "このサービスには postInstall を待っているルートがありません。",
 			"POST_INSTALL_RUNNING": "このサービスの postInstall はすでに実行中です。ジョブの完了を待ってください。",
 			"ROUTE_AFTER_POST_INSTALL": "ルートは postInstall が成功した後にのみ有効になります。それまでサービスは公開されません。",
-			"POST_INSTALL_TEMPLATE_GONE": "サービスのテンプレートがカタログにないため、postInstall を再実行できません。"
+			"POST_INSTALL_TEMPLATE_GONE": "サービスのテンプレートがカタログにないため、postInstall を再実行できません。",
+			"CONTROLLER_BACKUP_FAILED": "コントローラーのバックアップに失敗しました。設定 → Backup を確認してください。",
+			"CONTROLLER_BACKUP_STALE": "コントローラーのバックアップが 48 時間以上成功していません。",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "コントローラーのバックアップには restic が必要で、ネイティブのコントローラーイメージにのみ含まれます。",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "コントローラーのバックアップは s3: または rest: のバックアップ先でのみ動作します。",
+			"CONTROLLER_BACKUP_NO_TARGET": "バックアップ先が設定されていないため、コントローラーはバックアップされません。",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "バックアップ先の管理者認証情報が設定されていません。",
+			"CONTROLLER_BACKUP_RUNNING": "コントローラーのバックアップは既に実行中です。終了後に再試行してください。"
 		}
 	},
 	"backup": {
@@ -1471,7 +1479,7 @@
 		"uvod": "Restic：サービスごとに 1 つのリポジトリ（<target>/spaas/<service>）で、それぞれ専用のパスワードを持ちます。ノードは追記専用の鍵を持ち、check と prune はコントローラーが管理者鍵で実行します。ランサムウェア対策には rest-server --append-only またはオブジェクトロック付きの S3 が最適です。",
 		"cilj": "バックアップ先",
 		"ciljPod": "restic リポジトリ",
-		"bezCilja": "バックアップ先が未設定です：スナップショットはノード上にのみ保存されます。",
+		"bezCilja": "バックアップ先が未設定です：スナップショットはノード上にのみ保存されます。コントローラーのデータベースとキーもバックアップされません。",
 		"tip": "種類",
 		"tipovi": {
 			"s3": "S3",
@@ -3047,5 +3055,18 @@
 		"nijeIsporuceno": "未配布",
 		"isporuciSada": "今すぐ配布",
 		"napomena": "Caddy が証明書を取得・更新し、spaas がサービスのノードへコピーして、変更時にコンテナーをリロードまたは再起動します。10 分ごとに確認します。"
+	},
+	"kontrolerBackup": {
+		"naslov": "コントローラーのバックアップ",
+		"opis": "コントローラーのデータベース（ローカルユーザー、TOTP、監査ログ）と keys/（クラスターキー、SSH キー）は、毎日 03:30 とローカルユーザーまたはキーの変更から 5 分後に <バックアップ先>/spaas-controller に送られます。復元: docs/guide/manual-operation.md。",
+		"zadnjiUspjeh": "最終成功",
+		"snimka": "スナップショット",
+		"sljedeci": "次回実行",
+		"nikad": "なし",
+		"greska": "前回の試行（{vrijeme}）が失敗しました: {poruka}",
+		"bezRecovery": "このクラスターにはリカバリーキーがありません。ないと、ゲートウェイを失った後にコントローラーのバックアップを復元できません。",
+		"dodajRecovery": "リカバリーキーを追加",
+		"pokreni": "今すぐバックアップ",
+		"radi": "実行中…"
 	}
 }

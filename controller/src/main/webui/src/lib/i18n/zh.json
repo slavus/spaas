@@ -295,7 +295,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "流量",
-		"nemaOcitanja": "无读数"
+		"nemaOcitanja": "无读数",
+		"bezRecovery": "此集群没有恢复密钥。如果网关及其集群密钥丢失，恢复密钥是解密 git 中的密钥并恢复控制器备份的唯一方法。"
 	},
 	"servisi": {
 		"naslov": "服务",
@@ -1211,7 +1212,14 @@
 			"POST_INSTALL_NOT_PENDING": "该服务没有等待 postInstall 的路由。",
 			"POST_INSTALL_RUNNING": "该服务的 postInstall 已在运行；请等待任务完成。",
 			"ROUTE_AFTER_POST_INSTALL": "只有在 postInstall 成功后才会启用路由；在此之前服务不会公开。",
-			"POST_INSTALL_TEMPLATE_GONE": "该服务的模板已不在目录中，因此无法重新运行 postInstall。"
+			"POST_INSTALL_TEMPLATE_GONE": "该服务的模板已不在目录中，因此无法重新运行 postInstall。",
+			"CONTROLLER_BACKUP_FAILED": "控制器备份失败；请查看 设置 → Backup。",
+			"CONTROLLER_BACKUP_STALE": "控制器备份已超过 48 小时未成功。",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "控制器备份需要 restic，它只包含在原生控制器镜像中。",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "控制器备份仅支持 s3: 或 rest: 备份目标。",
+			"CONTROLLER_BACKUP_NO_TARGET": "未设置备份目标，因此不会备份控制器。",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "未设置备份目标的管理员凭据。",
+			"CONTROLLER_BACKUP_RUNNING": "控制器备份正在进行；请在完成后重试。"
 		}
 	},
 	"backup": {
@@ -1471,7 +1479,7 @@
 		"uvod": "Restic：每个服务一个仓库（<target>/spaas/<service>），各有独立密码。节点使用仅追加的密钥，check 和 prune 由控制器使用管理员密钥执行。防范勒索软件的最佳方式是 rest-server --append-only 或带对象锁定的 S3。",
 		"cilj": "目标",
 		"ciljPod": "restic 仓库",
-		"bezCilja": "未设置目标：快照仅保存在节点上。",
+		"bezCilja": "未设置目标：快照仅保存在节点上。控制器的数据库和密钥也不会备份。",
 		"tip": "类型",
 		"tipovi": {
 			"s3": "S3",
@@ -3047,5 +3055,18 @@
 		"nijeIsporuceno": "尚未交付",
 		"isporuciSada": "立即交付",
 		"napomena": "Caddy 获取并续期证书；spaas 将其复制到服务所在节点，证书变化时重新加载或重启容器。每 10 分钟检查一次。"
+	},
+	"kontrolerBackup": {
+		"naslov": "控制器备份",
+		"opis": "控制器数据库（本地用户、TOTP、审计日志）和 keys/（集群密钥、SSH 密钥）每天 03:30 以及本地用户或密钥变更五分钟后备份到 <目标>/spaas-controller。恢复：docs/guide/manual-operation.md。",
+		"zadnjiUspjeh": "最近成功",
+		"snimka": "快照",
+		"sljedeci": "下次运行",
+		"nikad": "从未",
+		"greska": "上次尝试（{vrijeme}）失败：{poruka}",
+		"bezRecovery": "此集群没有恢复密钥。没有它，网关丢失后无法恢复控制器备份。",
+		"dodajRecovery": "添加恢复密钥",
+		"pokreni": "立即备份",
+		"radi": "运行中…"
 	}
 }

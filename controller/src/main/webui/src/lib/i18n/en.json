@@ -296,7 +296,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "Traffic",
-		"nemaOcitanja": "no readings"
+		"nemaOcitanja": "no readings",
+		"bezRecovery": "This cluster has no recovery key. If the gateway and its cluster key are lost, a recovery key is the only way to decrypt the secrets in git and to restore the controller backup."
 	},
 	"servisi": {
 		"naslov": "Services",
@@ -1212,7 +1213,14 @@
 			"POST_INSTALL_NOT_PENDING": "The service has no route waiting for postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall is already running for this service; wait for the job to finish.",
 			"ROUTE_AFTER_POST_INSTALL": "The route is enabled only after postInstall succeeds; until then the service is not exposed.",
-			"POST_INSTALL_TEMPLATE_GONE": "The service's template is no longer in the catalogue, so postInstall cannot be re-run."
+			"POST_INSTALL_TEMPLATE_GONE": "The service's template is no longer in the catalogue, so postInstall cannot be re-run.",
+			"CONTROLLER_BACKUP_FAILED": "The controller backup failed; see Settings → Backup.",
+			"CONTROLLER_BACKUP_STALE": "The controller backup has not succeeded for more than 48 hours.",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "Controller backup needs restic, which is only in the native controller image.",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "Controller backup works only with an s3: or rest: backup target.",
+			"CONTROLLER_BACKUP_NO_TARGET": "No backup target is set, so the controller is not backed up.",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "The administrator credentials of the backup target are not set.",
+			"CONTROLLER_BACKUP_RUNNING": "A controller backup is already running; try again when it finishes."
 		}
 	},
 	"backup": {
@@ -1472,7 +1480,7 @@
 		"uvod": "Restic: one repository per service (<target>/spaas/<service>), each with its own password. Nodes have append-only keys, while check and prune are run by the controller with the admin key. The best protection against ransomware is rest-server --append-only or S3 with object lock.",
 		"cilj": "target",
 		"ciljPod": "restic repositories",
-		"bezCilja": "No target set: snapshots stay on the nodes only.",
+		"bezCilja": "No target set: snapshots stay on the nodes only. The controller database and keys are not backed up either.",
 		"tip": "Type",
 		"tipovi": {
 			"s3": "S3",
@@ -3051,5 +3059,18 @@
 		"nijeIsporuceno": "not delivered yet",
 		"isporuciSada": "Deliver now",
 		"napomena": "Caddy obtains and renews the certificate; spaas copies it to the service's node and reloads or restarts the container when it changes. Checked every 10 minutes."
+	},
+	"kontrolerBackup": {
+		"naslov": "Controller backup",
+		"opis": "The controller database (local users, TOTP, audit log) and keys/ (cluster key, SSH key) go to <target>/spaas-controller every day at 03:30 and five minutes after a change to local users or keys. Restore: docs/guide/manual-operation.md.",
+		"zadnjiUspjeh": "Last success",
+		"snimka": "Snapshot",
+		"sljedeci": "Next run",
+		"nikad": "never",
+		"greska": "Last attempt ({vrijeme}) failed: {poruka}",
+		"bezRecovery": "This cluster has no recovery key. Without one, the controller backup cannot be restored after the gateway is lost.",
+		"dodajRecovery": "Add a recovery key",
+		"pokreni": "Back up now",
+		"radi": "Running…"
 	}
 }

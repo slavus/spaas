@@ -200,6 +200,7 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.backup.BackupStatusService.BackupState.class,
     net.slavus.spaas.backup.BackupStatusService.LastBackup.class,
     net.slavus.spaas.backup.BackupStatusService.Snapshot.class,
+    net.slavus.spaas.backup.ControllerBackupService.Status.class,
     net.slavus.spaas.backup.BackupStep.class,
     net.slavus.spaas.backup.DeletedServicePurge.View.class,
     net.slavus.spaas.caddy.ManualCaddyService.BlockView.class,

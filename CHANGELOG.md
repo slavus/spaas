@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `stable` entries.
 - Backups with restic to S3, SFTP or rest-server targets, run on each server by the `spaas-node` container, with
   restore, verification by restore and notifications.
+- Backup of the controller itself: the database (local users, TOTP, audit log) and `keys/` go every day, and five
+  minutes after a change to local users or keys, with restic to `<target>/spaas-controller`; restore with a recovery
+  key is described in `docs/guide/manual-operation.md`. Needs attention when it fails, after 48 hours without
+  success, and a banner on the overview while the cluster has no recovery key.
 - Metrics from the `spaas-metrics` collector (CPU, memory, disk, network, containers, Caddy traffic per domain),
   read over SSH or pushed in agent mode; service logs in the GUI.
 - Users, roles and permissions in git, local accounts with TOTP, an optional external LDAP or AD directory, an

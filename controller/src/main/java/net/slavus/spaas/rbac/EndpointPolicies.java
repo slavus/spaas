@@ -130,6 +130,10 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.ClusterSettingsResource#putDns(net.slavus.spaas.change.ClusterSettingsService$DnsRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.ControllerBackupResource#run(jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.ControllerBackupResource#status()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.DnsResource#check(java.lang.String)",
                 Policy.requires(Requires.Target.ANY_SERVICE, "name", Perm.SVC_CREATE, Perm.SVC_DEPLOY));
         put("net.slavus.spaas.api.DriftResource#accept(java.lang.String,boolean,jakarta.ws.rs.container.ContainerRequestContext)",

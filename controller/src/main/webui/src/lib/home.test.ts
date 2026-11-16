@@ -121,6 +121,7 @@ describe('Pregled klastera', () => {
 			item({ source: 'node', kind: 'node-disk', subject: 'n1', node: 'n1', severity: 'error', message: 'm' }),
 			item({ source: 'cluster', kind: 'notify-failed', message: 'webhook ne radi' }),
 			item({ source: 'cluster', kind: 'ldap-sync-failed', message: 'ldap' }),
+			item({ source: 'cluster', kind: 'controller-backup-failed', severity: 'error', message: 'kb' }),
 			item({ source: 'upgrade', kind: 'upgrade-available', severity: 'info', message: '2 servisa imaju noviju verziju' })
 		]);
 		expect(items.map((i) => `${i.kind}:${i.href}`)).toEqual([
@@ -137,6 +138,7 @@ describe('Pregled klastera', () => {
 			'node:/nodes/n1',
 			'cluster:/settings/monitoring',
 			'cluster:/settings/ldap',
+			'cluster:/settings/backup',
 			'upgrade:/services?filter=upgrade'
 		]);
 		expect(items.filter((i) => i.kind === 'drift').map((i) => `${i.driftKind}:${i.subject}:${i.node}`)).toEqual([

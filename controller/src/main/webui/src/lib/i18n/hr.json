@@ -297,7 +297,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "Promet",
-		"nemaOcitanja": "nema očitanja"
+		"nemaOcitanja": "nema očitanja",
+		"bezRecovery": "Ovaj klaster nema recovery ključ. Ako se izgube gateway i njegov ključ klastera, recovery ključ je jedini način da se dešifriraju tajne u gitu i vrati backup kontrolera."
 	},
 	"servisi": {
 		"naslov": "Servisi",
@@ -1213,7 +1214,14 @@
 			"POST_INSTALL_NOT_PENDING": "Servis nema rutu koja čeka postInstall.",
 			"POST_INSTALL_RUNNING": "postInstall servisa već radi; pričekaj kraj posla.",
 			"ROUTE_AFTER_POST_INSTALL": "Ruta se uključuje tek kad postInstall uspije; do tada servis nije izložen.",
-			"POST_INSTALL_TEMPLATE_GONE": "Predložak servisa više nije u katalogu, pa se postInstall ne može ponovno pokrenuti."
+			"POST_INSTALL_TEMPLATE_GONE": "Predložak servisa više nije u katalogu, pa se postInstall ne može ponovno pokrenuti.",
+			"CONTROLLER_BACKUP_FAILED": "Backup kontrolera nije uspio; vidi Postavke → Backup.",
+			"CONTROLLER_BACKUP_STALE": "Backup kontrolera nije uspio više od 48 sati.",
+			"CONTROLLER_BACKUP_UNAVAILABLE": "Backup kontrolera treba restic, koji je samo u native imageu kontrolera.",
+			"CONTROLLER_BACKUP_UNSUPPORTED_TARGET": "Backup kontrolera radi samo sa s3: ili rest: ciljem backupa.",
+			"CONTROLLER_BACKUP_NO_TARGET": "Cilj backupa nije postavljen, pa se kontroler ne backupira.",
+			"CONTROLLER_BACKUP_NO_ADMIN_CREDENTIALS": "Administratorske vjerodajnice cilja backupa nisu postavljene.",
+			"CONTROLLER_BACKUP_RUNNING": "Backup kontrolera već radi; pokušaj kad završi."
 		}
 	},
 	"backup": {
@@ -1473,7 +1481,7 @@
 		"uvod": "Restic: jedan repozitorij po servisu (<cilj>/spaas/<servis>), svaki sa svojom lozinkom. Nodeovi imaju ključeve koji smiju samo dodavati, a check i prune pokreće kontroler s admin ključem. Protiv ransomwarea je najbolji rest-server --append-only ili S3 s object lockom.",
 		"cilj": "cilj",
 		"ciljPod": "restic repozitoriji",
-		"bezCilja": "Cilj nije postavljen: snimke ostaju samo na nodeovima.",
+		"bezCilja": "Cilj nije postavljen: snimke ostaju samo na nodeovima. Ni baza i ključevi kontrolera se ne backupiraju.",
 		"tip": "Tip",
 		"tipovi": {
 			"s3": "S3",
@@ -3055,5 +3063,18 @@
 		"nijeIsporuceno": "još nije isporučen",
 		"isporuciSada": "Isporuči sada",
 		"napomena": "Caddy dohvaća i obnavlja certifikat; spaas ga kopira na node servisa i nakon promjene radi reload ili restart kontejnera. Provjera svakih 10 minuta."
+	},
+	"kontrolerBackup": {
+		"naslov": "Backup kontrolera",
+		"opis": "Baza kontrolera (lokalni korisnici, TOTP, audit log) i keys/ (ključ klastera, SSH ključ) idu u <cilj>/spaas-controller svaki dan u 03:30 i pet minuta nakon promjene lokalnih korisnika ili ključeva. Vraćanje: docs/guide/manual-operation.md.",
+		"zadnjiUspjeh": "Zadnji uspjeh",
+		"snimka": "Snimka",
+		"sljedeci": "Sljedeći",
+		"nikad": "nikad",
+		"greska": "Zadnji pokušaj ({vrijeme}) nije uspio: {poruka}",
+		"bezRecovery": "Ovaj klaster nema recovery ključ. Bez njega se backup kontrolera ne može vratiti nakon gubitka gatewaya.",
+		"dodajRecovery": "Dodaj recovery ključ",
+		"pokreni": "Backup odmah",
+		"radi": "Radi…"
 	}
 }
