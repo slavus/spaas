@@ -29,6 +29,9 @@ public final class ControllerSnapshot implements AutoCloseable {
     static final String KEYS = "keys";
     static final int PAGES_PER_STEP = 256;
     static final int PAUSE_MS = 5;
+    /** Nakon toliko povrataka na početak (ili {@link #BUDGET}) ostatak kopije ide pod write lockom. */
+    static final int MAX_RESTARTS = 3;
+    static final java.time.Duration BUDGET = java.time.Duration.ofMinutes(2);
     /** Zauzeta baza (pisač drži lock): čekanje između pokušaja i broj pokušaja koraka (ukupno 10 s). */
     static final int BUSY_SLEEP_MS = 100;
     static final int BUSY_ATTEMPTS = 100;
@@ -36,6 +39,7 @@ public final class ControllerSnapshot implements AutoCloseable {
     private static final Logger LOG = Logger.getLogger(ControllerSnapshot.class);
 
     private final Path dir;
+    private boolean lockedCopy;
 
     private ControllerSnapshot(Path dir) {
         this.dir = dir;
@@ -43,6 +47,11 @@ public final class ControllerSnapshot implements AutoCloseable {
 
     public Path dir() {
         return dir;
+    }
+
+    /** Je li kopija baze dovršena pod write lockom (granica povrataka ili vremena, {@link #copyDatabase}). */
+    public boolean lockedCopy() {
+        return lockedCopy;
     }
 
     /**
@@ -67,7 +76,7 @@ public final class ControllerSnapshot implements AutoCloseable {
         ControllerSnapshot snap = new ControllerSnapshot(dir);
         try {
             Path db = dir.resolve(DB);
-            copyDatabase(ds, db, pagesPerStep, pauseMs);
+            snap.lockedCopy = copyDatabase(ds, db, pagesPerStep, pauseMs, MAX_RESTARTS, BUDGET);
             Files.setPosixFilePermissions(db, PosixFilePermissions.fromString("rw-------"));
             Path keys = dir.resolve(KEYS);
             Files.createDirectory(keys, PosixFilePermissions.asFileAttribute(
@@ -100,13 +109,46 @@ public final class ControllerSnapshot implements AutoCloseable {
      * SQLite online backup ({@code sqlite3_backup_step}) po {@code pagesPerStep} stranica: dijeljeni lock baze drži se
      * samo tijekom jednog koraka, a između koraka pauza od {@code pauseMs} ms pušta pisače (busy_timeout im ne
      * istječe). Kad drugi spoj upiše u bazu, SQLite kopiju počinje ispočetka, pa je rezultat uvijek konzistentna
-     * snimka; kod vrlo čestih pisanja kopija samo traje dulje.
+     * snimka.
+     *
+     * <p>Granica: nakon {@code maxRestarts} povrataka na početak ili kad prođe {@code budget}, kopija se dovršava pod
+     * write lockom ({@code BEGIN IMMEDIATE} na drugom spoju, bez pauza): pisači tada čekaju dok se ostatak ne kopira
+     * (kratko, unutar busy_timeouta), a kopija sigurno završi. Nativna petlja sqlite-jdbc se iz povratnog
+     * poziva ne može prekinuti, pa se ne prelazi na novi poziv s {@code nPage = -1}, nego se zaustave pisači; učinak je
+     * isti (jedan neprekinuti ostatak kopije).
+     *
+     * @return true kad je kopija dovršena pod write lockom
      */
-    static void copyDatabase(DataSource ds, Path dest, int pagesPerStep, int pauseMs) throws SQLException {
+    static boolean copyDatabase(DataSource ds, Path dest, int pagesPerStep, int pauseMs, int maxRestarts,
+            java.time.Duration budget) throws SQLException {
+        long deadline = System.nanoTime() + budget.toNanos();
+        Connection[] lock = new Connection[1];
+        int[] prev = {Integer.MAX_VALUE};
+        int[] restarts = {0};
         try (Connection c = ds.getConnection()) {
             org.sqlite.core.DB db = c.unwrap(org.sqlite.SQLiteConnection.class).getDatabase();
             int rc = db.backup("main", dest.toAbsolutePath().toString(), (remaining, total) -> {
-                if (remaining > 0 && pauseMs > 0) {
+                if (remaining > prev[0]) {
+                    restarts[0]++;
+                }
+                prev[0] = remaining;
+                if (remaining <= 0) {
+                    return;
+                }
+                if (lock[0] == null && (restarts[0] >= maxRestarts || System.nanoTime() > deadline)) {
+                    try {
+                        Connection l = ds.getConnection();
+                        try (java.sql.Statement st = l.createStatement()) {
+                            st.execute("BEGIN IMMEDIATE");
+                        }
+                        lock[0] = l;
+                        LOG.warnf("Kopija baze kontrolera se %d puta vratila na početak (stalna pisanja); ostatak se"
+                                + " kopira pod write lockom", restarts[0]);
+                    } catch (SQLException e) {
+                        LOG.warnf("Write lock za kopiju baze nije dobiven: %s", e.getMessage());
+                    }
+                }
+                if (lock[0] == null && pauseMs > 0) {
                     try {
                         Thread.sleep(pauseMs);
                     } catch (InterruptedException e) {
@@ -116,6 +158,15 @@ public final class ControllerSnapshot implements AutoCloseable {
             }, BUSY_SLEEP_MS, BUSY_ATTEMPTS, pagesPerStep);
             if (rc != org.sqlite.SQLiteErrorCode.SQLITE_OK.code) {
                 throw new SQLException("SQLite backup baze nije uspio (kod " + rc + ")");
+            }
+            return lock[0] != null;
+        } finally {
+            if (lock[0] != null) {
+                try (Connection l = lock[0]; java.sql.Statement st = l.createStatement()) {
+                    st.execute("ROLLBACK");
+                } catch (SQLException e) {
+                    LOG.warnf("Otpuštanje write locka nakon kopije nije uspjelo: %s", e.getMessage());
+                }
             }
         }
     }
