@@ -171,11 +171,12 @@ To give a new person access:
 
 To remove someone, delete the user on the **Users** page; their sessions end.
 
-Because the accounts are only in `spaas.db`, back up that file together with the cluster's git repository and
-`/apps/spaas/_data/keys/`. spaas copies `spaas.db` before a self-upgrade, but does not back it up on a schedule. Use
-`sqlite3 spaas.db ".backup /path/spaas-backup.db"` (safe while the controller runs) from a cron job, or include
-`/apps/spaas/_data/state/` in the backup of the gateway. Without that copy, a lost gateway means re-creating the
-accounts; roles and assignments come back from git.
+Because the accounts are only in `spaas.db`, the controller backs up `spaas.db` and `/apps/spaas/_data/keys/` to the
+cluster's backup target every day and five minutes after a local user, password or TOTP changes (Settings → Backup →
+**Controller backup**; needs an `s3:` or `rest:` target and the native controller image). Keep a recovery key
+(Settings → Secrets): restoring after losing the gateway needs it, see
+[Restoring the controller](manual-operation.md#restoring-the-controller-after-losing-the-gateway). Without a backup
+target, a lost gateway means re-creating the accounts; roles and assignments come back from git.
 
 ## LDAP
 
