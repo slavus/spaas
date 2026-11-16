@@ -296,7 +296,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "Traffic",
-		"nemaOcitanja": "keine Messwerte"
+		"nemaOcitanja": "keine Messwerte",
+		"bezRecovery": "Dieser Cluster hat keinen Recovery-Schlüssel. Gehen das Gateway und sein Cluster-Schlüssel verloren, ist ein Recovery-Schlüssel die einzige Möglichkeit, die Geheimnisse in git zu entschlüsseln und das Controller-Backup wiederherzustellen."
 	},
 	"servisi": {
 		"naslov": "Services",

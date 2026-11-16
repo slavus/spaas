@@ -296,7 +296,8 @@
 		"stupacP95": "p95",
 		"stupac5xx": "5xx",
 		"stupacPromet": "Traffic",
-		"nemaOcitanja": "no readings"
+		"nemaOcitanja": "no readings",
+		"bezRecovery": "This cluster has no recovery key. If the gateway and its cluster key are lost, a recovery key is the only way to decrypt the secrets in git and to restore the controller backup."
 	},
 	"servisi": {
 		"naslov": "Services",
