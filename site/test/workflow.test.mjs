@@ -29,12 +29,13 @@ test('deployGatedByVariable', () => {
 	assert.equal(jobs.deploy.concurrency?.group ?? jobs.deploy.concurrency, 'pages');
 });
 
-test('deployOnlyOnTagOrDispatch', () => {
+test('deployOnMainTagOrDispatchNeverPr', () => {
 	const cond = jobs.deploy?.if ?? '';
 	assert.match(cond, /startsWith\(github\.ref, 'refs\/tags\/v'\)/);
-	assert.match(cond, /github\.event_name == 'workflow_dispatch'/);
-	// uvjet je konjunkcija: varijabla && (tag || dispatch)
-	assert.match(cond, /SPAAS_PAGES_ENABLED == 'true'\s*&&\s*\(/);
+	assert.match(cond, /github\.ref == 'refs\/heads\/main'/);
+	assert.match(cond, /github\.event_name != 'pull_request'/);
+	// uvjet je konjunkcija: varijabla && nije PR && (main || tag)
+	assert.match(cond, /^vars\.SPAAS_PAGES_ENABLED == 'true'\s*&&/);
 	assert.deepEqual(wf.on.push.tags, ['v*']);
 	assert.deepEqual(wf.on.push.branches, ['main']);
 	assert.ok('workflow_dispatch' in wf.on && 'pull_request' in wf.on);
