@@ -16,9 +16,12 @@ fi
 rc=0
 for mode in mobile desktop; do
 	echo "== Lighthouse: $mode"
+	# settings on the command line replace the whole settings object of lighthouserc.json, so chromeFlags (no-sandbox:
+	# the GitHub runner has no usable Chromium sandbox) are repeated with the desktop preset
+	flags="$(node -e 'console.log(require("./lighthouserc.json").ci.collect.settings.chromeFlags)')"
 	extra=()
-	[[ $mode == desktop ]] && extra=(--collect.settings.preset=desktop)
-	# Chromium on the GitHub runner sometimes crashes on start ("waiting for dynamic debugging port"); one retry
+	[[ $mode == desktop ]] && extra=(--collect.settings.preset=desktop "--collect.settings.chromeFlags=$flags")
+	# one retry when Chromium fails to start
 	"$LHCI" collect --config=lighthouserc.json --collect.chromePath="$CHROME_PATH" "${extra[@]}" ||
 		"$LHCI" collect --config=lighthouserc.json --collect.chromePath="$CHROME_PATH" "${extra[@]}" || rc=1
 	"$LHCI" assert --config=lighthouserc.json || rc=1
