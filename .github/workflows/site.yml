@@ -1,6 +1,7 @@
-# Web stranica (site/): testovi, build, copy-lint i Lighthouse CI (performance ≥ 0.95, ostale kategorije ≥ 0.98, mobile i desktop) na
-# svaki push na main (samo kad se mijenja site/, upute, brand ili README) i PR; objava na GitHub Pages na push na main,
-# tag v* ili ručno pokretanje, i samo kad je repo varijabla SPAAS_PAGES_ENABLED=true (postupak: docs/guide/release.md).
+# Web stranica (site/): testovi, build, copy-lint i Lighthouse CI (mobile i desktop; performance ≥ 0.95, ostale
+# kategorije ≥ 0.98) na svaki push na main (samo kad se mijenja site/, upute, brand ili README) i PR. Objava na GitHub
+# Pages na push na main, tag v* ili ručno pokretanje, i samo kad je repo varijabla SPAAS_PAGES_ENABLED=true
+# (postupak: docs/guide/release.md).
 # Akcije su pinane commitom (verzija u komentaru); Dependabot (.github/dependabot.yml) predlaže nove.
 # @lhci/cli i playwright su devDependency (package-lock.json), bez npx dohvata u vrijeme izvođenja.
 # Lokalno isto: npm --prefix site ci && npm --prefix site test && npm --prefix site run build && site/scripts/lhci-local.sh
