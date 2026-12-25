@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Dependency upgrades: Quarkus 3.40.2, JGit 8.0, UnboundID LDAP SDK 7.0.7, Maven 3.10.3; the controller image
+  ships restic 0.20.0 (was 0.18.1). GUI on SvelteKit 3.5, Svelte 5.60, Vite 8.4 and Vitest 5; website on Astro 7.5
+  and Starlight 0.43.
+
 ## [0.1.0] - 2026-11-16
 
 ### Added
