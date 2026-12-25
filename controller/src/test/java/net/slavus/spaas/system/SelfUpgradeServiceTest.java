@@ -145,10 +145,10 @@ class SelfUpgradeServiceTest {
         try {
             Path f = STATE.resolve(SelfUpgradeMarker.FILE);
             if (!Files.exists(f)) return java.util.Optional.empty();
-            return java.util.Optional.of(new com.fasterxml.jackson.databind.ObjectMapper()
+            return java.util.Optional.of(net.slavus.spaas.Mappers.json()
                     .readValue(f.toFile(), SelfUpgradeMarker.Marker.class));
-        } catch (java.io.IOException e) {
-            throw new java.io.UncheckedIOException(e);
+        } catch (tools.jackson.core.JacksonException e) {
+            throw new IllegalStateException(e);
         }
     }
 

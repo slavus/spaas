@@ -2,18 +2,16 @@ package net.slavus.spaas.templates;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationContext;
-import com.fasterxml.jackson.databind.JsonDeserializer;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.io.IOException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.annotation.JsonDeserialize;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -154,8 +152,7 @@ public record CatalogSource(String name, String url, String ref,
             return new CatalogSource(null, null, null, null, "Unos u catalogs mora biti mapa (name, url, ref)");
         }
         List<String> problems = new ArrayList<>();
-        for (Iterator<String> it = n.fieldNames(); it.hasNext();) {
-            String k = it.next();
+        for (String k : n.propertyNames()) {
             if (!KEYS.contains(k)) {
                 problems.add("nepoznat ključ " + k);
             }
@@ -177,14 +174,14 @@ public record CatalogSource(String name, String url, String ref,
             problems.add(key + " mora biti tekst");
             return null;
         }
-        return v.asText();
+        return v.asString("");
     }
 
     /** Tolerantno čitanje unosa (vidi {@link #fromNode}). */
-    public static final class Lenient extends JsonDeserializer<CatalogSource> {
+    public static final class Lenient extends ValueDeserializer<CatalogSource> {
         @Override
-        public CatalogSource deserialize(JsonParser p, DeserializationContext ctx) throws IOException {
-            return fromNode(p.readValueAsTree());
+        public CatalogSource deserialize(JsonParser p, DeserializationContext ctx) {
+            return fromNode(ctx.readTree(p));
         }
     }
 }

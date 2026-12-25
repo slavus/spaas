@@ -1,9 +1,10 @@
 package net.slavus.spaas.deploy;
 
+import net.slavus.spaas.Mappers;
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -38,7 +39,7 @@ public final class ServiceDeployer {
             BackupKind.POSTGRES.label(), BackupKind.MARIADB.label(), BackupKind.REDIS.label());
     private static final Duration CMD_TIMEOUT = Duration.ofMinutes(10);
     private static final Duration DB_WAIT = Duration.ofSeconds(180);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     private final Sleeper sleeper;
     private final Duration pollInterval;
@@ -412,7 +413,7 @@ public final class ServiceDeployer {
         List<String> out = new ArrayList<>();
         parsePs(psAllStdout).forEach((name, n) -> {
             if (n.path("State").asText("").equals("exited") && n.path("ExitCode").isInt()
-                    && n.path("ExitCode").asInt() == 0) {
+                    && n.path("ExitCode").asInt(0) == 0) {
                 out.add(name);
             }
         });
@@ -433,13 +434,13 @@ public final class ServiceDeployer {
                     }
                 }
             }
-        } catch (java.io.IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalStateException("Neispravan izlaz naredbe docker compose ps: " + e.getMessage(), e);
         }
         Map<String, JsonNode> out = new LinkedHashMap<>();
         Set<String> seen = new LinkedHashSet<>();
         for (JsonNode n : nodes) {
-            String name = n.hasNonNull("Service") ? n.get("Service").asText() : n.path("Name").asText("");
+            String name = n.hasNonNull("Service") ? n.get("Service").asString("") : n.path("Name").asText("");
             if (seen.add(name)) {
                 out.put(name, n);
             }

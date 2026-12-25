@@ -5,7 +5,7 @@ import static net.slavus.spaas.adopt.HardeningSteps.WORD;
 import static net.slavus.spaas.adopt.HardeningSteps.must;
 import static net.slavus.spaas.adopt.HardeningSteps.quiet;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;

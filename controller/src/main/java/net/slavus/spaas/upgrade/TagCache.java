@@ -1,10 +1,10 @@
 package net.slavus.spaas.upgrade;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import java.io.IOException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -27,7 +27,7 @@ import net.slavus.spaas.upgrade.RegistryClient.TagList;
 @ApplicationScoped
 public class TagCache {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final int MAX_ERROR = 500;
 
     /** {@code fetchedAt}: zadnji uspjeli dohvat (null dok ga nema), {@code triedAt}: zadnji pokušaj. */
@@ -133,7 +133,7 @@ public class TagCache {
             ps.setString(5, str(next.nextTry()));
             ps.setString(6, str(next.triedAt()));
             ps.executeUpdate();
-        } catch (SQLException | IOException e) {
+        } catch (SQLException | tools.jackson.core.JacksonException e) {
             throw new IllegalStateException("Zapis u predmemoriju tagova nije uspio", e);
         }
     }
@@ -148,7 +148,7 @@ public class TagCache {
         try {
             String raw = rs.getString("tags");
             tags = raw == null ? List.of() : JSON.readValue(raw, new TypeReference<List<String>>() {});
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             tags = List.of();
         }
         return new Entry(rs.getString("repo"), instant(rs.getString("fetched_at")), List.copyOf(tags),

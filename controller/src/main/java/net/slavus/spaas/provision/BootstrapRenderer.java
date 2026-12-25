@@ -1,8 +1,9 @@
 package net.slavus.spaas.provision;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -60,9 +61,10 @@ public final class BootstrapRenderer {
     public static final int WG_PORT = 51820;
 
     private static final String RESOURCE_DIR = "/provision/";
-    private static final ObjectMapper JSON = new ObjectMapper()
+    private static final ObjectMapper JSON = Mappers.jsonBuilder()
             .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-            .enable(SerializationFeature.INDENT_OUTPUT);
+            .enable(SerializationFeature.INDENT_OUTPUT)
+            .build();
     /** Port ili raspon s protokolom: {@code 443/tcp}, {@code 8000-9000/udp}. */
     private static final Pattern PORT_RANGE = Pattern.compile("^([0-9]{1,5})(?:-([0-9]{1,5}))?/(tcp|udp)$");
     private static final Pattern SAFE_PATH = Pattern.compile("^/[A-Za-z0-9._/-]+$");
@@ -473,7 +475,7 @@ public final class BootstrapRenderer {
         private String daemonJson() {
             try {
                 return JSON.writeValueAsString(map(p.dockerDaemon())) + "\n";
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw bad("dockerDaemon se ne može zapisati kao JSON: " + e.getOriginalMessage());
             }
         }

@@ -1,12 +1,13 @@
 package net.slavus.spaas.notify;
 
+import net.slavus.spaas.Mappers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
@@ -38,7 +39,7 @@ class WebhookChannelTest {
 
     static final String HOST = "hooks.test";
     static final String SECRET = "tajna-za-potpis";
-    static final ObjectMapper JSON = new ObjectMapper();
+    static final ObjectMapper JSON = Mappers.json();
     static final Instant NOW = Instant.parse("2026-11-12T10:00:00Z");
 
     @TempDir

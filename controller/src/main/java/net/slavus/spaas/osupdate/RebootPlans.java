@@ -1,8 +1,9 @@
 package net.slavus.spaas.osupdate;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -31,7 +32,7 @@ final class RebootPlans {
     /** Plan otkazan jer je node iz njega uklonjen; ne izvodi se i ne prikazuje uz node istog imena. */
     static final String CANCELLED = "cancelled";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     /** Napredak plana: gotovi nodeovi i, po nodeu, kontejneri koji su radili prije restarta. */
     record Progress(List<String> done, Map<String, Map<String, List<String>>> baselines) {
@@ -79,7 +80,7 @@ final class RebootPlans {
                 rs.next();
                 return rs.getLong(1);
             }
-        } catch (SQLException | JsonProcessingException e) {
+        } catch (SQLException | JacksonException e) {
             throw new IllegalStateException("Zapis plana restarta nije uspio", e);
         }
     }
@@ -120,7 +121,7 @@ final class RebootPlans {
             ps.setString(4, message);
             ps.setLong(5, id);
             ps.executeUpdate();
-        } catch (SQLException | JsonProcessingException e) {
+        } catch (SQLException | JacksonException e) {
             throw new IllegalStateException("Zapis plana restarta " + id + " nije uspio", e);
         }
     }
@@ -143,7 +144,7 @@ final class RebootPlans {
                 }
             }
             return out;
-        } catch (SQLException | JsonProcessingException e) {
+        } catch (SQLException | JacksonException e) {
             throw new IllegalStateException("Čitanje planova restarta nije uspjelo", e);
         }
     }

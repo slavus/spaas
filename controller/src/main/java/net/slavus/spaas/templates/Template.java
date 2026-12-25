@@ -1,12 +1,11 @@
 package net.slavus.spaas.templates;
 
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
-import java.io.IOException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -76,9 +75,10 @@ public record Template(
             List<PostInstall> postInstall,
             List<String> credentials) {}
 
-    private static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory())
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+    private static final ObjectMapper MAPPER = Mappers.yamlBuilder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build();
 
     static final Pattern SECRET_REF = Pattern.compile("\\$\\{secret:([A-Za-z0-9_]*)}");
     private static final Pattern SECRET_KEY = Pattern.compile("^[A-Z][A-Z0-9_]*(:hex)?$");
@@ -138,7 +138,7 @@ public record Template(
         Doc d;
         try {
             d = MAPPER.readValue(templateYml, Doc.class);
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             String m = e.getMessage();
             throw new IllegalArgumentException("Neispravan template.yml: " + (m == null ? "" : m.split("\n")[0]), e);
         }

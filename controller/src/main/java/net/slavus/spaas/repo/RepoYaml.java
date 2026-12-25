@@ -1,28 +1,26 @@
 package net.slavus.spaas.repo;
 
+import net.slavus.spaas.Mappers;
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
-import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
-import java.io.IOException;
-import java.io.UncheckedIOException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.yaml.YAMLWriteFeature;
 
-/** Čitanje i pisanje YAML datoteka repoa (camelCase ključevi, enumi malim slovima). */
+/**
+ * Čitanje i pisanje YAML datoteka repoa (camelCase ključevi, enumi malim slovima). Neispravan YAML baca
+ * {@link tools.jackson.core.JacksonException} (u Jacksonu 3 je neprovjerena iznimka).
+ */
 public final class RepoYaml {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper(
-                    new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
-                            .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES))
-            .setSerializationInclusion(JsonInclude.Include.NON_NULL);
+    private static final ObjectMapper MAPPER = Mappers.yamlBuilder()
+            .disable(YAMLWriteFeature.WRITE_DOC_START_MARKER)
+            .enable(YAMLWriteFeature.MINIMIZE_QUOTES)
+            .changeDefaultPropertyInclusion(i -> i.withValueInclusion(JsonInclude.Include.NON_NULL))
+            .build();
 
     private RepoYaml() {}
 
     public static <T> T read(byte[] yaml, Class<T> type) {
-        try {
-            return MAPPER.readValue(yaml, type);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return MAPPER.readValue(yaml, type);
     }
 
     /**
@@ -31,14 +29,10 @@ public final class RepoYaml {
      * tipfeleri u ručno gurnutom YAML-u ne prođu tiho; pisanje noviji format ionako blokira {@link RepoFormatGuard}.
      */
     public static <T> T readLenient(byte[] yaml, Class<T> type) {
-        try {
-            return MAPPER.readerFor(type)
-                    .without(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
-                    .with(com.fasterxml.jackson.databind.DeserializationFeature.READ_UNKNOWN_ENUM_VALUES_AS_NULL)
-                    .readValue(yaml);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return MAPPER.readerFor(type)
+                .without(tools.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .with(tools.jackson.databind.cfg.EnumFeature.READ_UNKNOWN_ENUM_VALUES_AS_NULL)
+                .readValue(yaml);
     }
 
     /**
@@ -46,32 +40,20 @@ public final class RepoYaml {
      * {@code assignments:} koji tiho briše prvi).
      */
     public static <T> T readStrict(byte[] yaml, Class<T> type) {
-        try {
-            return MAPPER.readerFor(type).with(com.fasterxml.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-                    .readValue(yaml);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return MAPPER.readerFor(type).with(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                .readValue(yaml);
     }
 
     /** Kao {@link #readStrict}, uz isključene značajke čitanja (npr. {@code ACCEPT_FLOAT_AS_INT}: 75.5 nije 75). */
     public static <T> T readStrict(byte[] yaml, Class<T> type,
-            com.fasterxml.jackson.databind.DeserializationFeature... disabled) {
-        try {
-            com.fasterxml.jackson.databind.ObjectReader r = MAPPER.readerFor(type)
-                    .with(com.fasterxml.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION);
-            for (com.fasterxml.jackson.databind.DeserializationFeature f : disabled) r = r.without(f);
-            return r.readValue(yaml);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+            tools.jackson.databind.DeserializationFeature... disabled) {
+        tools.jackson.databind.ObjectReader r = MAPPER.readerFor(type)
+                .with(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION);
+        for (tools.jackson.databind.DeserializationFeature f : disabled) r = r.without(f);
+        return r.readValue(yaml);
     }
 
     public static byte[] write(Object value) {
-        try {
-            return MAPPER.writeValueAsBytes(value);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return MAPPER.writeValueAsBytes(value);
     }
 }

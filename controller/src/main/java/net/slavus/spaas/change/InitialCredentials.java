@@ -1,10 +1,10 @@
 package net.slavus.spaas.change;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -32,7 +32,7 @@ public class InitialCredentials {
 
     static final int TTL_MINUTES = 15;
     private static final Duration TTL = Duration.ofMinutes(TTL_MINUTES);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final int IV_BYTES = 12;
 
     private record Sealed(String user, Instant expires, byte[] iv, byte[] data) {}
@@ -74,7 +74,7 @@ public class InitialCredentials {
             c.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
             c.updateAAD(aad(svc, user));
             byService.put(svc, new Sealed(user, clock.instant().plus(TTL), iv, c.doFinal(plain)));
-        } catch (IOException | GeneralSecurityException e) {
+        } catch (tools.jackson.core.JacksonException | GeneralSecurityException e) {
             throw new IllegalStateException("Početne lozinke se ne mogu spremiti", e);
         } finally {
             if (plain != null) Arrays.fill(plain, (byte) 0);
@@ -96,7 +96,7 @@ public class InitialCredentials {
             c.updateAAD(aad(svc, user));
             plain = c.doFinal(s.data());
             return Optional.of(JSON.readValue(plain, new TypeReference<List<EnvEntry>>() {}));
-        } catch (IOException | GeneralSecurityException e) {
+        } catch (tools.jackson.core.JacksonException | GeneralSecurityException e) {
             throw new IllegalStateException("Početne lozinke se ne mogu pročitati", e);
         } finally {
             if (plain != null) Arrays.fill(plain, (byte) 0);

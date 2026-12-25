@@ -215,7 +215,7 @@ final class JsonTypeScan {
 
     /** Jackson piše: {@code writeValueAsString} i sl., i omotači repoa ({@code RepoYaml.write}...). */
     static final Sink JACKSON_WRITES = m ->
-            (m.owner.startsWith("com/fasterxml/jackson/") && Set.of("writeValueAsString", "writeValueAsBytes",
+            (m.owner.startsWith("tools/jackson/") && Set.of("writeValueAsString", "writeValueAsBytes",
                     "writeValue", "valueToTree").contains(m.name))
             || (m.owner.startsWith("net/slavus/spaas/") && m.name.equals("write")
                     && m.desc.startsWith("(Ljava/lang/Object;)"));
@@ -254,7 +254,7 @@ final class JsonTypeScan {
             AbstractInsnNode[] insns = mn.instructions.toArray();
             for (int i = 0; i < insns.length; i++) {
                 if (!(insns[i] instanceof MethodInsnNode m) || frames[i] == null || !READ_NAMES.contains(m.name)
-                        || !(m.owner.startsWith("com/fasterxml/jackson/") || m.owner.startsWith("net/slavus/spaas/"))) {
+                        || !(m.owner.startsWith("tools/jackson/") || m.owner.startsWith("net/slavus/spaas/"))) {
                     continue;
                 }
                 Frame<SourceValue> f = frames[i];

@@ -1,9 +1,10 @@
 package net.slavus.spaas.upgrade;
 
+import net.slavus.spaas.Mappers;
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -28,7 +29,7 @@ public final class RegistryPull {
     static final int STALE_MINUTES = 60;
     /** Ključ Docker Huba u {@code auths} (kako ga piše {@code docker login}). */
     static final String DOCKER_HUB_AUTH = "https://index.docker.io/v1/";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final org.jboss.logging.Logger LOG = org.jboss.logging.Logger.getLogger(RegistryPull.class);
 
     private RegistryPull() {}
@@ -134,7 +135,7 @@ public final class RegistryPull {
         root.putObject("auths").putObject(host).put("auth", auth);
         try {
             return JSON.writeValueAsBytes(root);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalStateException("config.json nije napravljen", e);
         }
     }

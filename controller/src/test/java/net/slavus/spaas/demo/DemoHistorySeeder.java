@@ -1,6 +1,7 @@
 package net.slavus.spaas.demo;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -83,7 +84,7 @@ public final class DemoHistorySeeder {
     static final int DAYS = 30;
     static final long GIB = 1024L * 1024 * 1024;
     private static final Pattern DEMO = Pattern.compile("(?m)^baseDomain:\\s*" + Pattern.quote(DEMO_DOMAIN) + "\\s*$");
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final DateTimeFormatter DIR = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
             .withZone(ZoneOffset.UTC);
 

@@ -2,8 +2,8 @@ package net.slavus.spaas.net;
 
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +32,7 @@ public final class SwarmMembership {
             sw = root.putObject("swarm");
         }
         List<String> members = new ArrayList<>();
-        if (sw.get("members") instanceof ArrayNode a) a.forEach(n -> members.add(n.asText()));
+        if (sw.get("members") instanceof ArrayNode a) a.forEach(n -> members.add(n.asString("")));
         members.remove(node);
         if (member) members.add(node);
         if (members.isEmpty()) {

@@ -105,7 +105,7 @@ class CaddyCertSourceTest {
     void keyNotInJsonNorParserErrors() throws Exception {
         var g = TestCerts.generate(30, true, "mail.example.com");
         CertPair p = CertPair.of(g.chainPem(), g.keyPem(), Instant.now(), LE);
-        String json = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules().writeValueAsString(p);
+        String json = net.slavus.spaas.Mappers.json().writeValueAsString(p);
         assertTrue(!json.contains("keyPem") && !json.contains("PRIVATE"), json);
         // neispravan DER: poruka bez detalja parsera
         byte[] bad = TestCerts.pem("PRIVATE KEY", new byte[] {0x30, 0x03, 0x02, 0x01, 0x07, 0x55, 0x66});

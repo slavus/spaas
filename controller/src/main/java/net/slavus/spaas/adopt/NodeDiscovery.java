@@ -1,8 +1,9 @@
 package net.slavus.spaas.adopt;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -26,7 +27,7 @@ public final class NodeDiscovery {
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final int INSPECT_BATCH = 50;
     private static final ObjectMapper JSON =
-            new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+            Mappers.jsonBuilder().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
 
     private static final String L_PROJECT = "com.docker.compose.project";
     private static final String L_SERVICE = "com.docker.compose.service";
@@ -260,7 +261,7 @@ public final class NodeDiscovery {
             if (!line.isBlank()) {
                 JsonNode n = parse(line, "docker volume ls");
                 if (n != null && !n.path("Name").asText("").isEmpty()) {
-                    names.add(n.path("Name").asText());
+                    names.add(n.path("Name").asString(""));
                 }
             }
         }
@@ -420,7 +421,7 @@ public final class NodeDiscovery {
 
     private static List<String> networks(JsonNode c) {
         List<String> result = new ArrayList<>();
-        c.path("NetworkSettings").path("Networks").fieldNames().forEachRemaining(result::add);
+        c.path("NetworkSettings").path("Networks").propertyNames().forEach(result::add);
         return result;
     }
 
@@ -435,9 +436,7 @@ public final class NodeDiscovery {
             source = c.path("HostConfig").path("PortBindings");
         }
         List<String> result = new ArrayList<>();
-        var it = source.fields();
-        while (it.hasNext()) {
-            var e = it.next();
+        for (var e : source.properties()) {
             if (!e.getValue().isArray()) {
                 continue;
             }
@@ -463,7 +462,7 @@ public final class NodeDiscovery {
     private record Labels(JsonNode node) {
         String get(String key) {
             JsonNode v = node.path(key);
-            return v.isTextual() ? v.asText() : null;
+            return v.isTextual() ? v.asString("") : null;
         }
     }
 

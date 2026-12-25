@@ -1,7 +1,8 @@
 package net.slavus.spaas.upgrade;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.io.IOException;
 import java.net.Inet4Address;
@@ -78,7 +79,7 @@ public class RegistryClient {
     static final Duration LIST_BUDGET = Duration.ofMinutes(3);
     static final Duration DEFAULT_RETRY = Duration.ofMinutes(15);
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final Pattern NEXT = Pattern.compile("<([^>]*)>\\s*;[^,]*rel=\"?next\"?", Pattern.CASE_INSENSITIVE);
     private static final Pattern PARAM = Pattern.compile("([A-Za-z_]+)=\"([^\"]*)\"");
 
@@ -305,7 +306,7 @@ public class RegistryClient {
                 throw new Stop(new TagList.Failed("registry " + host + " nije vratio token"));
             }
             return "Bearer " + token;
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new Stop(new TagList.Failed("registry " + host + " je vratio neispravan token"));
         }
     }
@@ -386,11 +387,11 @@ public class RegistryClient {
             List<String> out = new ArrayList<>();
             if (tags.isArray()) {
                 for (JsonNode t : tags) {
-                    if (t.isTextual() && t.asText().length() <= MAX_TAG_LENGTH) out.add(t.asText());
+                    if (t.isTextual() && t.asString("").length() <= MAX_TAG_LENGTH) out.add(t.asString(""));
                 }
             }
             return out;
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new Stop(new TagList.Failed("registry " + host + " je vratio neispravan popis tagova"));
         }
     }

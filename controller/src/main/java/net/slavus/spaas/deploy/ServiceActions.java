@@ -29,8 +29,8 @@ public class ServiceActions {
     static final int MAX_TAIL = 2000;
     private static final Duration ACTION_TIMEOUT = Duration.ofMinutes(5);
     private static final Duration LOGS_TIMEOUT = Duration.ofSeconds(60);
-    private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
-            new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final tools.jackson.databind.ObjectMapper JSON =
+            net.slavus.spaas.Mappers.json();
 
     /** Ishod akcije: {@code output} je stdout i stderr naredbe. */
     public record Result(boolean ok, String output) {}
@@ -102,7 +102,7 @@ public class ServiceActions {
             return list;
         }
         try {
-            List<com.fasterxml.jackson.databind.JsonNode> items = new java.util.ArrayList<>();
+            List<tools.jackson.databind.JsonNode> items = new java.util.ArrayList<>();
             if (text.startsWith("[")) {
                 JSON.readTree(text).forEach(items::add);
             } else {
@@ -114,7 +114,7 @@ public class ServiceActions {
                 list.add(new ContainerState(n.path("Name").asText(""), n.path("Service").asText(""),
                         n.path("State").asText(""), n.path("Health").asText("")));
             }
-        } catch (java.io.IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalStateException("Neispravan izlaz docker compose ps: " + e.getMessage(), e);
         }
         list.sort(java.util.Comparator.comparing(ContainerState::service).thenComparing(ContainerState::name));

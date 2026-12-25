@@ -1,7 +1,8 @@
 package net.slavus.spaas.backup;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -107,7 +108,7 @@ public class ControllerBackupService {
     static final int MAX_DETAIL = 300;
 
     private static final Logger LOG = Logger.getLogger(ControllerBackupService.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final Pattern NOT_EXIST = Pattern.compile(
             "(?i)does not exist|no such file or directory|NoSuchKey|status code 404|404 Not Found");
     private static final Pattern ACCESS_ERROR = Pattern.compile("(?i)access denied|AccessDenied|permission denied"
@@ -439,10 +440,10 @@ public class ControllerBackupService {
             }
             try {
                 JsonNode n = JSON.readTree(l);
-                if ("summary".equals(n.path("message_type").asText()) && n.hasNonNull("snapshot_id")) {
-                    id = n.get("snapshot_id").asText();
+                if ("summary".equals(n.path("message_type").asString("")) && n.hasNonNull("snapshot_id")) {
+                    id = n.get("snapshot_id").asString("");
                 }
-            } catch (IOException e) {
+            } catch (tools.jackson.core.JacksonException e) {
                 // redak koji nije JSON
             }
         }

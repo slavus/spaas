@@ -1,11 +1,11 @@
 package net.slavus.spaas.provision;
 
+import net.slavus.spaas.Mappers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -289,9 +289,9 @@ class BootstrapRendererTest {
     @Test
     void daemonJsonSerializedWithSortedKeys() throws Exception {
         String json = b64var(render(all(), Family.RHEL), "DAEMON_JSON_B64");
-        var tree = new ObjectMapper().readTree(json);
+        var tree = Mappers.json().readTree(json);
         List<String> keys = new ArrayList<>();
-        tree.fieldNames().forEachRemaining(keys::add);
+        keys.addAll(tree.propertyNames());
         assertEquals(List.of("live-restore", "log-driver", "log-opts", "max-concurrent-downloads",
                 "userland-proxy"), keys);
         assertEquals("local", tree.get("log-driver").asText());

@@ -1069,7 +1069,7 @@ class BackupInstallerTest {
      */
     @Test
     void composeHasMetricsServiceWithoutPorts() throws Exception {
-        var yaml = new com.fasterxml.jackson.databind.ObjectMapper(new com.fasterxml.jackson.dataformat.yaml.YAMLFactory());
+        var yaml = net.slavus.spaas.Mappers.yaml();
         var compose = yaml.readTree(Path.of("..", "deploy", "node", "compose.yml").toFile());
         var m = compose.path("services").path("metrics");
         assertFalse(m.isMissingNode(), compose.toString());

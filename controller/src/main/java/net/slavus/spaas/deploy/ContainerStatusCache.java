@@ -50,8 +50,8 @@ public class ContainerStatusCache {
 
     private static final Logger LOG = Logger.getLogger(ContainerStatusCache.class);
     private static final Duration PS_TIMEOUT = Duration.ofSeconds(30);
-    private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
-            new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final tools.jackson.databind.ObjectMapper JSON =
+            net.slavus.spaas.Mappers.json();
     private static final Pattern PROJECT = Pattern.compile("(?:^|,)com\\.docker\\.compose\\.project=([^,]*)");
 
     private final GitStore git;
@@ -248,10 +248,10 @@ public class ContainerStatusCache {
             Map<String, int[]> out = new HashMap<>();
             for (String line : r.stdout().split("\\R")) {
                 if (line.isBlank()) continue;
-                com.fasterxml.jackson.databind.JsonNode n;
+                tools.jackson.databind.JsonNode n;
                 try {
                     n = JSON.readTree(line);
-                } catch (java.io.IOException e) {
+                } catch (tools.jackson.core.JacksonException e) {
                     throw new IllegalStateException("Neispravan izlaz docker ps", e);
                 }
                 Matcher m = PROJECT.matcher(n.path("Labels").asText(""));

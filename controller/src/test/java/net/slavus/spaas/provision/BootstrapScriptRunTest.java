@@ -1,13 +1,14 @@
 package net.slavus.spaas.provision;
 
+import net.slavus.spaas.Mappers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -38,7 +39,7 @@ import org.junit.jupiter.params.provider.EnumSource;
  */
 class BootstrapScriptRunTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     private static final List<String> TOOLS = List.of("rpm", "dnf", "dpkg-query", "dpkg", "apt-get", "curl",
             "systemctl", "sshd", "fail2ban-client", "nft", "firewall-cmd", "firewall-offline-cmd", "sysctl",

@@ -7,9 +7,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
-import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.snakeyaml.engine.v2.api.Load;
+import org.snakeyaml.engine.v2.api.LoadSettings;
 
 /**
  * Izmjene compose teksta redak po redak: komentari, redoslijed, navodnici i prazni retci ostaju kakvi jesu (isti
@@ -67,7 +66,7 @@ public final class ComposeEdit {
     /** Tekst se učitava kao YAML s razriješenim sidrima i aliasima (kao {@code docker compose config}). */
     static boolean composes(String text) {
         try {
-            new Yaml(new SafeConstructor(new LoaderOptions())).load(text);
+            new Load(LoadSettings.builder().build()).loadFromString(text);
             return true;
         } catch (RuntimeException e) {
             return false;

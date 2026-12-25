@@ -1,6 +1,6 @@
 package net.slavus.spaas.net;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Clock;
@@ -688,7 +688,7 @@ public class NetworkSwitchService {
             toSwarm = RepoLock.run(() -> ClusterState.load(git).cluster().networkMigration().toSwarm());
             edge = RepoLock.run(() -> {
                 commitCluster(root -> {
-                    boolean toWg = root.path("networkMigration").path("to").asText().equals(
+                    boolean toWg = root.path("networkMigration").path("to").asString("").equals(
                             Network.WIREGUARD.yamlValue());
                     root.remove("networkMigration");
                     if (toWg && root.get("swarm") instanceof ObjectNode sw) {

@@ -1,9 +1,10 @@
 package net.slavus.spaas.e2e;
 
+import net.slavus.spaas.Mappers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.restassured.path.json.JsonPath;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -49,7 +50,7 @@ final class ControllerContainerSupport {
     /** Image Caddyja na kojem se temelji testni {@code spaas-caddy} (Caddy 2.11.9 s hetzner DNS-om i L4). */
     static final String CADDY_BASE = "spaas/caddy:0.5.0";
     static final String ADMIN = "admin";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     private ControllerContainerSupport() {}
 
@@ -299,7 +300,7 @@ final class ControllerContainerSupport {
     static String json(Object o) {
         try {
             return JSON.writeValueAsString(o);
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

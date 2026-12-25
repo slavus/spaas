@@ -2,7 +2,7 @@ package net.slavus.spaas.adopt;
 
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
@@ -60,8 +60,8 @@ public class CaddyTakeover {
     private static final Set<String> SECRET_DIRECTIVES = Set.of("token", "password", "secret", "key");
     /** Portovi koje spaas Caddy uvijek objavljuje. */
     private static final Set<String> DEFAULT_PORTS = Set.of("80:80", "443:443", "443:443/udp");
-    private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
-            new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final tools.jackson.databind.ObjectMapper JSON =
+            net.slavus.spaas.Mappers.json();
     /** Mountovi koje spaas Caddy ima u vlastitom rasporedu (conf, _data). */
     private static final Set<String> OWN_MOUNTS = Set.of("/etc/caddy", "/etc/caddy/Caddyfile", "/data", "/config");
     private static final java.util.regex.Pattern ENV_PLACEHOLDER = java.util.regex.Pattern.compile(
@@ -731,12 +731,12 @@ public class CaddyTakeover {
                 ExecResult r = exec("docker inspect -f '{{json .Config.Env}}' " + quote(p.old().container()), TIMEOUT);
                 if (r.ok()) {
                     try {
-                        for (com.fasterxml.jackson.databind.JsonNode n : JSON.readTree(r.stdout())) {
-                            String kv = n.asText();
+                        for (tools.jackson.databind.JsonNode n : JSON.readTree(r.stdout())) {
+                            String kv = n.asString("");
                             int eq = kv.indexOf('=');
                             if (eq > 0) oldEnv.put(kv.substring(0, eq), kv.substring(eq + 1));
                         }
-                    } catch (java.io.IOException | RuntimeException e) {
+                    } catch (RuntimeException e) {
                         job.log("upozorenje: okolina starog Caddyja nije pročitana: " + e.getMessage());
                     }
                 }

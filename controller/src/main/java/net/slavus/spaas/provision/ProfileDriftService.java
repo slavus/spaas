@@ -1,9 +1,10 @@
 package net.slavus.spaas.provision;
 
+import net.slavus.spaas.Mappers;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -96,7 +97,7 @@ public class ProfileDriftService implements NodeRemoved {
     private static final Duration CHECK_TIMEOUT = Duration.ofMinutes(10);
     private static final Duration SHORT = Duration.ofSeconds(60);
     private static final Duration FULL_RUN = Duration.ofMinutes(60);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final Logger LOG = Logger.getLogger(ProfileDriftService.class);
 
     /**
@@ -469,7 +470,7 @@ public class ProfileDriftService implements NodeRemoved {
             try {
                 Item i = JSON.readValue(l, Item.class);
                 if (i.step() != null) out.add(i);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.debugf("Redak --check nije JSON: %s", l);
             }
         }
@@ -663,7 +664,7 @@ public class ProfileDriftService implements NodeRemoved {
                 return UNKNOWN.equals(rs.getString(2)) ? Status.unknown(rs.getString(1), items, rs.getString(4))
                         : Status.of(items, rs.getString(1));
             }
-        } catch (SQLException | JsonProcessingException e) {
+        } catch (SQLException | JacksonException e) {
             throw new IllegalStateException("Čitanje stanja profila noda " + node + " nije uspjelo", e);
         }
     }
@@ -707,7 +708,7 @@ public class ProfileDriftService implements NodeRemoved {
             ps.setString(4, JSON.writeValueAsString(s.items()));
             ps.setString(5, s.error());
             ps.executeUpdate();
-        } catch (SQLException | JsonProcessingException e) {
+        } catch (SQLException | JacksonException e) {
             throw new IllegalStateException("Zapis stanja profila noda " + node + " nije uspio", e);
         }
     }

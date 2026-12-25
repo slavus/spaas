@@ -1,11 +1,13 @@
 package net.slavus.spaas.notify;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.SocketAddress;
@@ -47,7 +49,7 @@ public final class WebhookChannel implements Notifier.Channel {
     static final int CONNECT_MS = 5_000;
     static final int TOTAL_MS = 10_000;
     static final int MAX_URL = NotifySecrets.MAX_VALUE;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     /** Tijelo {@code generic} (redoslijed polja kao u ugovoru). */
     @com.fasterxml.jackson.annotation.JsonPropertyOrder({"cluster", "event", "items", "sentAt"})
@@ -160,7 +162,7 @@ public final class WebhookChannel implements Notifier.Channel {
         byte[] body = body(m);
         boolean tls = t.scheme().equals(NotifyGuard.HTTPS);
         HttpClientOptions options = new HttpClientOptions().setConnectTimeout(connectMs).setKeepAlive(false)
-                .setMaxRedirects(0).setVerifyHost(true).setTrustAll(false).setForceSni(true).setMaxPoolSize(1);
+                .setMaxRedirects(0).setVerifyHost(true).setTrustAll(false).setForceSni(true);
         if (trust != null) {
             options.setTrustOptions(trust);
         }
@@ -176,7 +178,8 @@ public final class WebhookChannel implements Notifier.Channel {
         if (secret != null && !secret.isEmpty()) {
             req.putHeader("X-Spaas-Signature", "sha256=" + signature(secret, ts, body));
         }
-        HttpClient client = vertx.createHttpClient(options);
+        // jedna veza po slanju (Vert.x 5: veličina poola je u PoolOptions)
+        HttpClient client = vertx.createHttpClient(options, new PoolOptions().setHttp1MaxSize(1));
         int status;
         try {
             // samo status: tijelo odgovora se ne čita (klijent se zatvara odmah, veza se prekida)
@@ -207,7 +210,7 @@ public final class WebhookChannel implements Notifier.Channel {
                     i.severity(), i.subject(), i.message(), i.since() == null ? null : i.since().toString(),
                     m.eventOf(i))).toList();
             return JSON.writeValueAsBytes(new GenericBody(cluster, m.event(), items, m.sentAt().toString()));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Tijelo webhooka se ne može zapisati", e);
         }
     }

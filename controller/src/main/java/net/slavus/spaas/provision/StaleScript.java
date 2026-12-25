@@ -1,6 +1,6 @@
 package net.slavus.spaas.provision;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -100,7 +100,7 @@ public final class StaleScript {
             if (!yml.has(FIELD)) return;
             yml.remove(FIELD);
         } else {
-            if (yml.has(FIELD) && reason.equals(yml.get(FIELD).asText())) return;
+            if (yml.has(FIELD) && reason.equals(yml.get(FIELD).asString(""))) return;
             yml.put(FIELD, reason);
         }
         writes.put(path, RepoYaml.write(yml));

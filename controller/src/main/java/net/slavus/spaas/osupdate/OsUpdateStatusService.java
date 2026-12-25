@@ -1,9 +1,8 @@
 package net.slavus.spaas.osupdate;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.cfg.DateTimeFeature;
+import net.slavus.spaas.Mappers;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -76,8 +75,8 @@ public class OsUpdateStatusService implements OsUpdateHints, NodeRemoved {
 
     private static final Duration SHORT = Duration.ofSeconds(60);
     private static final Duration CHECK = Duration.ofMinutes(5);
-    static final ObjectMapper JSON = JsonMapper.builder().addModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS).build();
+    static final ObjectMapper JSON = Mappers.jsonBuilder()
+            .disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS).build();
     private static final Logger LOG = Logger.getLogger(OsUpdateStatusService.class);
 
     /** Zakazani ili zadnji restart u prozoru u kojem je node. */
@@ -242,7 +241,7 @@ public class OsUpdateStatusService implements OsUpdateHints, NodeRemoved {
                 String at = rs.getString(3);
                 return new View(s, rs.getString(2), at == null ? null : Instant.parse(at), planned);
             }
-        } catch (SQLException | java.io.IOException e) {
+        } catch (SQLException | tools.jackson.core.JacksonException e) {
             throw new IllegalStateException("Čitanje stanja ažuriranja noda " + node + " nije uspjelo", e);
         }
     }
@@ -313,7 +312,7 @@ public class OsUpdateStatusService implements OsUpdateHints, NodeRemoved {
                     ps.executeUpdate();
                 }
             }
-        } catch (SQLException | java.io.IOException e) {
+        } catch (SQLException | tools.jackson.core.JacksonException e) {
             throw new IllegalStateException("Zapis stanja ažuriranja noda " + node + " nije uspio", e);
         }
     }

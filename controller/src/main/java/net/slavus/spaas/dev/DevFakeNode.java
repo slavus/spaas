@@ -1,8 +1,9 @@
 package net.slavus.spaas.dev;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import net.slavus.spaas.Mappers;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -18,7 +19,7 @@ import net.slavus.spaas.node.ExecResult;
  */
 final class DevFakeNode {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     static final String BLOG_DIR = "/opt/blog";
     static final String PROXY_DIR = "/opt/proxy";

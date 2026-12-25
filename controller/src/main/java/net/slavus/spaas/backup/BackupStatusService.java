@@ -1,9 +1,10 @@
 package net.slavus.spaas.backup;
 
+import net.slavus.spaas.Mappers;
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -63,7 +64,7 @@ public class BackupStatusService {
     static final String FAILED = "failed";
 
     private static final Logger LOG = Logger.getLogger(BackupStatusService.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final Pattern CRON_LINE = Pattern.compile(
             "^(\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+)\\s+" + Pattern.quote(BackupInstaller.ETC_BACKUP)
                     + "/(\\S+)\\.sh(?:\\s.*)?$");
@@ -584,7 +585,7 @@ public class BackupStatusService {
         return ex.read("/backups/" + svc + "/last.json").map(b -> {
             try {
                 return lastRun(JSON.readTree(b));
-            } catch (java.io.IOException e) {
+            } catch (tools.jackson.core.JacksonException e) {
                 return null;
             }
         });
@@ -693,18 +694,18 @@ public class BackupStatusService {
             JsonNode n;
             try {
                 n = JSON.readTree(line);
-            } catch (java.io.IOException e) {
+            } catch (tools.jackson.core.JacksonException e) {
                 continue;
             }
             if (n.hasNonNull("crontab")) {
-                for (String l : n.get("crontab").asText().split("\n")) {
+                for (String l : n.get("crontab").asString("").split("\n")) {
                     Matcher m = CRON_LINE.matcher(l.strip());
                     if (m.matches()) {
                         crons.put(m.group(2), m.group(1));
                     }
                 }
             } else if (n.hasNonNull("service")) {
-                services.put(n.get("service").asText(), nodeSvc(n));
+                services.put(n.get("service").asString(""), nodeSvc(n));
             }
         }
     }
@@ -715,10 +716,10 @@ public class BackupStatusService {
         JsonNode snaps = n.get("snapshots");
         if (snaps != null && snaps.isArray()) {
             for (JsonNode s : snaps) {
-                if (s.hasNonNull("ts") && s.path("complete").asInt() == 1) {
-                    String ts = s.get("ts").asText();
+                if (s.hasNonNull("ts") && s.path("complete").asInt(0) == 1) {
+                    String ts = s.get("ts").asString("");
                     local.put(ts, new Snapshot(ts, OK, longOrNull(s, "sizeBytes"), null,
-                            s.hasNonNull("commit") ? s.get("commit").asText() : null, "local", false,
+                            s.hasNonNull("commit") ? s.get("commit").asString("") : null, "local", false,
                             reason(s), mode(s), imageRefs(s.get("imageRefs"))));
                 }
             }
@@ -726,21 +727,21 @@ public class BackupStatusService {
         JsonNode p = n.get("progress");
         Progress progress = p != null && p.isObject()
                 ? new Progress(text(p, "phase"), p.path("percent").canConvertToInt() && p.hasNonNull("percent")
-                        ? p.get("percent").asInt() : null)
+                        ? p.get("percent").asInt(0) : null)
                 : null;
         return new NodeSvc(l, local, progress);
     }
 
     private static String text(JsonNode n, String field) {
-        return n.hasNonNull(field) ? n.get(field).asText() : null;
+        return n.hasNonNull(field) ? n.get(field).asString("") : null;
     }
 
     private static LastRun lastRun(JsonNode n) {
         if (n == null || !n.isObject() || !n.hasNonNull("ts") || !n.hasNonNull("status")) {
             return null;
         }
-        return new LastRun(n.get("ts").asText(), n.get("status").asText(), longOrNull(n, "durationSec"),
-                longOrNull(n, "sizeBytes"), n.hasNonNull("error") ? n.get("error").asText() : null, reason(n),
+        return new LastRun(n.get("ts").asString(""), n.get("status").asString(""), longOrNull(n, "durationSec"),
+                longOrNull(n, "sizeBytes"), n.hasNonNull("error") ? n.get("error").asString("") : null, reason(n),
                 mode(n));
     }
 
@@ -756,11 +757,10 @@ public class BackupStatusService {
     static Map<String, String> imageRefs(JsonNode n) {
         Map<String, String> out = new LinkedHashMap<>();
         if (n == null || !n.isObject()) return out;
-        var it = n.fields();
-        while (it.hasNext() && out.size() < MAX_IMAGE_REFS) {
-            var e = it.next();
-            if (e.getKey().length() <= 64 && e.getValue().isTextual() && e.getValue().asText().length() <= 512) {
-                out.put(e.getKey(), e.getValue().asText());
+        for (var e : n.properties()) {
+            if (out.size() >= MAX_IMAGE_REFS) break;
+            if (e.getKey().length() <= 64 && e.getValue().isTextual() && e.getValue().asString("").length() <= 512) {
+                out.put(e.getKey(), e.getValue().asString(""));
             }
         }
         return out;
@@ -772,7 +772,7 @@ public class BackupStatusService {
     }
 
     private static Long longOrNull(JsonNode n, String field) {
-        return n.hasNonNull(field) && n.get(field).canConvertToLong() ? n.get(field).asLong() : null;
+        return n.hasNonNull(field) && n.get(field).canConvertToLong() ? n.get(field).asLong(0) : null;
     }
 
     /**
@@ -799,7 +799,7 @@ public class BackupStatusService {
             java.util.Set<String> out = new java.util.TreeSet<>();
             for (JsonNode s : JSON.readTree(r.stdout())) {
                 for (JsonNode p : s.path("paths")) {
-                    Matcher m = SNAPSHOT_DIR.matcher(p.asText());
+                    Matcher m = SNAPSHOT_DIR.matcher(p.asString(""));
                     if (m.find()) {
                         out.add(m.group(1) + "-" + m.group(2) + "-" + m.group(3) + "T" + m.group(4) + ":"
                                 + m.group(5) + ":" + m.group(6) + "Z");
@@ -807,7 +807,7 @@ public class BackupStatusService {
                 }
             }
             return out;
-        } catch (java.io.IOException | RuntimeException e) {
+        } catch (RuntimeException e) {
             LOG.warnf("restic snapshots za %s nije uspio: %s", svc, e.getMessage());
             return null;
         }
@@ -899,7 +899,7 @@ public class BackupStatusService {
         if (json == null || json.isBlank()) return Map.of();
         try {
             return imageRefs(JSON.readTree(json));
-        } catch (java.io.IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             return Map.of();
         }
     }
@@ -908,7 +908,7 @@ public class BackupStatusService {
         if (images.isEmpty()) return null;
         try {
             return JSON.writeValueAsString(new java.util.TreeMap<>(images));
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

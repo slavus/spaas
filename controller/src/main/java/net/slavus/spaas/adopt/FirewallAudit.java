@@ -1,7 +1,8 @@
 package net.slavus.spaas.adopt;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -40,7 +41,7 @@ public final class FirewallAudit {
             + "{{json .NetworkSettings.Ports}}{{\"\\t\"}}{{json .HostConfig.PortBindings}}' $ids; fi; fi";
     static final int RANGE_MIN = 3;
     private static final Duration TIMEOUT = Duration.ofSeconds(120);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final Pattern PROCESS = Pattern.compile("\\(\"([^\"]+)\",pid=");
     private static final Pattern CONTAINER_PORT = Pattern.compile("^([0-9]{1,5})/(tcp|udp)$");
     private static final String SSHD_SOURCE = "sshd (stvarni port sshd-a)";
@@ -139,8 +140,7 @@ public final class FirewallAudit {
             // pokrenut: stvarna objava; zaustavljen: tražena objava (vrijedi nakon pokretanja)
             JsonNode ports = json(running ? t[2] : t[3]);
             if (ports == null || !ports.isObject()) continue;
-            for (var it = ports.fields(); it.hasNext(); ) {
-                var e = it.next();
+            for (var e : ports.properties()) {
                 Matcher cp = CONTAINER_PORT.matcher(e.getKey());
                 if (!cp.matches() || !e.getValue().isArray()) continue; // izložen, ali ne objavljen
                 String proto = cp.group(2);
@@ -212,7 +212,7 @@ public final class FirewallAudit {
         if (t.isEmpty() || t.equals("null")) return null;
         try {
             return JSON.readTree(t);
-        } catch (java.io.IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             return null;
         }
     }

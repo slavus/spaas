@@ -1,8 +1,8 @@
 package net.slavus.spaas.tls;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import java.io.IOException;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,7 +39,7 @@ public final class TlsRequests {
     /** Direktorij certifikata pod {@code _data} (isključen iz backupa). */
     public static final String CERTS_DIR = "certs";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     /** Riječ reload naredbe: bez znakova koje ljuska tumači (isto kao riječi hooka u {@code CatalogPolicy}). */
     private static final Pattern WORD = Pattern.compile("[A-Za-z0-9._:/=@%+,-]+");
     private static final Pattern CONTAINER_PATH = Pattern.compile("^/[A-Za-z0-9._/-]*$");
@@ -210,7 +210,7 @@ public final class TlsRequests {
         List<String> argv;
         try {
             argv = JSON.readValue(raw, new TypeReference<List<String>>() {});
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (tools.jackson.core.JacksonException | IllegalArgumentException e) {
             return null;
         }
         if (argv == null || argv.isEmpty()) return null;

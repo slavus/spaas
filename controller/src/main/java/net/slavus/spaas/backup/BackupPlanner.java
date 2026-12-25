@@ -1,9 +1,10 @@
 package net.slavus.spaas.backup;
 
+import net.slavus.spaas.Mappers;
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -40,7 +41,7 @@ public final class BackupPlanner {
     /** Bez {@code SPAAS_KEEP_UNTIL} se proširuje u ništa (KEEP_UNTIL je provjeren: samo znamenke). */
     static final String KEEP_TAG = "${KEEP_UNTIL:+--tag " + BackupScript.FINAL_TAG + " --tag \""
             + BackupScript.KEEP_TAG_PREFIX + "$KEEP_UNTIL\"}";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     private BackupPlanner() {}
 
@@ -390,7 +391,7 @@ public final class BackupPlanner {
         try {
             strategiesJson = JSON.writeValueAsString(strategies);
             imageRefsJson = JSON.writeValueAsString(imageRefs);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
         // Zapisi "<sha256>\t<putanja>\0": putanja smije sadržavati bilo što osim NUL-a; zapis koji ne odgovara

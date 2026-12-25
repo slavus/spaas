@@ -1,12 +1,13 @@
 package net.slavus.spaas.system;
 
+import net.slavus.spaas.Mappers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,7 +40,7 @@ class SelfUpgradeScriptTest {
     static final String NEW_COMPOSE = "name: spaas\nservices:\n  controller:\n    image: x # novi\n";
     static final String ENV = "SPAAS_CONTROLLER_IMAGE=" + OLD + "\nSPAAS_IMAGES_PREFIX=ghcr.io/slavus\n"
             + "SPAAS_GUI_PORT=8081\nSPAAS_ADMIN_PASSWORD=tajna\n";
-    static final ObjectMapper JSON = new ObjectMapper();
+    static final ObjectMapper JSON = Mappers.json();
 
     @TempDir Path tmp;
     Path dir;

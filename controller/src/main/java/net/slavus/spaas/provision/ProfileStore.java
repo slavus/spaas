@@ -1,10 +1,10 @@
 package net.slavus.spaas.provision;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -42,9 +42,10 @@ public final class ProfileStore {
     /** Prefiks putanje hookova u repou. */
     public static final String HOOKS_PREFIX = DIR + "/hooks/";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory())
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+    private static final ObjectMapper MAPPER = Mappers.yamlBuilder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build();
 
     static final Pattern PACKAGE = Pattern.compile("^[a-z0-9][a-z0-9.+_-]*$");
     static final Pattern PORT_PROTO = Pattern.compile("^([0-9]{1,5})/(tcp|udp)$");
@@ -166,7 +167,7 @@ public final class ProfileStore {
             p = tree == null || tree.isMissingNode() || tree.isNull()
                     ? MAPPER.readValue("{}", Profile.class)
                     : MAPPER.treeToValue(tree, Profile.class);
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalArgumentException(firstLine(e.getMessage()), e);
         }
         if (p.name() != null && !p.name().equals(name)) {
@@ -181,7 +182,7 @@ public final class ProfileStore {
         JsonNode root;
         try {
             root = MAPPER.readTree(yaml);
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             out.add(new Violation("", "Neispravan YAML: " + firstLine(e.getMessage())));
             return out;
         }
@@ -225,10 +226,10 @@ public final class ProfileStore {
         void profile(JsonNode root) {
             Map<String, BiConsumer<String, JsonNode>> keys = new LinkedHashMap<>();
             keys.put("name", (p, n) -> {
-                if (text(p, n) && !ServiceName.isValid(n.asText())) add(p, "Neispravno ime profila");
+                if (text(p, n) && !ServiceName.isValid(n.asString(""))) add(p, "Neispravno ime profila");
             });
             keys.put("description", (p, n) -> {
-                if (text(p, n) && CONTROL.matcher(n.asText()).find()) {
+                if (text(p, n) && CONTROL.matcher(n.asString("")).find()) {
                     add(p, "Mora biti jedan redak bez kontrolnih znakova");
                 }
             });
@@ -255,7 +256,7 @@ public final class ProfileStore {
             keys.put("journald", (p, n) -> flatMap(p, n, CONF_KEY));
             keys.put("autoUpdates", (p, n) -> oneOf(p, n, "security", "off"));
             keys.put("zram", (p, n) -> object(p, n, Map.of("percent", (p2, n2) -> {
-                if (!n2.isInt() || n2.asInt() < 1 || n2.asInt() > 100) add(p2, "Mora biti cijeli broj od 1 do 100");
+                if (!n2.isInt() || n2.asInt(0) < 1 || n2.asInt(0) > 100) add(p2, "Mora biti cijeli broj od 1 do 100");
             })));
             keys.put("timezone", (p, n) -> pattern(p, n, WORD));
             keys.put("timeSync", (p, n) -> oneOf(p, n, "chrony"));
@@ -301,7 +302,7 @@ public final class ProfileStore {
                 if (!key.matcher(e.getKey()).matches()) add(p, "Neispravan ključ");
                 if (v.isBoolean()) {
                     add(p, "Vrijednost mora biti tekst ili broj (stavi je u navodnike, npr. \"no\")");
-                } else if (!(v.isTextual() || v.isNumber()) || !SAFE_VALUE.matcher(v.asText()).matches()) {
+                } else if (!(v.isTextual() || v.isNumber()) || !SAFE_VALUE.matcher(v.asString("")).matches()) {
                     add(p, "Neispravna vrijednost (dopuštena su slova, brojke, razmak i ._:/,@+=-)");
                 }
             }
@@ -326,7 +327,7 @@ public final class ProfileStore {
         private void jail(String path, JsonNode n) {
             object(path, n, Map.of(
                     "maxretry", (p, v) -> {
-                        if (!v.isInt() || v.asInt() < 1) add(p, "Mora biti pozitivan cijeli broj");
+                        if (!v.isInt() || v.asInt(0) < 1) add(p, "Mora biti pozitivan cijeli broj");
                     },
                     "findtime", (p, v) -> pattern(p, v, F2B_TIME),
                     "bantime", (p, v) -> pattern(p, v, F2B_TIME),
@@ -344,14 +345,14 @@ public final class ProfileStore {
                 JsonNode f = n.get(i);
                 object(p, f, Map.of(
                         "path", (p2, v) -> {
-                            if (text(p2, v) && !validFilePath(v.asText())) {
+                            if (text(p2, v) && !validFilePath(v.asString(""))) {
                                 add(p2, "Putanja mora biti apsolutna, bez '..', ispod /etc, /usr/local ili /root: "
-                                        + v.asText());
+                                        + v.asString(""));
                             }
                         },
                         "mode", (p2, v) -> pattern(p2, v, MODE),
                         "content", (p2, v) -> {
-                            if (text(p2, v)) placeholders(p2, v.asText());
+                            if (text(p2, v)) placeholders(p2, v.asString(""));
                         }));
                 if (f.isObject()) {
                     for (String required : List.of("path", "content")) {
@@ -403,7 +404,7 @@ public final class ProfileStore {
             }
             for (int i = 0; i < n.size(); i++) {
                 String p = path + "[" + i + "]";
-                if (text(p, n.get(i))) check.accept(p, n.get(i).asText());
+                if (text(p, n.get(i))) check.accept(p, n.get(i).asString(""));
             }
         }
 
@@ -418,11 +419,11 @@ public final class ProfileStore {
         }
 
         private void pattern(String path, JsonNode n, Pattern p) {
-            if (text(path, n) && !p.matcher(n.asText()).matches()) add(path, "Neispravna vrijednost: " + n.asText());
+            if (text(path, n) && !p.matcher(n.asString("")).matches()) add(path, "Neispravna vrijednost: " + n.asString(""));
         }
 
         private void oneOf(String path, JsonNode n, String... allowed) {
-            if (!n.isTextual() || !List.of(allowed).contains(n.asText())) {
+            if (!n.isTextual() || !List.of(allowed).contains(n.asString(""))) {
                 add(path, "Dopušteno: " + String.join(", ", allowed)
                         + (n.isBoolean() ? " (stavi vrijednost u navodnike)" : ""));
             }

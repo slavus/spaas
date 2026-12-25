@@ -85,7 +85,7 @@ class NativeReflectionCoverageTest {
             for (JsonTypeScan.Root root : JsonTypeScan.sinkValues(c, JsonTypeScan.JACKSON_WRITES)) {
                 reach.root(root.type(), root.path());
             }
-            if (c.getSuperclass() == com.fasterxml.jackson.core.type.TypeReference.class
+            if (c.getSuperclass() == tools.jackson.core.type.TypeReference.class
                     && c.getGenericSuperclass() instanceof ParameterizedType p) {
                 reach.root(p.getActualTypeArguments()[0], c.getName() + " (TypeReference)");
             }

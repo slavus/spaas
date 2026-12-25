@@ -1,6 +1,6 @@
 package net.slavus.spaas.change;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.io.IOException;
@@ -398,7 +398,7 @@ public class ClusterSettingsService {
             if (n == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + s.cluster().edgeNode());
             // sirova vrijednost iz cluster.yml (bez zadanih), za vraćanje kad rekreacija ne uspije
             ObjectNode root = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
-            String prev = root.hasNonNull("dnsProvider") ? root.get("dnsProvider").asText() : null;
+            String prev = root.hasNonNull("dnsProvider") ? root.get("dnsProvider").asString("") : null;
             return new Start(new Edge(n.name(), n.basePath() + "/" + s.cluster().caddyDir()), prev);
         });
         Edge e = st.edge();
@@ -485,7 +485,7 @@ public class ClusterSettingsService {
             String commit = RepoLock.run(() -> {
                 edgeCaddy.sync(r.author());
                 ObjectNode root = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
-                String now = root.hasNonNull("dnsProvider") ? root.get("dnsProvider").asText() : null;
+                String now = root.hasNonNull("dnsProvider") ? root.get("dnsProvider").asString("") : null;
                 // netko je u međuvremenu promijenio provider: njegova izmjena ostaje
                 if (!Objects.equals(now, r.provider()) || Objects.equals(now, r.previousProvider())) return null;
                 if (r.previousProvider() == null) root.remove("dnsProvider");

@@ -1,14 +1,14 @@
 package net.slavus.spaas.adopt;
 
+import net.slavus.spaas.Mappers;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -634,7 +634,7 @@ class CaddyTakeoverTest {
 
     @Test
     void composeHasSameLayoutAsEdgeCompose() throws Exception {
-        ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
+        ObjectMapper yaml = Mappers.yaml();
         // predložak ima prefiks iz varijable (instalacija upisuje stvarni); preuzimanje piše stvarni prefiks
         JsonNode expected = yaml.readTree(Files.readString(Path.of("../deploy/gateway/caddy/compose.yml"))
                 .replace("${SPAAS_IMAGES_PREFIX:-" + net.slavus.spaas.SpaasImages.DEFAULT_PREFIX + "}",

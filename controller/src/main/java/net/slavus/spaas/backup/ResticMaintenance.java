@@ -2,7 +2,7 @@ package net.slavus.spaas.backup;
 
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -89,8 +89,8 @@ public class ResticMaintenance {
     static final String NO_ADMIN = "administratorske vjerodajnice backupa nisu postavljene";
 
     private static final Logger LOG = Logger.getLogger(ResticMaintenance.class);
-    private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
-            new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final tools.jackson.databind.ObjectMapper JSON =
+            net.slavus.spaas.Mappers.json();
     /**
      * restic < 0.17 nema poseban izlazni kod za nepostojeći repozitorij, a savjet „Is there a repository…“ ispiše
      * uz svaku grešku otvaranja configa (i uz 403), pa treba i oznaka nepostojanja i izostanak oznake pristupa.
@@ -296,7 +296,7 @@ public class ResticMaintenance {
                 }
                 ids.add(id);
             }
-        } catch (java.io.IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalStateException("restic snapshots: izlaz nije JSON", e);
         }
         if (ids.isEmpty()) {
@@ -602,13 +602,13 @@ public class ResticMaintenance {
         try {
             for (JsonNode s : JSON.readTree(l.stdout().isBlank() ? "[]" : l.stdout())) {
                 for (JsonNode t : s.path("tags")) {
-                    String d = keepUntilDate(t.asText());
+                    String d = keepUntilDate(t.asString(""));
                     if (d != null && LocalDate.parse(d, DateTimeFormatter.BASIC_ISO_DATE).isBefore(today)) {
                         expired.add(d);
                     }
                 }
             }
-        } catch (java.io.IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             return new Outcome(false, "Popis završnih snimki nije čitljiv: " + e.getMessage());
         }
         StringBuilder log = new StringBuilder();

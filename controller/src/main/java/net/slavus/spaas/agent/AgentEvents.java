@@ -1,10 +1,10 @@
 package net.slavus.spaas.agent;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,7 +21,7 @@ import net.slavus.spaas.node.NodeOps;
 @ApplicationScoped
 public class AgentEvents {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final Set<String> ACTIONS = Set.of("start", "die", "oom");
     private static final String HEALTH = "health_status";
     /** ID kontejnera (heksadecimalno, 12–64 znaka). */
@@ -66,7 +66,7 @@ public class AgentEvents {
         JsonNode n;
         try {
             n = JSON.readTree(line);
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             return null;
         }
         if (n == null || !n.isObject()) return null;
@@ -89,7 +89,7 @@ public class AgentEvents {
 
     private static String text(JsonNode attrs, String key) {
         JsonNode v = attrs.get(key);
-        if (v == null || !v.isTextual() || v.asText().isEmpty()) return null;
-        return v.asText();
+        if (v == null || !v.isTextual() || v.asString("").isEmpty()) return null;
+        return v.asString("");
     }
 }

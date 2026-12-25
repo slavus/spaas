@@ -2,9 +2,8 @@ package net.slavus.spaas.metrics;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
-import com.fasterxml.jackson.core.JsonProcessingException;
+import tools.jackson.core.JacksonException;
 import io.quarkus.runtime.annotations.RegisterForReflection;
-import java.io.UncheckedIOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,7 +72,7 @@ public final class MonitoringYaml {
         if (yaml.isEmpty() || yaml.get().length == 0) return Map.of();
         try {
             FileDto f = RepoYaml.readStrict(yaml.get(), FileDto.class,
-                    com.fasterxml.jackson.databind.DeserializationFeature.ACCEPT_FLOAT_AS_INT);
+                    tools.jackson.databind.DeserializationFeature.ACCEPT_FLOAT_AS_INT);
             if (f == null || f.nodes() == null) return Map.of();
             Map<String, NodeOverride> out = new TreeMap<>();
             f.nodes().forEach((n, d) -> out.put(n, d == null ? new NodeOverride(null, null, null, null, null)
@@ -100,9 +99,9 @@ public final class MonitoringYaml {
         try {
             // postotak 75.5 nije tiho 75
             f = yaml.length == 0 ? null : RepoYaml.readStrict(yaml, FileDto.class,
-                    com.fasterxml.jackson.databind.DeserializationFeature.ACCEPT_FLOAT_AS_INT);
-        } catch (UncheckedIOException e) {
-            String msg = e.getCause() instanceof JsonProcessingException j ? j.getOriginalMessage() : e.getMessage();
+                    tools.jackson.databind.DeserializationFeature.ACCEPT_FLOAT_AS_INT);
+        } catch (JacksonException e) {
+            String msg = e.getOriginalMessage();
             throw new MonitoringInvalidException("monitoring.yml nije ispravan YAML: " + msg);
         }
         if (f == null) return MonitoringConfig.defaults();

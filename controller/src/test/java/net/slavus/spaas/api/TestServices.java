@@ -1,6 +1,6 @@
 package net.slavus.spaas.api;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.arc.Arc;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -30,15 +30,15 @@ public final class TestServices {
                 Arc.container().instance(ApplyStatus.class).get().record(r.spec().name(), res.applied());
             }
             return res;
-        } catch (java.io.IOException e) {
-            throw new java.io.UncheckedIOException(e);
+        } catch (tools.jackson.core.JacksonException e) {
+            throw new IllegalStateException(e);
         }
     }
 
     public static ChangeResult create(Map<String, ?> body) {
         try {
             return create(Arc.container().instance(ObjectMapper.class).get().writeValueAsString(body));
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

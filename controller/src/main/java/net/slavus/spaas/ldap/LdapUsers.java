@@ -1,8 +1,9 @@
 package net.slavus.spaas.ldap;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.sql.Connection;
@@ -26,7 +27,7 @@ import net.slavus.spaas.ldap.LdapClient.LdapUser;
 @ApplicationScoped
 public class LdapUsers {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     /** Korisnik u predmemoriji; {@code disabled} kad ga sinkronizacija više ne nalazi u LDAP-u. */
     public record Cached(String username, String dn, String displayName, String mail, Set<String> groups,
@@ -127,7 +128,7 @@ public class LdapUsers {
     static String json(Set<String> groups) {
         try {
             return JSON.writeValueAsString(new TreeSet<>(groups));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -138,7 +139,7 @@ public class LdapUsers {
         }
         try {
             return new TreeSet<>(JSON.readValue(json, new TypeReference<List<String>>() {}));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Set.of();
         }
     }

@@ -1,15 +1,13 @@
 package net.slavus.spaas.templates;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
-import java.io.IOException;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.exc.UnrecognizedPropertyException;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,9 +54,10 @@ public record CatalogIndex(String name, List<CatalogIndex.Entry> entries) {
     private static final Pattern HTTPS_URL = Pattern.compile("^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^\\s]*)?$");
     private static final int MAX_URL = 512;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory())
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+    private static final ObjectMapper MAPPER = Mappers.yamlBuilder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build();
 
     /** Unos indexa; {@code problems} su greške samog unosa (prazno ako je unos ispravan). */
     public record Entry(String id, String version, String status, String path, Map<String, String> sha256,
@@ -79,14 +78,13 @@ public record CatalogIndex(String name, List<CatalogIndex.Entry> entries) {
         JsonNode root;
         try {
             root = MAPPER.readTree(yml);
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalArgumentException("index.yml nije ispravan YAML: " + firstLine(e));
         }
         if (root == null || !root.isObject()) {
             throw new IllegalArgumentException("index.yml mora biti mapa (name, version, entries)");
         }
-        for (Iterator<String> it = root.fieldNames(); it.hasNext();) {
-            String k = it.next();
+        for (String k : root.propertyNames()) {
             if (!TOP_KEYS.contains(k)) {
                 throw new IllegalArgumentException("index.yml: nepoznat ključ " + k);
             }
@@ -105,7 +103,7 @@ public record CatalogIndex(String name, List<CatalogIndex.Entry> entries) {
         }
         JsonNode list = root.get("entries");
         if (list == null || list.isNull()) {
-            return new CatalogIndex(name == null ? null : name.asText(), List.of());
+            return new CatalogIndex(name == null ? null : name.asString(""), List.of());
         }
         if (!list.isArray()) {
             throw new IllegalArgumentException("index.yml: entries mora biti lista");
@@ -120,18 +118,18 @@ public record CatalogIndex(String name, List<CatalogIndex.Entry> entries) {
         for (JsonNode n : list) {
             entries.add(entry(n, i++, seen));
         }
-        return new CatalogIndex(name == null ? null : name.asText(), List.copyOf(entries));
+        return new CatalogIndex(name == null ? null : name.asString(""), List.copyOf(entries));
     }
 
     private static Entry entry(JsonNode n, int index, Set<String> seen) {
-        String fallbackId = n.isObject() && n.get("id") != null && n.get("id").isTextual() ? n.get("id").asText()
+        String fallbackId = n.isObject() && n.get("id") != null && n.get("id").isTextual() ? n.get("id").asString("")
                 : "#" + (index + 1);
         EntryDoc d;
         try {
             d = MAPPER.treeToValue(n, EntryDoc.class);
         } catch (UnrecognizedPropertyException e) {
             return new Entry(fallbackId, null, null, null, Map.of(), null, null, null, List.of("nepoznat ključ " + e.getPropertyName()));
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (tools.jackson.core.JacksonException | IllegalArgumentException e) {
             return new Entry(fallbackId, null, null, null, Map.of(), null, null, null, List.of("neispravan unos: " + firstLine(e)));
         }
         if (d == null) {
@@ -203,7 +201,7 @@ public record CatalogIndex(String name, List<CatalogIndex.Entry> entries) {
                     throw new IllegalArgumentException(FILE + ": nedostaju catalog, version ili sha256");
                 }
                 return p;
-            } catch (IOException e) {
+            } catch (tools.jackson.core.JacksonException e) {
                 throw new IllegalArgumentException(FILE + " nije ispravan: " + firstLine(e), e);
             }
         }

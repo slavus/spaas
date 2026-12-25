@@ -1,12 +1,12 @@
 package net.slavus.spaas.backup;
 
+import net.slavus.spaas.Mappers;
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import java.io.IOException;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
@@ -76,7 +76,7 @@ public class RestoreService {
     static final int MAX_OUTPUT = 4000;
 
     private static final Logger LOG = Logger.getLogger(RestoreService.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final Pattern TS_DIR = Pattern.compile("^(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})Z$");
     private static final Pattern TS_ISO = Pattern.compile(
             "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})Z$");
@@ -881,13 +881,13 @@ public class RestoreService {
         try {
             manifest = JSON.readTree(ex.read(work + "/manifest.json")
                     .orElseThrow(() -> new IllegalStateException("Snimka nema manifest.json")));
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalStateException("manifest.json nije ispravan: " + e.getMessage(), e);
         }
         Set<String> files = new LinkedHashSet<>();
-        manifest.path("files").fieldNames().forEachRemaining(files::add);
+        files.addAll(manifest.path("files").propertyNames());
         Map<String, String> strategies = new LinkedHashMap<>();
-        manifest.path("strategies").fields().forEachRemaining(e -> strategies.put(e.getKey(), e.getValue().asText()));
+        manifest.path("strategies").properties().forEach(e -> strategies.put(e.getKey(), e.getValue().asString("")));
         for (String required : List.of("config/compose.yml", "config/app.yml")) {
             if (!files.contains(required)) {
                 throw new IllegalStateException("Snimka nema " + required);

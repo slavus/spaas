@@ -1,7 +1,8 @@
 package net.slavus.spaas.demo;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -47,7 +48,7 @@ public final class DemoCluster {
     static final String REPO = "ssh://root@" + EDGE_IP + "/srv/spaas.git";
     static final String D = DemoHistorySeeder.DEMO_DOMAIN;
     static final Duration T = Duration.ofMinutes(15);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private String session;
@@ -73,7 +74,7 @@ public final class DemoCluster {
         JGitStore git = new JGitStore(data.resolve("repo"), REPO, keys.resolve("id_ed25519"));
         awaitHead(git);
         for (var e : NODES.entrySet()) {
-            if (get("/api/nodes").findValuesAsText("name").contains(e.getKey())) continue;
+            if (get("/api/nodes").findValuesAsString("name").contains(e.getKey())) continue;
             Map<String, Object> add = new LinkedHashMap<>();
             add.put("name", e.getKey());
             add.put("address", e.getValue());
@@ -155,7 +156,7 @@ public final class DemoCluster {
                 "ops-bot", "Ops bot (read-only)");
         for (var u : users.entrySet()) {
             String pw = u.getKey().equals("demo") ? demoPassword : password();
-            if (!get("/api/users").findValuesAsText("username").contains(u.getKey())) {
+            if (!get("/api/users").findValuesAsString("username").contains(u.getKey())) {
                 post("/api/users", Map.of("username", u.getKey(), "displayName", names.get(u.getKey()),
                         "password", pw));
             } else {
@@ -180,7 +181,7 @@ public final class DemoCluster {
             JsonNode pre = get("/api/cluster/network/preflight?to=swarm");
             req.put("to", "swarm");
             req.put("expectedHead", head());
-            req.put("acceptRisks", pre.path("warnings").findValuesAsText("code"));
+            req.put("acceptRisks", pre.path("warnings").findValuesAsString("code"));
             awaitJob(post("/api/cluster/network", req).path("jobId").asText());
         }
         // sve je u remoteu prije zaustavljanja kontrolera (seeder)

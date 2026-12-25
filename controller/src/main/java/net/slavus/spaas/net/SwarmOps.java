@@ -1,9 +1,10 @@
 package net.slavus.spaas.net;
 
+import net.slavus.spaas.Mappers;
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.regex.Pattern;
@@ -24,7 +25,7 @@ import net.slavus.spaas.repo.ClusterConfig;
 public final class SwarmOps {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     /** Join token swarma ({@code SWMTKN-1-…}). */
     private static final Pattern TOKEN = Pattern.compile("SWMTKN-[A-Za-z0-9-]+");
     private static final Pattern WG_IP = Pattern.compile("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$");
@@ -65,8 +66,8 @@ public final class SwarmOps {
             JsonNode cluster = n.get("Cluster");
             String clusterId = cluster == null ? null : text(cluster.get("ID"));
             return new SwarmInfo(state, clusterId, text(n.get("NodeID")),
-                    n.get("ControlAvailable") != null && n.get("ControlAvailable").asBoolean());
-        } catch (java.io.IOException | RuntimeException e) {
+                    n.get("ControlAvailable") != null && n.get("ControlAvailable").asBoolean(false));
+        } catch (RuntimeException e) {
             throw new SwarmException("docker info: neočekivan izlaz (" + e.getMessage() + ")");
         }
     }
@@ -155,7 +156,7 @@ public final class SwarmOps {
     }
 
     private static String text(JsonNode n) {
-        return n == null || n.isNull() || n.asText().isEmpty() ? null : n.asText();
+        return n == null || n.isNull() || n.asString("").isEmpty() ? null : n.asString("");
     }
 
     static String output(ExecResult r) {

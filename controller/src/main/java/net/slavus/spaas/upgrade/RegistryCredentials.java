@@ -1,8 +1,8 @@
 package net.slavus.spaas.upgrade;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.NotFoundException;
@@ -166,7 +166,7 @@ public class RegistryCredentials {
             ArrayNode list = registries(root);
             ObjectNode entry = null;
             for (JsonNode n : list) {
-                if (h.equals(n.path("host").asText())) entry = (ObjectNode) n;
+                if (h.equals(n.path("host").asString(""))) entry = (ObjectNode) n;
             }
             if (entry == null) entry = list.addObject().put("host", h);
             entry.put("insecure", insecure);
@@ -201,7 +201,7 @@ public class RegistryCredentials {
             ArrayNode list = registries(root);
             boolean found = false;
             for (int i = list.size() - 1; i >= 0; i--) {
-                if (h.equals(list.get(i).path("host").asText())) {
+                if (h.equals(list.get(i).path("host").asString(""))) {
                     list.remove(i);
                     found = true;
                 }

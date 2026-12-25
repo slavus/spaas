@@ -1,9 +1,8 @@
 package net.slavus.spaas.rbac;
 
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
-import com.fasterxml.jackson.core.JsonProcessingException;
+import tools.jackson.core.JacksonException;
 import io.quarkus.runtime.annotations.RegisterForReflection;
-import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -59,8 +58,8 @@ public final class RbacYaml {
         FileDto f;
         try {
             f = yaml.length == 0 ? null : RepoYaml.readStrict(yaml, FileDto.class);
-        } catch (UncheckedIOException e) {
-            String msg = e.getCause() instanceof JsonProcessingException j ? j.getOriginalMessage() : e.getMessage();
+        } catch (JacksonException e) {
+            String msg = e.getOriginalMessage();
             throw new RbacInvalidException("rbac.yml nije ispravan YAML: " + msg);
         }
         if (f == null) {

@@ -1,5 +1,6 @@
 package net.slavus.spaas.backup;
 
+import net.slavus.spaas.Mappers;
 import static net.slavus.spaas.backup.RestoreService.inNode;
 import static net.slavus.spaas.backup.RestoreService.iso;
 import static net.slavus.spaas.backup.RestoreService.log;
@@ -8,8 +9,8 @@ import static net.slavus.spaas.backup.RestoreService.mustInNode;
 import static net.slavus.spaas.backup.RestoreService.tail;
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -134,7 +135,7 @@ public class VerifyService {
     private static final Set<Strategy> DATABASES = Set.of(Strategy.POSTGRES, Strategy.MARIADB, Strategy.REDIS,
             Strategy.SQLITE);
     private static final Logger LOG = Logger.getLogger(VerifyService.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -267,7 +268,7 @@ public class VerifyService {
                         inFlight.remove(svc);
                     }
                 }
-            } catch (java.io.IOException | RuntimeException e) {
+            } catch (RuntimeException e) {
                 LOG.warnf("Čišćenje zaostalih kopija za provjeru na nodeu %s nije uspjelo: %s", node.name(),
                         e.getMessage());
             }
@@ -638,7 +639,7 @@ public class VerifyService {
         try {
             JsonNode m = JSON.readTree(ex.read(work + "/manifest.json").orElse(new byte[0]));
             size = m == null ? 0 : Math.max(0, m.path("sizeBytes").asLong(0));
-        } catch (java.io.IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             LOG.debugf("sizeBytes iz manifesta nije pročitan: %s", e.getMessage());
         }
         return size + size / 5 + DISK_MARGIN;

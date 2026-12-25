@@ -1,8 +1,8 @@
 package net.slavus.spaas.secrets;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import net.slavus.spaas.Mappers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Set;
@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 public final class ComposeSecrets {
 
     static final int MIN_LENGTH = 6;
-    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML = Mappers.yaml();
     /** {@code KEY: value}, {@code - KEY=value}, uz navodnike oko ključa ili cijelog zapisa. */
     private static final Pattern LINE = Pattern.compile(
             "^\\s*(?:-\\s*)?[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?\\s*(?::(?:\\s+|$)|=)(.*)$");
@@ -38,7 +38,7 @@ public final class ComposeSecrets {
         }
         try {
             walk(YAML.readTree(compose), out);
-        } catch (java.io.IOException | RuntimeException e) {
+        } catch (RuntimeException e) {
             // neispravan YAML ili sidra koja parser ne razrješava: dovoljno je čitanje po linijama
         }
         return out;
@@ -49,7 +49,7 @@ public final class ComposeSecrets {
         if (n.isObject()) {
             for (Map.Entry<String, JsonNode> e : n.properties()) {
                 JsonNode v = e.getValue();
-                if (v.isValueNode() && isLiteralSecret(e.getKey(), v.asText())) {
+                if (v.isValueNode() && isLiteralSecret(e.getKey(), v.asString(""))) {
                     out.add(e.getKey());
                 }
                 walk(v, out);
@@ -57,7 +57,7 @@ public final class ComposeSecrets {
         } else if (n.isArray()) {
             for (JsonNode item : n) {
                 if (item.isTextual()) {
-                    String s = item.asText();
+                    String s = item.asString("");
                     int eq = s.indexOf('=');
                     if (eq > 0 && isLiteralSecret(s.substring(0, eq).strip(), s.substring(eq + 1))) {
                         out.add(s.substring(0, eq).strip());

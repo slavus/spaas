@@ -1,10 +1,11 @@
 package net.slavus.spaas.adopt;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -78,7 +79,7 @@ final class HardeningSteps {
     private static final Duration SHORT = Duration.ofMinutes(15);
     private static final Duration LONG = Duration.ofMinutes(60);
     private static final int LOG_TAIL = 30;
-    static final ObjectMapper JSON = new ObjectMapper();
+    static final ObjectMapper JSON = Mappers.json();
     private static final Logger LOG = Logger.getLogger(HardeningSteps.class);
 
     /** Posao jednog koraka na jednom nodeu. */
@@ -674,7 +675,7 @@ final class HardeningSteps {
     static String json(Object o) {
         try {
             return JSON.writeValueAsString(o);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -682,7 +683,7 @@ final class HardeningSteps {
     static <T> T fromJson(String s, TypeReference<T> type) {
         try {
             return JSON.readValue(s, type);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Zapis koraka nije ispravan JSON", e);
         }
     }
@@ -690,7 +691,7 @@ final class HardeningSteps {
     private static Map<String, Object> jsonObject(byte[] b) {
         try {
             return JSON.readValue(b, new TypeReference<Map<String, Object>>() {});
-        } catch (java.io.IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             throw new IllegalStateException(DAEMON_JSON + " nije ispravan JSON objekt; popravi ga ručno. Ništa nije "
                     + "promijenjeno", e);
         }

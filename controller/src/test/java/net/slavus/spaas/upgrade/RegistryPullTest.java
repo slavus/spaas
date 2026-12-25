@@ -1,11 +1,11 @@
 package net.slavus.spaas.upgrade;
 
+import net.slavus.spaas.Mappers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -58,7 +58,7 @@ class RegistryPullTest {
             RecordingExecutor.Event write = ex.writes().getFirst();
             assertEquals(DIR + "/config.json", write.path());
             assertEquals("600", write.mode());
-            JsonNode cfg = new ObjectMapper().readTree(write.content());
+            JsonNode cfg = Mappers.json().readTree(write.content());
             assertEquals(Base64.getEncoder().encodeToString(("ana:" + PASSWORD).getBytes(StandardCharsets.UTF_8)),
                     cfg.path("auths").path("ghcr.io").path("auth").asText());
 
@@ -83,7 +83,7 @@ class RegistryPullTest {
     void dockerHubUsesIndexKeyAndPublicPullHasNoConfig() throws Exception {
         RecordingExecutor ex = node(false);
         run(ex, ImageRef.parse("acme/app:2"), Optional.of(new Creds("ana", PASSWORD)));
-        JsonNode cfg = new ObjectMapper().readTree(ex.writes().getFirst().content());
+        JsonNode cfg = Mappers.json().readTree(ex.writes().getFirst().content());
         assertTrue(cfg.path("auths").has("https://index.docker.io/v1/"), cfg.toString());
 
         RecordingExecutor pub = node(false);

@@ -1,8 +1,9 @@
 package net.slavus.spaas.auth;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
@@ -35,7 +36,7 @@ public class SessionStore {
     public static final Duration TTL = Duration.ofHours(12);
     public static final Duration IDLE = Duration.ofHours(2);
     static final Duration TOUCH = Duration.ofMinutes(1);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     @Inject
     DataSource ds;
@@ -75,7 +76,7 @@ public class SessionStore {
                 ps.setString(8, p.viewAs());
                 ps.executeUpdate();
             }
-        } catch (SQLException | JsonProcessingException e) {
+        } catch (SQLException | JacksonException e) {
             throw new IllegalStateException("Stvaranje sesije nije uspjelo", e);
         }
         return token;
@@ -186,7 +187,7 @@ public class SessionStore {
         try {
             update("UPDATE sessions SET groups = ? WHERE username = ? AND source = ?",
                     JSON.writeValueAsString(new TreeSet<>(groups)), username, source);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -218,7 +219,7 @@ public class SessionStore {
         }
         try {
             return Set.copyOf(JSON.readValue(json, new TypeReference<java.util.List<String>>() {}));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Set.of();
         }
     }

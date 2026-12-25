@@ -1,11 +1,9 @@
 package net.slavus.spaas.compose;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
-import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
-import java.io.IOException;
-import java.io.UncheckedIOException;
+import net.slavus.spaas.Mappers;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.yaml.YAMLWriteFeature;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,10 +12,11 @@ import java.util.Map;
 /** Compose datoteka kao mapa (čuva redoslijed ključeva); samo čitanje je javno. */
 public final class ComposeFile {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper(
-            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
-                    .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
-                    .enable(YAMLGenerator.Feature.ALWAYS_QUOTE_NUMBERS_AS_STRINGS));
+    private static final ObjectMapper MAPPER = Mappers.yamlBuilder()
+            .disable(YAMLWriteFeature.WRITE_DOC_START_MARKER)
+            .enable(YAMLWriteFeature.MINIMIZE_QUOTES)
+            .enable(YAMLWriteFeature.ALWAYS_QUOTE_NUMBERS_AS_STRINGS)
+            .build();
 
     /** Obje mreže gatewaya (stara {@code edge} i {@code spaas-network}): na radnom serveru ne postoji nijedna. */
     private static final java.util.Set<String> GATEWAY_NETWORKS =
@@ -30,23 +29,15 @@ public final class ComposeFile {
     }
 
     public static ComposeFile parse(byte[] yaml) {
-        try {
-            Map<String, Object> m = MAPPER.readValue(yaml, new TypeReference<LinkedHashMap<String, Object>>() {});
-            if (m == null) {
-                m = new LinkedHashMap<>();
-            }
-            return new ComposeFile(m);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        Map<String, Object> m = MAPPER.readValue(yaml, new TypeReference<LinkedHashMap<String, Object>>() {});
+        if (m == null) {
+            m = new LinkedHashMap<>();
         }
+        return new ComposeFile(m);
     }
 
     public byte[] toYaml() {
-        try {
-            return MAPPER.writeValueAsBytes(root);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return MAPPER.writeValueAsBytes(root);
     }
 
     /**

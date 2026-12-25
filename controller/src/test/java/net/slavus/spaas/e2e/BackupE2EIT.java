@@ -1,13 +1,14 @@
 package net.slavus.spaas.e2e;
 
+import net.slavus.spaas.Mappers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -20,7 +21,6 @@ import java.sql.ResultSet;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -98,7 +98,7 @@ class BackupE2EIT {
             "restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a";
     private static final String CRONTAB = "/etc/spaas/backup/crontab";
     private static final Pattern SNAP_TS = Pattern.compile("\\d{8}T\\d{6}Z");
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
 
     /** Tajne testa: nijedna se ne smije pojaviti u argumentima procesa na nodeu ni u datotekama noda. */
     private static final String PG_PASSWORD = "pg-tajna-7c1e4b92";
@@ -334,8 +334,7 @@ class BackupE2EIT {
         assertTrue(files.has("db/db-globals.sql"), manifest.toString());
         assertTrue(files.has("data/web/note.txt"), manifest.toString());
         assertTrue(files.has("config/env.age"), manifest.toString());
-        for (Iterator<String> it = files.fieldNames(); it.hasNext(); ) {
-            String f = it.next();
+        for (String f : files.propertyNames()) {
             assertTrue(files.get(f).asText().matches("[0-9a-f]{64}"), f + ": " + files.get(f));
         }
         assertEquals(onNode("sha256sum /backups/notes/" + s1 + "/data/web/note.txt").split(" ")[0],

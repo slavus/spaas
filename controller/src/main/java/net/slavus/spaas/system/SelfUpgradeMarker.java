@@ -1,8 +1,9 @@
 package net.slavus.spaas.system;
 
+import net.slavus.spaas.Mappers;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -68,7 +69,7 @@ public class SelfUpgradeMarker {
     static final String MANUAL = "ručni povratak: docs/guide/upgrade.md";
     /** Id nadogradnje: {@code yyyyMMdd-HHmmss-xxxxxx} (sortira se po vremenu, siguran za ljusku). */
     static final Pattern ID = Pattern.compile("\\d{8}-\\d{6}-[0-9a-f]{6}");
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.json();
     private static final Logger LOG = Logger.getLogger(SelfUpgradeMarker.class);
 
     /** Upis u audit (u produkciji {@link Audit#record(String, String, String)}). */
@@ -300,7 +301,7 @@ public class SelfUpgradeMarker {
         try {
             Marker m = JSON.readValue(f.toFile(), Marker.class);
             return m != null && m.id() != null && ID.matcher(m.id()).matches() ? m : null;
-        } catch (IOException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             LOG.warnf("%s nije čitljiv: %s", f, e.getMessage());
             return null;
         }
@@ -325,6 +326,8 @@ public class SelfUpgradeMarker {
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Zapis " + f + " nije uspio", e);
+        } catch (tools.jackson.core.JacksonException e) {
+            throw new UncheckedIOException("Zapis " + f + " nije uspio", new IOException(e.getMessage(), e));
         }
     }
 

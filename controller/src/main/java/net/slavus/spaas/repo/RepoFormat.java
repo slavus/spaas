@@ -1,6 +1,6 @@
 package net.slavus.spaas.repo;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import java.util.OptionalInt;
 
 /**
@@ -41,8 +41,8 @@ public final class RepoFormat {
         int n;
         if (v.isIntegralNumber() && v.canConvertToInt()) {
             n = v.intValue();
-        } else if (v.isTextual() && v.asText().matches("\\d{1,9}")) {
-            n = Integer.parseInt(v.asText());
+        } else if (v.isTextual() && v.asString("").matches("\\d{1,9}")) {
+            n = Integer.parseInt(v.asString(""));
         } else {
             throw new IllegalArgumentException("cluster.yml: neispravan " + FIELD + ": " + v);
         }

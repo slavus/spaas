@@ -1,11 +1,11 @@
 package net.slavus.spaas.upgrade;
 
+import net.slavus.spaas.Mappers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
@@ -60,7 +60,7 @@ class RegistryCredentialsTest {
 
         List<RegistryView> list = creds.list();
         assertEquals(List.of(new RegistryView("ghcr.io", false, true)), list);
-        String json = new ObjectMapper().writeValueAsString(list);
+        String json = Mappers.json().writeValueAsString(list);
         assertEquals("[{\"host\":\"ghcr.io\",\"insecure\":false,\"hasCredentials\":true}]", json);
     }
 
