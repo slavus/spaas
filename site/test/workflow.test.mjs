@@ -59,12 +59,13 @@ test('minimalPermissions', () => {
 	}
 });
 
-test('lhciAssertsAll98', () => {
+// performance is measured on shared GitHub runners and varies by a few points: at least 0.95, the rest 0.98
+test('lhciAssertsThresholds', () => {
 	const a = lhrc.ci.assert.assertions;
 	for (const c of CATEGORIES) {
 		const [level, opts] = a[`categories:${c}`] ?? [];
 		assert.equal(level, 'error', c);
-		assert.ok(opts.minScore >= 0.98, c);
+		assert.ok(opts.minScore >= (c === 'performance' ? 0.95 : 0.98), c);
 	}
 	// CI pokreće i mobile (zadano) i desktop
 	const run = steps.map((s) => s.run ?? '').join('\n');

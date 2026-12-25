@@ -87,7 +87,7 @@ npm --prefix site run lint:copy  # banned phrases, emoji and em dashes in the si
 | Workflow | When | Runs |
 |---|---|---|
 | `ci` (`.github/workflows/ci.yml`) | every pull request | controller unit tests (Java 25, with `CI=true`), GUI `npm test` and `npm run check` |
-| `site` (`.github/workflows/site.yml`) | every pull request; pushes to `main` that touch the site, guides, brand or README; tags `v*` | site build, `npm test`, `lint:copy`, Lighthouse (at least 0.98 in every category, mobile and desktop); deploys GitHub Pages from `main` and tags |
+| `site` (`.github/workflows/site.yml`) | every pull request; pushes to `main` that touch the site, guides, brand or README; tags `v*` | site build, `npm test`, `lint:copy`, Lighthouse (mobile and desktop: performance at least 0.95, the other categories at least 0.98); deploys GitHub Pages from `main` and tags |
 | `release` (`.github/workflows/release.yml`) | tags `v*` | tests, images for amd64 and arm64, GitHub release |
 
 Integration and E2E tests do not run in CI; run the ones that cover your change locally. Lighthouse runs locally

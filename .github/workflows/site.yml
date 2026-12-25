@@ -1,4 +1,4 @@
-# Web stranica (site/): testovi, build, copy-lint i Lighthouse CI (≥ 0.98 u svim kategorijama, mobile i desktop) na
+# Web stranica (site/): testovi, build, copy-lint i Lighthouse CI (performance ≥ 0.95, ostale kategorije ≥ 0.98, mobile i desktop) na
 # svaki push na main (samo kad se mijenja site/, upute, brand ili README) i PR; objava na GitHub Pages na push na main,
 # tag v* ili ručno pokretanje, i samo kad je repo varijabla SPAAS_PAGES_ENABLED=true (postupak: docs/guide/release.md).
 # Akcije su pinane commitom (verzija u komentaru); Dependabot (.github/dependabot.yml) predlaže nove.
@@ -48,7 +48,7 @@ jobs:
       - run: npm run lint:copy
       - name: Chromium za Lighthouse (Playwright)
         run: npx playwright install --with-deps chromium
-      - name: Lighthouse CI (mobile i desktop, ≥ 0.98)
+      - name: Lighthouse CI (mobile i desktop, performance ≥ 0.95, ostalo ≥ 0.98)
         run: scripts/lhci-local.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

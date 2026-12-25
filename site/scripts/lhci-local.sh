@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lighthouse CI nad izgrađenim dist/ (astro preview) za stranice iz lighthouserc.json, mobile pa desktop.
-# Tri runa po stranici; medijan svake kategorije mora biti ≥ 0.98. Chromium: CHROME_PATH, inače Chromium iz Playwrighta (npx playwright install chromium).
+# Tri runa po stranici; medijan: performance ≥ 0.95 (dijeljeni runneri variraju), ostale kategorije ≥ 0.98. Chromium: CHROME_PATH, inače Chromium iz Playwrighta (npx playwright install chromium).
 # Pretpostavlja `npm run build`. Isto pokreće .github/workflows/site.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."

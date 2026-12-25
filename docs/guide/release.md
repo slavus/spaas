@@ -77,7 +77,7 @@ multi-arch indexes and creates the GitHub release with `install.sh` (stamped wit
 The website in `site/` is built by `.github/workflows/site.yml` on every pull request, on pushes to `main` that
 touch the site, the guide, the brand assets, the README or the workflow itself, on tags `v*` and on a manual run. Each
 build runs the tests (the runner installs `ffmpeg`, `zip` and `unzip` for them), the copy lint and Lighthouse (mobile
-and desktop, every category at least 0.98). It deploys to GitHub Pages for every such push to `main`, for a tag `v*`
+and desktop: performance at least 0.95, the other categories at least 0.98). It deploys to GitHub Pages for every such push to `main`, for a tag `v*`
 and for a manual run on `main`, never for a pull request, and only when the repository variable
 `SPAAS_PAGES_ENABLED` is `true`. The first time:
 
