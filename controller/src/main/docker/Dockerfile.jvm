@@ -14,7 +14,7 @@
 # JDK for jlink only; the image runs a jlink runtime on plain alpine (image study 2026-11-15: 541 MB -> ~150 MB,
 # gzip 247 -> ~130 MB; the UBI OpenJDK runtime base alone was 457 MB). Both pinned by digest (multi-arch index,
 # 2026-11-15); bump them together (same alpine release, temurin JDK 25 on alpine is musl, so is the runtime).
-FROM eclipse-temurin:25.0.5_8-jdk-alpine@sha256:c7c3d0bdf7f2bbc5a05a6712ed334d198360105634ea9adf76fca94f381b1e3f AS jlink
+FROM eclipse-temurin:25.0.5.1_2-jdk-alpine@sha256:22edbb1021420ae6e248519d1af07577742314d67d4c60fcbb2e285b7e47fa78 AS jlink
 # Modules: `jdeps -s --multi-release 25` over target/quarkus-app (lib/boot, lib/main, quarkus, app) gives java.base,
 # logging, sql, naming, management, transaction.xa, desktop (java.beans), xml, security.jgss, security.sasl, rmi,
 # net.http, compiler (java.rmi is required at boot: NoClassDefFoundError java/rmi/RemoteException without it).

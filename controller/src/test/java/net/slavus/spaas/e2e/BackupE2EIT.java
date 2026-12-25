@@ -95,7 +95,7 @@ class BackupE2EIT {
     private static final String REST_IMAGE = "restic/rest-server:0.13.0";
     /** Ista verzija kao u imageu kontrolera (Dockerfile.native), zakucana digestom. */
     private static final String CONTROLLER_RESTIC_IMAGE =
-            "restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76";
+            "restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a";
     private static final String CRONTAB = "/etc/spaas/backup/crontab";
     private static final Pattern SNAP_TS = Pattern.compile("\\d{8}T\\d{6}Z");
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -487,7 +487,7 @@ class BackupE2EIT {
     }
 
     /**
-     * restic „u kontroleru“: test nema restic na hostu, pa omotač pokreće restic 0.18.1 (kao image kontrolera) u
+     * restic „u kontroleru“: test nema restic na hostu, pa omotač pokreće restic 0.20.0 (kao image kontrolera) u
      * testnoj mreži (kao kontroler na edgeu, koji vidi cilj). Tajne idu samo kroz okolinu ({@code -e IME} bez vrijednosti
      * preuzima vrijednost iz okoline omotača), nikad u argv.
      */

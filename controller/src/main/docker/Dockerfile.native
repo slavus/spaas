@@ -43,18 +43,18 @@ RUN --mount=type=cache,id=spaas-m2,target=/home/quarkus/.m2,uid=1001,gid=1001 \
 
 # restic: održavanje S3/rest repozitorija (check, forget --prune) ide u procesu kontrolera, da administratorske
 # vjerodajnice backupa nikad ne dođu na node (backup/ResticProcess, spaas.restic-binary). Statički Go binary iz
-# GitHub releasea restic/restic, pinano 2026-11-12: v0.18.1, sha256 po arhitekturi iz SHA256SUMS releasea (poklapa
+# GitHub releasea restic/restic, pinano 2026-12-25: v0.20.0, sha256 po arhitekturi iz SHA256SUMS releasea (poklapa
 # se sa sha256 izračunatim nad preuzetim .bz2); oko 31 MB. Verzija: zadnje stabilno izdanje (novija Go biblioteka).
 # Nodeovi (spaas/node, alpine 3.20) imaju restic 0.16.4; oba koriste format repozitorija v2 i iste lockove, a
-# RESTIC_REST_USERNAME/PASSWORD postoje od 0.16. BackupE2EIT održavanje izvodi baš s 0.18.1 (restic/restic:0.18.1).
+# RESTIC_REST_USERNAME/PASSWORD postoje od 0.16. BackupE2EIT održavanje izvodi baš s 0.20.0 (restic/restic:0.20.0).
 # Micro image nema CA certifikate, a restic (Go) ih traži za https cilj: bundle iz istog alpinea kao spaas/node.
 # CA bundle je zamrznut s ovim alpineom: pri svakom podizanju taga ili digesta alpinea (ovdje i u images/node)
 # osvježi ga, a barem jednom godišnje podigni pin, da novi i opozvani korijenski certifikati stignu u image.
 FROM alpine:3.20.10@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc AS restic
 ARG TARGETARCH
-ARG RESTIC_VERSION=0.18.1
-ARG RESTIC_SHA256_AMD64=680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
-ARG RESTIC_SHA256_ARM64=87f53fddde38764095e9c058a3b31834052c37e5826d2acf34e18923c006bd45
+ARG RESTIC_VERSION=0.20.0
+ARG RESTIC_SHA256_AMD64=0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7
+ARG RESTIC_SHA256_ARM64=1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef
 RUN set -eu; \
     apk add --no-cache curl ca-certificates; \
     case "${TARGETARCH:-$(uname -m)}" in \

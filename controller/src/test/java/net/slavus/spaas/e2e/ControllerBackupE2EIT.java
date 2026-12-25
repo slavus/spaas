@@ -48,7 +48,7 @@ import org.testcontainers.containers.wait.strategy.Wait;
 /**
  * Backup kontrolera na pravom rest-serveru i vraćanje po vodiču ({@code docs/guide/manual-operation.md}, „Restoring
  * the controller after losing the gateway“): backup {@code spaas.db} i {@code keys/} kroz
- * {@link ControllerBackupService} (restic 0.18.1 kao u imageu kontrolera, kroz omotač u testnoj mreži), brisanje
+ * {@link ControllerBackupService} (restic 0.20.0 kao u imageu kontrolera, kroz omotač u testnoj mreži), brisanje
  * stanja i ključeva, pa vraćanje samo s gitom i recovery ključem (dešifriranje {@code _controller.age} i
  * {@code backup-admin.age}, pa doslovno ostatak shell bloka iz vodiča: {@code set -a; . ./target.env},
  * {@code RESTIC_PASSWORD_FILE}, {@code restic restore latest --tag controller}). Nakon vraćanja lokalni korisnik
@@ -69,7 +69,7 @@ class ControllerBackupE2EIT {
     static final String SUBNET = "10.251.77.0/24";
     private static final String REST_IMAGE = "restic/rest-server:0.13.0";
     private static final String RESTIC_IMAGE =
-            "restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76";
+            "restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a";
     private static final String ADMIN_USER = "spaas-admin";
     private static final String ADMIN_PASSWORD = "rest-admin-tajna-4e7a19c2";
     private static final String USER = "ana";
@@ -261,7 +261,7 @@ class ControllerBackupE2EIT {
     }
 
     /**
-     * restic „u kontroleru“: omotač pokreće restic 0.18.1 u testnoj mreži s radnim direktorijem kontrolera montiranim
+     * restic „u kontroleru“: omotač pokreće restic 0.20.0 u testnoj mreži s radnim direktorijem kontrolera montiranim
      * na istu putanju (backup čita relativne putanje). Tajne idu samo kroz okolinu ({@code -e IME} bez vrijednosti).
      */
     private static Path resticWrapper() throws IOException {
