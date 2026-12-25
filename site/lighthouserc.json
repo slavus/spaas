@@ -16,7 +16,7 @@
         "http://127.0.0.1:4329/spaas/reference/error-codes/"
       ],
       "settings": {
-        "chromeFlags": "--headless=new --no-sandbox"
+        "chromeFlags": "--headless=new --no-sandbox --disable-dev-shm-usage --disable-gpu"
       }
     },
     "assert": {
