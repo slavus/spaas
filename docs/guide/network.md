@@ -14,10 +14,11 @@ The mode is `network` in `cluster.yml` (`wireguard` or `swarm`) and is switched 
 - L4 (TCP/UDP) routes always go over wg0.
 - The private WireGuard key is generated on the node (`/etc/wireguard/wg0.key`) and never leaves it. Git holds the
   public key (`wireguard/peers/<node>.pub`) and the wg IP (`nodes/<node>.yml`).
-- Workers connect to the gateway at its *public address* (`publicAddress` in `nodes/edge.yml`, port 51820/udp), not
-  at `address` (which on a gateway installed with `install.sh` is `host.docker.internal`, valid only inside the controller
-  container). `install.sh` detects it (`--public-address` overrides it) and the setup wizard lets you change it; to
-  change it later, edit `publicAddress` in `nodes/edge.yml` and set up WireGuard on the nodes again.
+- Workers connect to the gateway at its *public address* (`publicAddress` in the gateway's node file, port
+  51820/udp), not at `address` (which on a gateway installed with `install.sh` is `host.docker.internal`, valid only
+  inside the controller container). `install.sh` detects it (`--public-address` overrides it) and the setup wizard
+  lets you change it; to change it later, edit `publicAddress` in that file (`nodes/gateway.yml` on new installs,
+  `nodes/edge.yml` on older ones) and set up WireGuard on the nodes again.
 
 ## Swarm overlay
 

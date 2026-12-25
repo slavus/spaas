@@ -20,7 +20,8 @@ Instructions for coding agents working on this repository. User documentation is
 - Designs and implementation plans (one per feature, with Global Constraints and Review Focus that apply to every
   task of the plan) are kept locally in `.superpowers/` (ignored by git). Put one in `docs/internal/` only when it
   has to be shared in the repository.
-- Contributor docs: `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` (add user-visible changes under `Unreleased`).
+- Contributor docs: `CONTRIBUTING.md`, `docs/guide/development.md` (setup, tests, codebase tour, request flow, locks,
+  troubleshooting), `SECURITY.md`, `CHANGELOG.md` (add user-visible changes under `Unreleased`).
 
 ## Build and test
 
@@ -54,8 +55,9 @@ template).
 - Language: commit messages in English; guides, site, README, GUI English source text and comments in files that
   ship to servers (`catalog/`, `images/`, `deploy/`) in English. Existing Java comments and server-side messages
   are in Croatian. Commit format `type(scope): summary`, for example `fix(tls): ...`.
-- GUI text: every key exists in all 12 catalogues (`en` is the source; tests in `src/lib/i18n/` fail on missing,
-  unused or hard-coded text). New error codes go into `error-codes.txt` and every catalogue.
+- GUI text: every key exists in all 12 catalogues (`hr.json` holds the reference key tree, `hr` and `en` are written
+  by hand; tests in `src/lib/i18n/` fail on missing, unused or hard-coded text). New error codes go into
+  `error-codes.txt` and every catalogue.
 - REST endpoints: annotate with `@Requires` (or `@AnyUser` / `@Public`). `rbac/EndpointPolicies.java` is generated:
   `EndpointCoverageTest` fails when it differs and writes the new content to `target/EndpointPolicies.java`; copy it
   over, do not edit by hand. View-as is read-only.

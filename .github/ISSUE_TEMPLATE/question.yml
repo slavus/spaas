@@ -1,0 +1,21 @@
+name: Question
+description: Ask how something works or how to set it up.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check the guides first: https://slavus.github.io/spaas/docs/
+        Security problems: do not file them here, use the private report link instead.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What you want to do, what you tried and where you got stuck.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: spaas version
+      description: Shown in the GUI footer and in GET /api/status, if you have it installed.

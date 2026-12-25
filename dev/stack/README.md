@@ -1,6 +1,7 @@
 # Development cluster (dev/stack)
 
-A real cluster on one machine, with no fake nodes. It consists of:
+A real cluster on one machine, with no fake nodes. Prerequisites, the other ways to run the controller and the test
+commands are in the [Development guide](../../docs/guide/development.md). It consists of:
 
 - **gateway** (compose service `edge`): a container with Docker (docker-in-docker) and sshd. The controller
   connects to it over SSH like to a real server. It runs Caddy (`/apps/caddy`; an older dev cluster uses
