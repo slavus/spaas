@@ -56,13 +56,12 @@ Then finish the setup in your browser through the SSH tunnel the script prints. 
 ## Documentation
 
 - [Architecture and concepts](docs/guide/architecture.md): what runs where, and how a cluster grows
-
 - [Install](docs/guide/install.md): one-command install, setup wizard, existing servers, manual install
 - [Upgrade](docs/guide/upgrade.md): upgrading spaas itself, rollback, manual recovery
 - [Operating without spaas](docs/guide/manual-operation.md): where everything is, recovery with the recovery key
 - [Repository format](docs/guide/repo-format.md): every file and field of the cluster repository
 - [Customizing Caddy](docs/guide/caddy.md), [Maintenance](docs/guide/maintenance.md) and
-  [Users and access](docs/guide/users-access.md) (roles and permissions)
+  [Users and access](docs/guide/users-access.md) (roles and permissions), [LDAP](docs/guide/ldap.md)
 - [Where to run it](docs/guide/where-to-run.md): server requirements, sizes and providers
 - [Service templates](docs/guide/templates.md) and catalogues
 - [Node profiles](docs/guide/profiles.md)
