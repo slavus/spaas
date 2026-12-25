@@ -8,6 +8,8 @@ export default defineConfig({
 	site: 'https://slavus.github.io',
 	base: '/spaas',
 	trailingSlash: 'always',
+	// Starlight do 0.43 je sam namještao :where(); site.css računa s tom (niskom) specifičnošću
+	scopedStyleStrategy: 'where',
 	integrations: [
 		starlight({
 			title: 'spaas',
