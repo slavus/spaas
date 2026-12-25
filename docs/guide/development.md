@@ -111,7 +111,7 @@ with `site/scripts/lhci-local.sh` after a site build.
 | `dev/release/` | Release helpers: `release-images.sh`, `native-build.sh`, `image-state.sh` |
 | `docs/guide/` | User guides in Markdown (this file included); the website copies them |
 | `site/` | The website (Astro and Starlight): home, catalogue, comparison, press kit, the guides and a generated reference |
-| `brand/`, `marketing/` | Logo, banners and social preview; texts for announcement posts |
+| `brand/` | Logo, banners and social preview |
 
 ### Controller packages
 

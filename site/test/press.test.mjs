@@ -68,8 +68,13 @@ test('readmeHeader', () => {
 	for (const m of readme.matchAll(/src="((?:brand|site)\/[^"]+)"/g)) assert.ok(existsSync(at(m[1])), `nema ${m[1]}`);
 });
 
-test('postsLinted', () => {
+// marketing/ (announcement drafts) is local only and not in git: checked when present
+test('postsLinted', (t) => {
 	const dir = at('marketing/posts');
+	if (!existsSync(dir)) {
+		t.skip('marketing/posts is local only');
+		return;
+	}
 	const names = ['show-hn', 'r-selfhosted', 'linkedin', 'product-hunt'];
 	for (const n of names) {
 		const text = readFileSync(join(dir, `${n}.md`), 'utf8');
@@ -99,7 +104,7 @@ test('noPersonalData', () => {
 	const files = [
 		'README.md',
 		'site/src/pages/press.astro',
-		...readdirSync(at('marketing/posts')).map((f) => `marketing/posts/${f}`),
+		...(existsSync(at('marketing/posts')) ? readdirSync(at('marketing/posts')).map((f) => `marketing/posts/${f}`) : []),
 	];
 	const kit = at('site/public/press/spaas-press-kit.zip');
 	const texts = files.map((f) => [f, readFileSync(at(f), 'utf8')]);

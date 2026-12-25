@@ -30,3 +30,6 @@ dev/demo/seed/credentials.txt
 # editor swap files
 *.kate-swp
 *.swp
+
+# announcement drafts, local only
+marketing/
