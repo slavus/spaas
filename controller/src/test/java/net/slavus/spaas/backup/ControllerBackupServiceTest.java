@@ -159,6 +159,8 @@ class ControllerBackupServiceTest {
         store.fetchAndFastForward();
     }
 
+    private JobService jobs;
+
     private ControllerBackupService service() {
         Audit audit = new Audit() {
             @Override
@@ -166,8 +168,9 @@ class ControllerBackupServiceTest {
                 audits.add(new AuditRow(user, action, object));
             }
         };
+        jobs = new JobService(audit);
         ControllerBackupService s = new ControllerBackupService(store, ds, crypto, cluster::identity, restic, audit,
-                new JobService(audit), state, keys, now::get, ZoneOffset.UTC);
+                jobs, state, keys, now::get, ZoneOffset.UTC);
         s.jitter = Duration.ofMinutes(7);
         return s;
     }
@@ -512,7 +515,9 @@ class ControllerBackupServiceTest {
         restic.answer = c -> has(c, "backup") ? new ExecResult(0, SNAPSHOT_JSON, "") : new ExecResult(0, "", "");
         ControllerBackupService s = service();
 
-        s.start(null);
+        String id = s.start(null);
+        // the job runs on its own thread: wait for it, or @TempDir is deleted while it still writes there
+        assertTrue(jobs.get(id).orElseThrow().await(Duration.ofSeconds(30)), "backup job did not finish");
 
         assertTrue(audits.stream().anyMatch(a -> a.user().equals(Audit.SYSTEM_USER)), audits.toString());
         assertTrue(audits.stream().noneMatch(a -> "null".equals(a.user()) || a.user() == null), audits.toString());

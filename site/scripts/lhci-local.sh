@@ -18,7 +18,9 @@ for mode in mobile desktop; do
 	echo "== Lighthouse: $mode"
 	extra=()
 	[[ $mode == desktop ]] && extra=(--collect.settings.preset=desktop)
-	"$LHCI" collect --config=lighthouserc.json --collect.chromePath="$CHROME_PATH" "${extra[@]}" || rc=1
+	# Chromium on the GitHub runner sometimes crashes on start ("waiting for dynamic debugging port"); one retry
+	"$LHCI" collect --config=lighthouserc.json --collect.chromePath="$CHROME_PATH" "${extra[@]}" ||
+		"$LHCI" collect --config=lighthouserc.json --collect.chromePath="$CHROME_PATH" "${extra[@]}" || rc=1
 	"$LHCI" assert --config=lighthouserc.json || rc=1
 	"$LHCI" upload --config=lighthouserc.json --upload.outputDir=".lighthouseci/reports-$mode" || rc=1
 	node -e '
