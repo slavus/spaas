@@ -61,8 +61,9 @@ template).
 - REST endpoints: annotate with `@Requires` (or `@AnyUser` / `@Public`). `rbac/EndpointPolicies.java` is generated:
   `EndpointCoverageTest` fails when it differs and writes the new content to `target/EndpointPolicies.java`; copy it
   over, do not edit by hand. View-as is read-only.
-- Locks: take `NodeOps` (the node) before `RepoLock` (the repository working copy), never the other way round. No SSH,
-  HTTP or other network calls while holding `RepoLock`.
+- Locks: take `NodeOps` (the node) before `RepoLock` (the repository working copy), never the other way round. Apart from the
+  existing commit, push and apply sequence of `ChangeService.save`, add no SSH, HTTP or other network calls while
+  holding `RepoLock` (see `docs/guide/development.md`, Locks).
 - Secrets: never in git in plain text (service `.env` is stored encrypted as `.env.age`), never in logs, audit entries,
   API responses or command-line arguments.
 - SSH: strict host key checking; host keys are pinned, never accept unknown keys automatically.
