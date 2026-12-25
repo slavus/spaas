@@ -69,15 +69,22 @@ Then finish the setup in your browser through the SSH tunnel the script prints. 
 - [Agent mode](docs/guide/agent.md)
 - [Translations](docs/guide/translations.md)
 - [Images and releases](docs/guide/release.md)
+- [Development](docs/guide/development.md): setting up, tests and a tour of the code, for contributors
 
 ## Development
 
 The controller is Java 25 with Quarkus (`controller/`), the GUI SvelteKit with Svelte 5
-(`controller/src/main/webui/`). Images are in `images/`, deployment files in `deploy/`, a local multi-node stack in
-`dev/stack/`.
+(`controller/src/main/webui/`). Images are in `images/`, deployment files in `deploy/`, a local one-node cluster in
+`dev/stack/` and a three-node demo cluster in `dev/demo/`.
+
+- [Development guide](docs/guide/development.md): prerequisites, the dev and demo clusters, running the tests,
+  a tour of the code, how a change flows, troubleshooting
+- [CONTRIBUTING.md](CONTRIBUTING.md): issues, branches, commits and pull requests
+- [Images and releases](docs/guide/release.md) and [CHANGELOG.md](CHANGELOG.md)
 
 ```sh
-controller/mvnw -f controller/pom.xml test
+# keep memory use low, and do not run Maven and the npm tests at the same time
+MAVEN_OPTS=-Xmx768m controller/mvnw -f controller/pom.xml test -DargLine=-Xmx1g -Dquarkus.http.test-port=0
 npm --prefix controller/src/main/webui test
 ```
 
@@ -140,7 +147,8 @@ Other demo users (`marko`: developer on `web` and `api`, `ops-bot`: viewer) and 
 
 - Using spaas: [llms.txt](https://slavus.github.io/spaas/llms.txt) lists every guide as Markdown, and
   [llms-full.txt](https://slavus.github.io/spaas/llms-full.txt) has all guides in one file.
-- Working on this repository: [AGENTS.md](AGENTS.md) has the layout, build and test commands, and conventions.
+- Working on this repository: [AGENTS.md](AGENTS.md) has the layout, build and test commands, and conventions; the
+  [Development guide](docs/guide/development.md) has the details.
 
 ## License
 

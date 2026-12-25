@@ -11,8 +11,8 @@ const GUIDE = join(REPO, 'docs/guide');
 const guides = readdirSync(GUIDE).filter((f) => f.endsWith('.md')).map((f) => f.replace(/\.md$/, '')).sort();
 const read = (name) => readFileSync(join(GUIDE, `${name}.md`), 'utf8');
 
-/** Vodiči koji ne opisuju GUI (format repoa, izdanje, prijevodi, rad bez spaasa). */
-const NO_GUI = new Set(['repo-format', 'release', 'translations', 'manual-operation', 'where-to-run']);
+/** Vodiči koji ne opisuju GUI (format repoa, izdanje, prijevodi, rad bez spaasa, razvoj). */
+const NO_GUI = new Set(['repo-format', 'release', 'translations', 'manual-operation', 'where-to-run', 'development']);
 
 const NEW_GUIDES = [
 	'getting-started',

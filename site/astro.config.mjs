@@ -59,6 +59,7 @@ export default defineConfig({
 						'docs/guide/where-to-run',
 					],
 				},
+				{ label: 'Development', items: ['docs/guide/development'] },
 				{ label: 'Examples', items: [{ autogenerate: { directory: 'examples' } }] },
 				{ label: 'Reference', items: [{ autogenerate: { directory: 'reference' } }] },
 			],

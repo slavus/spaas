@@ -1,7 +1,8 @@
 # Northwind demo cluster (dev/demo)
 
 A real spaas cluster with invented data, for the site's screenshots (`site/`) and catalogue E2E tests. It never
-uses `dev/stack` (spaas-dev) or real data.
+uses `dev/stack` (spaas-dev) or real data. Prerequisites (Docker, Java 25, curl, jq and the WireGuard kernel module
+on the host) are in the [Development guide](../../docs/guide/development.md#prerequisites).
 
 - **gateway** (compose service `edge`; dind + sshd + WireGuard): Caddy (`tls internal`) and the controller. The
   controller is installed with `deploy/install/install.sh` from the JVM image

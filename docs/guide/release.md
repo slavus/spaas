@@ -74,17 +74,18 @@ multi-arch indexes and creates the GitHub release with `install.sh` (stamped wit
 
 ## Publishing the website
 
-The website in `site/` is built by `.github/workflows/site.yml` on every pull request and on pushes to `main` that
-touch the site, the guide, the brand assets or the README. Each build runs the tests, the copy lint and Lighthouse
-(mobile and desktop, every category at least 0.98). It deploys to GitHub Pages only for a tag `v*` or a manual run,
-and only when the repository variable `SPAAS_PAGES_ENABLED` is `true`. The first time:
+The website in `site/` is built by `.github/workflows/site.yml` on every pull request, on pushes to `main` that
+touch the site, the guide, the brand assets, the README or the workflow itself, on tags `v*` and on a manual run. Each
+build runs the tests (the runner installs `ffmpeg`, `zip` and `unzip` for them), the copy lint and Lighthouse (mobile
+and desktop, every category at least 0.98). It deploys to GitHub Pages for every such push to `main`, for a tag `v*`
+and for a manual run on `main`, never for a pull request, and only when the repository variable
+`SPAAS_PAGES_ENABLED` is `true`. The first time:
 
 1. Make the repository public.
-2. Cut the first release with `SPAAS_FIRST_RELEASE=true` (see above).
-3. Set the repository variable `SPAAS_PAGES_ENABLED=true` and, under *Settings → Pages*, choose the source
+2. Set the repository variable `SPAAS_PAGES_ENABLED=true` and, under *Settings → Pages*, choose the source
    *GitHub Actions*.
-4. Run the `site` workflow by hand (*Actions → site → Run workflow*) on `main`.
-5. Remove `SPAAS_FIRST_RELEASE`.
+3. Run the `site` workflow by hand (*Actions → site → Run workflow*) on `main`.
 
-After that, every release tag also publishes the website. Run Lighthouse locally with `site/scripts/lhci-local.sh`
+After that, a merged change to the site or the guides publishes the website, and so does every release tag (which
+also stamps the version in the footer). Run Lighthouse locally with `site/scripts/lhci-local.sh`
 after `npm --prefix site run build`.

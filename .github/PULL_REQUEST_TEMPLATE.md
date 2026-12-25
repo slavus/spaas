@@ -4,13 +4,18 @@
 
 ## How it was tested
 
-<!-- Tests added or changed, and commands you ran. -->
+<!-- Tests added or changed, and the commands you ran. Name any integration or E2E tests (*IT) you ran locally;
+CI does not run them. -->
 
 ## Checklist
 
+See [CONTRIBUTING.md](https://github.com/slavus/spaas/blob/main/CONTRIBUTING.md) and the
+[Development guide](https://github.com/slavus/spaas/blob/main/docs/guide/development.md).
+
 - [ ] Tests first: a failing test was written before the fix or feature
-- [ ] Unit tests, vitest and svelte-check pass (see CONTRIBUTING.md)
-- [ ] GUI text is in all 12 i18n catalogues
+- [ ] Checks for the parts I changed pass: controller unit tests, vitest and svelte-check, site build, tests and `lint:copy`
+- [ ] GUI text is in all 12 i18n catalogues; new error codes are in `error-codes.txt`
+- [ ] New or changed REST endpoints have `@Requires` (or `@AnyUser` / `@Public`) and the regenerated `EndpointPolicies.java`
 - [ ] No secrets in git, logs, API responses or command-line arguments
-- [ ] Guides in `docs/guide/` and `CHANGELOG.md` updated for user-visible changes
+- [ ] `CHANGELOG.md` (`Unreleased`) and the guides in `docs/guide/` updated for user-visible changes
 - [ ] Commit messages in English, `type(scope): summary`

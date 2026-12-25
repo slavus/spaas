@@ -286,12 +286,12 @@ docker compose run --rm controller init \
 | `--repo-host-key "<type> <base64>"` | Confirmed git server key (SSH repositories) |
 | `--edge-host-keys "SHA256:…,SHA256:…"` | Fingerprints the gateway's host key must match |
 | `--edge-address <host>` | Where the controller reaches the gateway over SSH (default `host.docker.internal`, the container's host) |
-| `--public-address <host>` | Public address of the gateway (`publicAddress` in `nodes/edge.yml`): the WireGuard endpoint of workers. Without it `--edge-address` is used. Required when the gateway address is `host.docker.internal` (the default): `init` exits with 2 otherwise |
+| `--public-address <host>` | Public address of the gateway (`publicAddress` in `nodes/gateway.yml`): the WireGuard endpoint of workers. Without it `--edge-address` is used. Required when the gateway address is `host.docker.internal` (the default): `init` exits with 2 otherwise |
 | `--edge-port <port>` | SSH port of the gateway (default `22`) |
 | `--base-path <dir>` | Base path for services on the gateway (default `/apps`) |
 
 `init` creates `_data/keys/id_ed25519` and `_data/keys/age.key` (both 0600; an existing SSH key is reused), stores the
-confirmed git key in `_data/keys/known_hosts`, writes `cluster.yml`, `nodes/edge.yml`, `cluster/recipients.txt` and
+confirmed git key in `_data/keys/known_hosts`, writes `cluster.yml`, `nodes/gateway.yml`, `cluster/recipients.txt` and
 the initial `caddy/Caddyfile`, commits (`spaas: init klastera`) and pushes, then prints the controller's public key.
 Add that key to `/root/.ssh/authorized_keys` on the gateway (and every other node) and to the repository as a deploy key
 with write access. On the first run the deploy key is not there yet, so `init` exits with 3: add it and run the same
