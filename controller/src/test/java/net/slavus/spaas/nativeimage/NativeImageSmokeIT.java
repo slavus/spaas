@@ -554,7 +554,7 @@ class NativeImageSmokeIT {
     void resticInImage() throws Exception {
         var r = controller.execInContainer("/usr/local/bin/restic", "version");
         assertEquals(0, r.getExitCode(), r.getStderr());
-        assertTrue(r.getStdout().contains("0.18.1"), r.getStdout());
+        assertTrue(r.getStdout().contains("0.20.0"), r.getStdout());
     }
 
     /**
