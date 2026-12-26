@@ -59,6 +59,7 @@ export default defineConfig({
 						'docs/guide/manual-operation',
 						'docs/guide/release',
 						'docs/guide/where-to-run',
+						'changelog',
 					],
 				},
 				{ label: 'Development', items: ['docs/guide/development'] },
