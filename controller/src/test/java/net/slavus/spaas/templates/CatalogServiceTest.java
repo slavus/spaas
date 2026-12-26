@@ -602,7 +602,8 @@ class CatalogServiceTest {
         catalog.template("demo", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
         String v1 = catalog.commit("v1");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        service.refresh("glavni", "admin");
+        CatalogService.SourceView first = service.refresh("glavni", "admin");
+        assertNull(first.error(), first.error());
         CatalogService.Diff d = service.diff("glavni", "demo");
         assertEquals(v1, d.catalogCommit());
         assertEquals(Map.of("template.yml", sha256(DEMO_TPL), "compose.yml", sha256(demoCompose("1.27.0"))),
@@ -610,9 +611,13 @@ class CatalogServiceTest {
 
         catalog.template("demo", "1.0.1", "stable", DEMO_TPL, demoCompose("1.27.1"), null);
         catalog.writeIndex(1);
-        catalog.commit("v2");
+        String v2 = catalog.commit("v2");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v2"), "admin");
-        service.refresh("glavni", "admin");
+        // a failed refresh is only reported in the view; without this check it surfaces later as an unrelated
+        // CATALOG_NOT_FETCHED ValidationException from vendor()
+        CatalogService.SourceView second = service.refresh("glavni", "admin");
+        assertNull(second.error(), second.error());
+        assertEquals(v2, second.commit());
 
         String head = git.head();
         CatalogConflictException e = assertThrows(CatalogConflictException.class,
