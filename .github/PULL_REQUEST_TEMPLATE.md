@@ -17,5 +17,5 @@ See [CONTRIBUTING.md](https://github.com/slavus/spaas/blob/main/CONTRIBUTING.md)
 - [ ] GUI text is in all 12 i18n catalogues; new error codes are in `error-codes.txt`
 - [ ] New or changed REST endpoints have `@Requires` (or `@AnyUser` / `@Public`) and the regenerated `EndpointPolicies.java`
 - [ ] No secrets in git, logs, API responses or command-line arguments
-- [ ] `CHANGELOG.md` (`Unreleased`) and the guides in `docs/guide/` updated for user-visible changes
+- [ ] A changelog entry in `changelog/unreleased/` (or the label `no-changelog`), and the guides in `docs/guide/` updated for user-visible changes
 - [ ] Commit messages in English, `type(scope): summary`

@@ -86,9 +86,10 @@ npm --prefix site run lint:copy  # banned phrases, emoji and em dashes in the si
 
 | Workflow | When | Runs |
 |---|---|---|
-| `ci` (`.github/workflows/ci.yml`) | every pull request | controller unit tests (Java 25, with `CI=true`), GUI `npm test` and `npm run check` |
+| `ci` (`.github/workflows/ci.yml`) | every pull request | controller unit tests (Java 25, with `CI=true`), GUI `npm test` and `npm run check`, Trivy scan of the repository (dependencies, Dockerfiles, compose files, secrets; fails on CRITICAL and HIGH with a fix, exceptions in `.trivyignore`) |
+| `changelog` (`.github/workflows/changelog.yml`) | every pull request, also when a label changes | `logchange:lint`; a change to `controller/`, `images/`, `deploy/` or `catalog/` must add an entry in `changelog/unreleased/` (skipped for Dependabot and the label `no-changelog`) |
 | `site` (`.github/workflows/site.yml`) | every pull request; pushes to `main` that touch the site, guides, brand or README; tags `v*` | site build, `npm test`, `lint:copy`, Lighthouse (mobile and desktop: performance at least 0.95, the other categories at least 0.98); deploys GitHub Pages from `main` and tags |
-| `release` (`.github/workflows/release.yml`) | tags `v*` | tests, images for amd64 and arm64, GitHub release |
+| `release` (`.github/workflows/release.yml`) | tags `v*` | tests, images for amd64 and arm64, Trivy scan of every image before it is published, GitHub release with JReleaser |
 
 Integration and E2E tests do not run in CI; run the ones that cover your change locally. Lighthouse runs locally
 with `site/scripts/lhci-local.sh` after a site build.
@@ -214,12 +215,14 @@ after it is released.
 
 ### Releases
 
-The version is in `controller/pom.xml`. A release is a tag `v<version>`
-that matches the version in `pom.xml`; `.github/workflows/release.yml` then runs the tests, builds the images for
-amd64 and arm64 on GHCR and creates the GitHub release with `install.sh`. Every change in `images/node` or
-`images/caddy` needs a new tag and context hash in `SpaasImages` (`SpaasImagesTest` checks this). User-visible
-changes are collected under `Unreleased` in [CHANGELOG.md](../../CHANGELOG.md) and moved to the version's section
-when it is released. Details: [Images and releases](release.md).
+The version is in `controller/pom.xml` (and in the root `pom.xml`, which only holds the logchange plugin).
+`dev/release/prepare.sh <version>` sets it, moves the changelog entries to `changelog/v<version>/` and creates the
+release commit and the tag `v<version>`; pushing the tag starts `.github/workflows/release.yml`, which runs the
+tests, builds the images for amd64 and arm64 on GHCR, scans them with Trivy and creates the GitHub release with
+`install.sh`. Every change in `images/node` or
+`images/caddy` needs a new tag and context hash in `SpaasImages` (`SpaasImagesTest` checks this). Every change adds
+an entry in `changelog/unreleased/`; [CHANGELOG.md](../../CHANGELOG.md) is generated from `changelog/` (see
+[CONTRIBUTING.md](../../CONTRIBUTING.md#changelog-entries)). Details: [Images and releases](release.md).
 
 ## Troubleshooting
 

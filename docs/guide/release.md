@@ -57,15 +57,75 @@ multi-arch index). An already published `spaas-node`/`spaas-caddy` tag is never 
 ## Releasing
 
 A release is the GitHub Actions workflow `.github/workflows/release.yml`, triggered by a tag `v*` (for example
-`v0.9.0`). It runs the tests, builds each architecture on its own runner, pushes by digest, merges the digests into
-multi-arch indexes and creates the GitHub release with `install.sh` (stamped with the release's controller image) and
-`SHA256SUMS`.
+`v0.9.0`). It runs the tests, builds each architecture on its own runner, pushes by digest, scans every image with
+Trivy, merges the digests into multi-arch indexes and creates the GitHub release with JReleaser, with `install.sh`
+(stamped with the release's controller image) and `SHA256SUMS` as assets and the changelog of the version as notes.
+
+### Preparing a release
+
+From a clean `main` with the changes you want to release:
+
+```sh
+dev/release/prepare.sh 0.9.0          # or 0.9.0-rc.1 for a pre-release
+git show --stat HEAD                  # check the release commit
+git push origin HEAD && git push origin v0.9.0
+```
+
+`prepare.sh` sets the version in `controller/pom.xml`, the root `pom.xml` and the GUI `package.json` and
+`package-lock.json`, runs `logchange:release` (the entries in `changelog/unreleased/` move to `changelog/v0.9.0/`,
+with `release-date.txt` and `version-summary.md`, and `CHANGELOG.md` is regenerated), commits
+`chore(release): 0.9.0` and creates the annotated tag `v0.9.0`. It never pushes, and it refuses a dirty working tree,
+an existing tag and a release without changelog entries. A pre-release (a version with `-`) keeps the base version
+(`0.9.0`) in the files and leaves the changelog entries in `changelog/unreleased/` for the final release.
+
+The workflow's first job refuses a tag that does not match the version in `controller/pom.xml` and `pom.xml`, and a
+release (not a pre-release) without `changelog/v<version>/version-summary.md`.
+
+### Vulnerability scans (Trivy)
+
+- *Pull requests* (`ci` workflow): Trivy scans the repository: dependencies in `pom.xml` and `package-lock.json`,
+  Dockerfiles and compose files, and secrets.
+- *Releases* (`scan` job): Trivy scans each built image (`spaas-controller`, and `spaas-node` and `spaas-caddy` when
+  their tags are new) for both architectures, by digest, before any tag is published. The results go to the
+  repository's *Security → Code scanning* page as SARIF, also when the scan fails.
+
+Both fail on CRITICAL and HIGH findings that have a fixed version (`ignore-unfixed`); findings without a fix are not
+reported. Fix a finding by upgrading the dependency or the base image (for `spaas-node` and `spaas-caddy` that means
+a new tag, see [Images](#images)). When that is not possible yet, add the ID to `.trivyignore` with a comment that
+says why it is acceptable and what would remove it, and an expiry date (`CVE-2026-12345 exp:2027-03-31`, at most a
+year ahead); after that date the finding fails the build again. `WorkflowsTest` checks the format. To see what CI
+will report, run the same Trivy version locally:
+
+```sh
+docker run --rm -v "$PWD":/src:ro -v "$HOME/.m2":/root/.m2:ro aquasec/trivy:0.77.0 fs \
+  --scanners vuln,secret,misconfig --severity CRITICAL,HIGH --ignore-unfixed --ignorefile /src/.trivyignore \
+  --skip-dirs /src/controller/target --skip-dirs /src/site/node_modules \
+  --skip-dirs /src/controller/src/main/webui/node_modules /src
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image \
+  --severity CRITICAL,HIGH --ignore-unfixed ghcr.io/slavus/spaas-node:0.6.0
+```
+
+The Trivy version (`version:` of `aquasecurity/trivy-action`) and the JReleaser version (`version:` of
+`jreleaser/release-action`) are pinned in the workflows; Dependabot updates the actions, not these inputs.
+
+### The GitHub release (JReleaser)
+
+`jreleaser.yml` configures the release: tag `v<version>` (JReleaser does not create it; the workflow first checks
+that the pushed tag exists on the remote and points to the released commit), name `spaas <version>`, notes from
+`changelog/v<version>/version-summary.md` (a pre-release gets a short note that points to `CHANGELOG.md`),
+`install.sh` and `SHA256SUMS` as assets, pre-release for versions with `-`, no announcements. An existing release is
+never overwritten. The JReleaser log is attached to the workflow run as the artifact `jreleaser-log`.
+
+### Rules
 
 - `spaas-node` and `spaas-caddy` tags are immutable. If the tag is already published with the same context, it is
   skipped; if `images/` changed without a new tag, the release fails.
 - `latest` of the controller moves only forward and never for pre-releases (versions with `-`).
 - *Push release tags one at a time* and wait for the previous release to finish. All releases share one concurrency
   group, and GitHub cancels an older waiting run; re-run a cancelled one with "Re-run all jobs".
+- *A failed release:* delete the tag (`git push origin :refs/tags/v0.9.0` and `git tag -d v0.9.0`), fix the cause
+  on `main` (with an entry in `changelog/v0.9.0/` if users notice the fix) and tag the fixed commit again with
+  `git tag -a v0.9.0 -m "spaas 0.9.0"`. Images pushed by digest without a tag are not visible to users.
 - *First release:* the GHCR packages do not exist yet and GHCR answers 403 for them. Set the repository variable
   `SPAAS_FIRST_RELEASE=true` for the first release, then *remove it*; the workflow fails while it is set and the
   controller image already has a tag.

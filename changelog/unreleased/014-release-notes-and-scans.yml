@@ -1,0 +1,2 @@
+title: 'Release notes come from the changelog in `changelog/` (also on the website under Changelog), and every release image is scanned with Trivy before it is published.'
+type: added
