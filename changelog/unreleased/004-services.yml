@@ -1,0 +1,2 @@
+title: 'Services from templates or your own compose file: settings (domain, exposed container, limits), encrypted `.env` files (age), upgrades with a return to the previous state from History, moves between servers, placement (cordon) and adoption of existing compose projects.'
+type: added

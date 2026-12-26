@@ -1,0 +1,2 @@
+title: 'Backup of the controller itself: the database (local users, TOTP, audit log) and `keys/` go every day, and five minutes after a change to local users or keys, with restic to `<target>/spaas-controller`; restore with a recovery key is described in `docs/guide/manual-operation.md`. Needs attention when it fails, after 48 hours without success, and a banner on the overview while the cluster has no recovery key.'
+type: added

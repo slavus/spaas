@@ -1,0 +1,2 @@
+title: 'New installations use `/apps` and the Docker network `spaas-network`; older installations keep `/opt/spaas`, `/services` and the network `edge`.'
+type: added

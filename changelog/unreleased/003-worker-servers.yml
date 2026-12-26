@@ -1,0 +1,2 @@
+title: 'Worker servers prepared from YAML node profiles (Docker, firewall, hardened sshd, fail2ban), WireGuard between the servers, an optional Docker Swarm overlay, drift detection and OS updates.'
+type: added

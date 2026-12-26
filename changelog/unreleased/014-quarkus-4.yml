@@ -1,0 +1,2 @@
+title: 'Quarkus 4.0.2 (Jackson 3, Vert.x 5) and Quinoa 4.0.1. YAML written to the repository keeps its format (key order, quoting, unknown keys rejected). JGit no longer reads the git configuration of the host and no longer logs errors about `/.config/jgit/config` in the controller container.'
+type: dependency_update

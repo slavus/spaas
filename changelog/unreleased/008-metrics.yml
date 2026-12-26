@@ -1,0 +1,2 @@
+title: 'Metrics from the `spaas-metrics` collector (CPU, memory, disk, network, containers, Caddy traffic per domain), read over SSH or pushed in agent mode; service logs in the GUI.'
+type: added

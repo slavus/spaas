@@ -1,0 +1,2 @@
+title: 'Backups with restic to S3, SFTP or rest-server targets, run on each server by the `spaas-node` container, with restore, verification by restore and notifications.'
+type: added

@@ -1,0 +1,2 @@
+title: 'Controller (Java 25, Quarkus) that keeps the desired state of the cluster in a git repository and applies every commit, from the GUI or pushed from outside, to the servers over SSH with pinned host keys.'
+type: added

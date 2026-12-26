@@ -1,0 +1,2 @@
+title: 'One-command installer `install.sh` with a setup wizard over an SSH tunnel, installation on existing servers and a manual install path; self-upgrade of the controller with rollback.'
+type: added

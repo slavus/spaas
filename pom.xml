@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Changelog only (logchange, https://logchange.dev/tools/logchange/): entries in changelog/, generated CHANGELOG.md.
+  The controller build is controller/pom.xml. Run from the repository root (logchange resolves paths against the
+  working directory), for example:
+    controller/mvnw -q logchange:lint
+    controller/mvnw -q logchange:add -DbatchMode -DfileName=my-change.yml -Dtitle="..." -Dtype=added
+  The version follows controller/pom.xml (dev/release/prepare.sh sets both).
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>net.slavus.spaas</groupId>
+    <artifactId>spaas-changelog</artifactId>
+    <version>0.1.0</version>
+    <packaging>pom</packaging>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    </properties>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>dev.logchange</groupId>
+                <artifactId>logchange-maven-plugin</artifactId>
+                <version>1.20.0</version>
+                <configuration>
+                    <inputDir>changelog</inputDir>
+                    <outputFile>CHANGELOG.md</outputFile>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

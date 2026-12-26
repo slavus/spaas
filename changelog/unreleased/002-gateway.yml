@@ -1,0 +1,2 @@
+title: 'Gateway with Caddy: HTTPS for every service, custom domains with DNS warnings, wildcard and DNS-01 certificates, external routes, L4 ports, and adoption of an existing Caddy configuration.'
+type: added

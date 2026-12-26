@@ -33,3 +33,4 @@ dev/demo/seed/credentials.txt
 
 # announcement drafts, local only
 marketing/
+changelog/unreleased/version-summary.md
