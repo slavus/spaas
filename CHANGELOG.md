@@ -13,7 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ships restic 0.20.0 (was 0.18.1). GUI on SvelteKit 3.5, Svelte 5.60, Vite 8.4 and Vitest 5; website on Astro 7.5
   and Starlight 0.43.
 - Quarkus 4.0.2 (Jackson 3, Vert.x 5) and Quinoa 4.0.1. YAML written to the repository keeps its format (key order,
-  quoting, unknown keys rejected).
+  quoting, unknown keys rejected). JGit no longer reads the git configuration of the host and no longer logs errors
+  about `/.config/jgit/config` in the controller container.
 
 ## [0.1.0] - 2026-11-16
 

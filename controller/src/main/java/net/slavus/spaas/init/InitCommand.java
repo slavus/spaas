@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.List;
 import net.slavus.spaas.auth.Breakglass;
 import net.slavus.spaas.node.SshNodeExecutor;
+import net.slavus.spaas.repo.JGitConfigIsolation;
 
 /**
  * Ulazna točka: {@code spaas init ...} inicijalizira klaster ({@link ClusterInit}, bez podizanja Quarkusa),
@@ -39,6 +40,8 @@ public class InitCommand implements QuarkusApplication {
 
     public static void main(String... args) {
         if (System.getProperty(SSHD_BC_ENABLED) == null) System.setProperty(SSHD_BC_ENABLED, "false");
+        // JGit bez ~/.gitconfig i ~/.config/jgit/config (u kontejneru HOME=/, nema se kamo spremiti)
+        JGitConfigIsolation.install();
         if (args.length > 0 && "init".equals(args[0])) {
             Path keysDir = Path.of(setting("spaas.keys-dir", "SPAAS_KEYS_DIR", "/data/keys"));
             Path stateDir = Path.of(setting("spaas.state-dir", "SPAAS_STATE_DIR", "/data/state"));
