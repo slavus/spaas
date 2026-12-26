@@ -1,0 +1,13 @@
+# Trivy exceptions for ci.yml (repository scan) and release.yml (image scan). Both fail on CRITICAL and HIGH findings
+# that have a fix (ignore-unfixed). Prefer fixing (bump the base image or the dependency) over an entry here.
+#
+# Format: one finding ID per line with an expiry, `<ID> exp:YYYY-MM-DD`; after that date Trivy reports it again.
+# Every entry needs a comment right above it: why it is acceptable, and what would remove it. At most a year ahead
+# (WorkflowsTest checks the format).
+
+# DS-0002 "no non-root USER in the Dockerfile". images/node runs restic, rsync and docker compose against the host
+# Docker socket and backup paths owned by root, so it has to run as root; images/caddy binds ports 80 and 443 and
+# keeps /data and /config owned by root, like the upstream caddy image. The Dockerfiles under controller/src/test/
+# are test fixtures (sshd, systemd). The controller images (Dockerfile.native, Dockerfile.jvm) already run as a
+# non-root user. Revisit when the node image can drop root (rootless Docker socket proxy).
+DS-0002 exp:2027-06-30

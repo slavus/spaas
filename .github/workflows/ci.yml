@@ -1,4 +1,5 @@
-# Pull request checks: controller unit tests and GUI (vitest, svelte-check). The site is checked by site.yml.
+# Pull request checks: controller unit tests, GUI (vitest, svelte-check) and a Trivy scan of the repository. The site
+# is checked by site.yml, the changelog entry by changelog.yml.
 # Actions are pinned by commit (version in the comment); Dependabot proposes updates.
 # Locally the same commands are in CONTRIBUTING.md.
 name: ci
@@ -53,3 +54,31 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run check
+
+  # Dependencies (pom.xml, package-lock.json), Dockerfiles and compose files, secrets. Fails on CRITICAL and HIGH
+  # findings that have a fix; exceptions only in .trivyignore (with reason and expiry). The restored Maven cache lets
+  # Trivy resolve pom.xml locally instead of querying Maven Central.
+  trivy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: controller/pom.xml
+      - name: Trivy (repository)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+          skip-dirs: controller/target,site/dist

@@ -1,0 +1,59 @@
+# Changelog checks on pull requests (CONTRIBUTING.md, docs/guide/release.md):
+#   lint   logchange:lint validates changelog/ (entries and logchange-config.yml)
+#   entry  a pull request that changes controller/, images/, deploy/ or catalog/ adds an entry under
+#          changelog/unreleased/. Skipped for Dependabot and for pull requests with the label `no-changelog`.
+# A separate workflow from ci.yml because adding or removing a label re-runs it, which should not re-run the tests.
+# Actions are pinned by commit (version in the comment); Dependabot proposes updates.
+name: changelog
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changelog-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: pom.xml
+      - name: logchange lint
+        run: controller/mvnw -B -ntp logchange:lint
+
+  entry:
+    if: github.event.pull_request.user.login != 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'no-changelog')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # the merge commit and its first parent (the base branch)
+          fetch-depth: 2
+      - name: Entry in changelog/unreleased/ for code changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          if ! printf '%s\n' "$changed" | grep -Eq '^(controller|images|deploy|catalog)/'; then
+            echo "No change in controller/, images/, deploy/ or catalog/: no changelog entry needed"
+            exit 0
+          fi
+          added="$(git diff --name-only --diff-filter=AM HEAD^1 HEAD -- 'changelog/unreleased/*.yml')"
+          if [ -z "$added" ]; then
+            echo "::error::Add a changelog entry under changelog/unreleased/ (see CONTRIBUTING.md), or ask a maintainer for the label no-changelog when the change is not visible to users."
+            exit 1
+          fi
+          printf 'Changelog entries:\n%s\n' "$added"

@@ -1,4 +1,6 @@
-# Izdanje spaasa na tag v* (npr. v0.9.0): testovi, imageovi za amd64 i arm64 na GHCR i GitHub release s install.sh.
+# Izdanje spaasa na tag v* (npr. v0.9.0, priprema dev/release/prepare.sh): testovi, imageovi za amd64 i arm64 na GHCR,
+# Trivy sken svakog imagea prije objave i GitHub release (JReleaser, jreleaser.yml) s install.sh i bilješkama iz
+# changelog/v<verzija>/version-summary.md (logchange).
 #
 #   ghcr.io/<vlasnik>/spaas-controller:<verzija> (i :latest samo kad je verzija najviša objavljena i nije predizdanje)
 #   ghcr.io/<vlasnik>/spaas-node:<SpaasImages.NODE_TAG>
@@ -79,8 +81,16 @@ jobs:
           done
           # install.sh mora postojati prije ijednog pusha (posao release ga prilaže)
           test -f deploy/install/install.sh || { echo "Nedostaje deploy/install/install.sh" >&2; exit 1; }
+          # pom.xml (logchange) prati verziju kontrolera (dev/release/prepare.sh postavlja obje)
+          root_pom="$(sed -n '0,/<version>/s|.*<version>\(.*\)</version>.*|\1|p' pom.xml)"
+          [ "$root_pom" = "$pom" ] || { echo "Verzija $root_pom u pom.xml ne odgovara $pom u controller/pom.xml" >&2; exit 1; }
           prerelease=false
           case "$version" in *-*) prerelease=true ;; esac
+          # bilješke izdanja: changelog/v<verzija>/ iz logchange:release (dev/release/prepare.sh); predizdanja nemaju
+          if [ "$prerelease" = false ] && [ ! -f "changelog/v$version/version-summary.md" ]; then
+            echo "Nedostaje changelog/v$version/version-summary.md: izdanje se priprema s dev/release/prepare.sh $version" >&2
+            exit 1
+          fi
           {
             echo "version=$version"
             echo "prefix=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
@@ -243,8 +253,105 @@ jobs:
           path: digests/
           retention-days: 1
 
-  merge:
+  # Trivy sken svakog izgrađenog imagea (po digestu, prije multi-arch indeksa i taga): pada na CRITICAL i HIGH koji
+  # imaju popravak; izuzeci samo u .trivyignore (razlog i datum isteka). SARIF ide u GitHub code scanning (i kad sken
+  # padne). Imageovi su do merge posla dostupni samo po digestu, bez taga.
+  scan:
     needs: [meta, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    env:
+      PREFIX: ${{ needs.meta.outputs.prefix }}
+      # Trivy čita image izravno iz registryja (bez docker pulla), s tokenom posla
+      TRIVY_IMAGE_SRC: remote
+      TRIVY_USERNAME: ${{ github.actor }}
+      TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digests-${{ matrix.arch }}
+          path: digests
+      - id: digests
+        name: Digesti (node/caddy samo kad su izgrađeni)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for img in controller node caddy; do
+            if [ -f "digests/$img" ]; then echo "$img=$(cat "digests/$img")" >> "$GITHUB_OUTPUT"; fi
+          done
+      - name: Trivy spaas-controller
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ${{ env.PREFIX }}/spaas-controller@${{ steps.digests.outputs.controller }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+          format: sarif
+          limit-severities-for-sarif: true
+          output: trivy-controller.sarif
+      - name: Trivy spaas-node
+        if: always() && steps.digests.outputs.node != ''
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ${{ env.PREFIX }}/spaas-node@${{ steps.digests.outputs.node }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+          format: sarif
+          limit-severities-for-sarif: true
+          output: trivy-node.sarif
+      - name: Trivy spaas-caddy
+        if: always() && steps.digests.outputs.caddy != ''
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ${{ env.PREFIX }}/spaas-caddy@${{ steps.digests.outputs.caddy }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+          format: sarif
+          limit-severities-for-sarif: true
+          output: trivy-caddy.sarif
+      # jedan upload po imageu: code scanning ne spaja više SARIF-a istog alata i kategorije
+      - name: SARIF spaas-controller
+        if: always() && hashFiles('trivy-controller.sarif') != ''
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy-controller.sarif
+          category: trivy-spaas-controller-${{ matrix.arch }}
+      - name: SARIF spaas-node
+        if: always() && hashFiles('trivy-node.sarif') != ''
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy-node.sarif
+          category: trivy-spaas-node-${{ matrix.arch }}
+      - name: SARIF spaas-caddy
+        if: always() && hashFiles('trivy-caddy.sarif') != ''
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy-caddy.sarif
+          category: trivy-spaas-caddy-${{ matrix.arch }}
+
+  merge:
+    needs: [meta, build, scan]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -327,14 +434,17 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      PREFIX: ${{ needs.meta.outputs.prefix }}
+      PRERELEASE: ${{ needs.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: install.sh i SHA256SUMS
-        env:
-          VERSION: ${{ needs.meta.outputs.version }}
-          PREFIX: ${{ needs.meta.outputs.prefix }}
+          # JReleaser čita povijest i tagove repoa
+          fetch-depth: 0
+      - name: install.sh, SHA256SUMS i bilješke izdanja
         shell: bash
         run: |
           set -euo pipefail
@@ -345,14 +455,35 @@ jobs:
           grep -qx "DEFAULT_IMAGE=\"$PREFIX/spaas-controller:$VERSION\"" dist/install.sh
           (cd dist && sha256sum install.sh > SHA256SUMS)
           cat dist/SHA256SUMS
-      - name: GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.meta.outputs.version }}
-          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          # bilješke: odjeljak verzije iz logchangea; predizdanje upućuje na unreleased u CHANGELOG.md
+          if [ "$PRERELEASE" = true ]; then
+            printf 'Pre-release %s. The changes since the last release are listed under "unreleased" in [CHANGELOG.md](%s/blob/%s/CHANGELOG.md).\n' \
+              "$VERSION" "$SOURCE" "$GITHUB_REF_NAME" > dist/release-notes.md
+          else
+            cp "changelog/v$VERSION/version-summary.md" dist/release-notes.md
+          fi
+      - name: Tag izdanja postoji na remoteu (JReleaser ga ne stvara, isto kao prije --verify-tag)
         shell: bash
         run: |
           set -euo pipefail
-          flags=(--verify-tag --generate-notes --title "spaas $VERSION")
-          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" dist/install.sh dist/SHA256SUMS "${flags[@]}"
+          # zadnji redak: commit (kod anotiranog taga oguljeni ^{})
+          remote="$(git ls-remote --exit-code --tags origin "refs/tags/$GITHUB_REF_NAME" "refs/tags/$GITHUB_REF_NAME^{}" | awk 'END { print $1 }')"
+          [ "$remote" = "$GITHUB_SHA" ] || { echo "Tag $GITHUB_REF_NAME na remoteu ($remote) nije $GITHUB_SHA" >&2; exit 1; }
+      - name: GitHub release (JReleaser)
+        uses: jreleaser/release-action@90ac653bb9c79d11179e65d81499f3f34527dcd5 # v2.5.0
+        with:
+          version: 1.27.0
+          arguments: release --config-file jreleaser.yml
+        env:
+          JRELEASER_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JRELEASER_PROJECT_VERSION: ${{ needs.meta.outputs.version }}
+      - name: JReleaser log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jreleaser-log
+          path: |
+            out/jreleaser/trace.log
+            out/jreleaser/output.properties
+          retention-days: 7
+          if-no-files-found: ignore

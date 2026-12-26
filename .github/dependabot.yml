@@ -20,8 +20,9 @@ updates:
     groups:
       site:
         patterns: ["*"]
+  # / is pom.xml with the logchange plugin only
   - package-ecosystem: maven
-    directory: /controller
+    directories: [/, /controller]
     schedule:
       interval: weekly
     cooldown:

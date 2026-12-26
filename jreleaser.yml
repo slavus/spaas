@@ -1,0 +1,48 @@
+# JReleaser (https://jreleaser.org/guide/latest/) creates the GitHub release in .github/workflows/release.yml, job
+# release: the tag v<version> already exists (pushed after dev/release/prepare.sh), the notes come from
+# changelog/v<version>/version-summary.md (logchange), copied to dist/release-notes.md by the workflow, and the
+# assets are install.sh and SHA256SUMS. Images are published by the workflow itself, not by JReleaser.
+# Environment: JRELEASER_PROJECT_VERSION, JRELEASER_GITHUB_TOKEN. Owner and repository name come from the git remote
+# origin of the checkout (a fork releases to itself).
+project:
+  name: spaas
+  description: Self-hosted platform for running services on your own servers, with the desired state in git
+  longDescription: >-
+    spaas keeps the desired state of a small cluster of servers in a git repository and applies every commit to the
+    servers over SSH: a gateway with Caddy, worker servers, services from templates, backups and metrics.
+  links:
+    homepage: https://slavus.github.io/spaas/
+  authors:
+    - spaas contributors
+  license: Apache-2.0
+  inceptionYear: "2026"
+
+release:
+  github:
+    tagName: "v{{projectVersion}}"
+    releaseName: "spaas {{projectVersion}}"
+    # the tag is pushed by hand and must already exist; the workflow checks it before JReleaser runs
+    skipTag: true
+    overwrite: false
+    update:
+      enabled: false
+    # same as gh release create: GitHub decides "latest" by date and version
+    makeLatest: legacy
+    # SHA256SUMS is uploaded as a file; no extra checksums.txt
+    checksums: false
+    signatures: false
+    prerelease:
+      pattern: ".*-.*"
+    changelog:
+      external: dist/release-notes.md
+
+files:
+  artifacts:
+    - path: dist/install.sh
+    - path: dist/SHA256SUMS
+
+checksum:
+  files: false
+
+announce:
+  active: NEVER
