@@ -1,11 +1,13 @@
 # Akcije u .github/workflows su pinane commitom (s verzijom u komentaru); Dependabot predlaže nove verzije kao PR.
-# Ovisnosti (maven, npm) tek nakon 14 dana (cooldown), kao pravilo "barem dva tjedna stare" u AGENTS.md.
+# Sve (akcije, maven, npm) tek nakon 14 dana (cooldown), kao pravilo "barem dva tjedna stare" u AGENTS.md.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 14
     groups:
       actions:
         patterns: ["*"]
@@ -33,6 +35,10 @@ updates:
       interval: weekly
     cooldown:
       default-days: 14
+    # svelte-check and SvelteKit accept TypeScript ^6 || ^7.1: 7.0.x cannot install
+    ignore:
+      - dependency-name: typescript
+        versions: ["7.0.x"]
     groups:
       gui:
         patterns: ["*"]
