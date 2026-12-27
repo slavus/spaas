@@ -30,8 +30,9 @@ jobs:
           java-version: "25"
           cache: maven
           cache-dependency-path: pom.xml
+      # Maven Central sometimes answers 429 to GitHub runners (wrapper and plugin downloads): three tries
       - name: logchange lint
-        run: controller/mvnw -B -ntp logchange:lint
+        run: for _ in 1 2 3; do controller/mvnw -B -ntp logchange:lint && exit 0; sleep 30; done; exit 1
 
   entry:
     if: github.event.pull_request.user.login != 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'no-changelog')

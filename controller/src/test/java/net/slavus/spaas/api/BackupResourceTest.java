@@ -162,12 +162,17 @@ class BackupResourceTest {
         api().body(Map.of("type", "s3", "url", S3)).put("/api/backup/target").then().statusCode(200);
         String head;
         try {
-            String commit = api().delete("/api/backup/target").then().statusCode(200)
-                    .body("jobId", not(nullValue())).extract().path("commit");
+            var res = api().delete("/api/backup/target").then().statusCode(200)
+                    .body("jobId", not(nullValue())).extract();
+            String commit = res.path("commit");
+            // the delete also starts the backup removal job on the nodes; it may commit after the response, so wait
+            // for it and look for the commit in the history instead of expecting it to be HEAD
+            assertTrue(jobs.get(res.path("jobId")).orElseThrow().await(java.time.Duration.ofSeconds(60)), "uklanjanje backupa");
 
             head = git.head();
-            assertEquals(commit, head);
-            assertEquals("backup: cilj isključen", git.log(1, null).get(0).message());
+            var target = git.log(20, null).stream().filter(ci -> ci.id().equals(commit)).findFirst();
+            assertTrue(target.isPresent(), "commit " + commit + " nije u povijesti");
+            assertEquals("backup: cilj isključen", target.get().message());
             api().get("/api/backup/target").then().statusCode(204);
             ClusterConfig c = ClusterState.load(git).cluster();
             assertEquals(null, c.backup());

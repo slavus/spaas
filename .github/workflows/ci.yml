@@ -70,8 +70,14 @@ jobs:
           java-version: "25"
           cache: maven
           cache-dependency-path: controller/pom.xml
+      # Trivy reads the Maven dependencies from ~/.m2; Maven fetches them first (with retries), so Trivy does not have to
+      # ask Maven Central itself, which answers 429 to GitHub runners
+      - name: Maven dependencies for Trivy
+        run: for _ in 1 2 3; do controller/mvnw -B -ntp -q -f controller/pom.xml dependency:resolve && exit 0; sleep 30; done; exit 1
       - name: Trivy (repository)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_OFFLINE_SCAN: "true"
         with:
           version: v0.77.0
           scan-type: fs
