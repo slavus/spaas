@@ -4,9 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,7 +24,7 @@ import org.junit.jupiter.api.Test;
 class WorkflowsTest {
 
     static final Path ROOT = Path.of("..").toAbsolutePath().normalize();
-    static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+    static final ObjectMapper YAML = Mappers.yaml();
     static final String TRIVY = "aquasecurity/trivy-action@";
 
     static JsonNode yaml(String rel) throws IOException {
@@ -124,7 +123,7 @@ class WorkflowsTest {
         assertTrue(scan.path("needs").toString().contains("build"), scan.path("needs").toString());
         assertTrue(jobs.path("merge").path("needs").toString().contains("scan"), "merge tek nakon skena");
         assertEquals("write", scan.path("permissions").path("security-events").asText());
-        jobs.fields().forEachRemaining(e -> {
+        jobs.properties().forEach(e -> {
             if (!e.getKey().equals("scan")) {
                 assertTrue(e.getValue().path("permissions").path("security-events").isMissingNode(),
                         e.getKey() + ": security-events samo za scan");
