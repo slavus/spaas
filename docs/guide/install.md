@@ -195,7 +195,9 @@ sites are unavailable for a short time.
 2. Finish the wizard through the SSH tunnel. It reports Caddy as `skipped`.
 3. Until Caddy is taken over, the old Caddy does not know `spaas.<base domain>`: keep using the tunnel
    (`http://localhost:8080`).
-4. In the GUI: Nodes → gateway → discovery → **Take over Caddy**. The old Caddyfile becomes the manual part of the spaas
+4. To keep your Caddy with its own image and Caddyfile, choose Nodes → gateway → discovery → **Keep my Caddy** and
+   follow [Keep your own Caddy](caddy.md#keep-your-own-caddy) instead of this step. Otherwise choose **Take over
+   Caddy** in the same place. The old Caddyfile becomes the manual part of the spaas
    Caddyfile. spaas Caddy goes to `/apps/spaas-caddy` (because `/apps/caddy` is taken) and gets all published ports
    and other mounts of the old Caddy. `{env.X}` variables of the old Caddyfile are copied from the old container's
    environment to `/apps/spaas-caddy/.env`. A Caddyfile with a literal secret (for example `dns cloudflare <token>`)
@@ -203,7 +205,7 @@ sites are unavailable for a short time.
    `/apps/spaas-caddy/.env`. The old Caddy is stopped with restart disabled; on failure it is started again.
    spaas Caddy runs the `spaas-caddy` image, not yours: see
    [Existing Caddy and custom images](caddy.md#existing-caddy-and-custom-images).
-5. After the takeover the GUI is at `https://spaas.<base domain>`.
+5. After either choice the GUI is at `https://spaas.<base domain>`.
 6. Services: discovery → **Adopt** (the default service name is the project name), then **Convert**. A project in
    `/apps/<name>` converted as `<name>` stays in place: data in `/apps/<name>/_data` and container names stay, so an
    old manual route keeps working. Reverting restores the directory from a safety copy.

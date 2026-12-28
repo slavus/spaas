@@ -1,0 +1,2 @@
+title: 'Keep your own Caddy: on a server that already runs Caddy, spaas can add its routes through one import line and leave your container, image and Caddyfile unchanged. Taking over an existing Caddy now validates the new configuration before the old Caddy is stopped.'
+type: added

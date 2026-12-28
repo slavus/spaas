@@ -49,6 +49,9 @@ change comes back into git.
 **Convert** on the service page moves the project into spaas: its own directory under the base path, data under
 `_data`, a Caddy route instead of published ports, and a backup plan.
 
+If you [keep your own Caddy](caddy.md#keep-your-own-caddy), first remove the site that points to this project from your
+Caddyfile and reload your Caddy; the domain does not answer from then until the conversion finishes.
+
 1. Choose the **Domain** (or none) and the **Exposed container**.
 2. **Show the plan**: the new `compose.yml`, which data moves where, and which published ports are kept until the
    conversion finishes.

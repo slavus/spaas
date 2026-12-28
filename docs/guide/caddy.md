@@ -94,23 +94,81 @@ accept the change into git or reset the gateway to the git version. See [Service
 
 ## Existing Caddy and custom images
 
-On a server that already runs Caddy in a container, spaas can take it over (Nodes → gateway → discovery → **Take over
-Caddy**, see [Existing server](install.md#existing-server)). What happens to your setup:
+On a server that already runs Caddy in a container you have two choices, both in Nodes → gateway → discovery:
+
+| | **Keep my Caddy** | **Take over Caddy** |
+|---|---|---|
+| Container, image, Caddyfile | Stay yours; spaas never changes them | Replaced with spaas Caddy and the `spaas-caddy` image |
+| Interruption | None | All sites are unavailable for a short time |
+| What you do | Add one `import` line, once | Nothing for a simple Caddyfile |
+| Certificates | Your Caddy, with your settings | spaas, with the DNS provider from its settings |
+| L4 routes, certificate delivery to services, Caddy metrics, Swarm | Not supported | Supported |
+
+You can start with your own Caddy and take it over later. Until you choose, your Caddy keeps running untouched, but
+spaas does not add routes or certificates for services to it.
+
+### Keep your own Caddy
+
+spaas writes its routes to `spaas/sites.caddy` in the directory mounted at `/etc/caddy` and reloads your Caddy. It
+writes nothing else there except `spaas/global.caddy` (empty for now) and `spaas/proxy.secret`, and it never stops or
+recreates the container. A custom image works; spaas only needs the `caddy` command in it.
+
+Conditions, which the dialog checks and shows with the lines to add:
+
+- the container is running;
+- a directory from the gateway is mounted at `/etc/caddy` (`- ./conf:/etc/caddy`), not a single file, and it contains
+  the `Caddyfile`;
+- the container is on the gateway network (`spaas-network` on new clusters), also in its compose file. Host networking
+  is not supported;
+- the admin API answers on `127.0.0.1:2019` inside the container, and the saved Caddyfile is the one that is loaded;
+- the Caddyfile has this line, outside all blocks:
+
+  ```caddyfile
+  import spaas/sites.caddy
+  ```
+
+**Check again** creates the two files, so you can add the line before you turn the mode on. For the check, spaas puts a
+test site into `sites.caddy` for a moment without loading it. The mode cannot be turned on while the cluster has L4
+routes, services that receive certificates, a manual part in the spaas Caddyfile, or a domain that your Caddyfile
+already has.
+
+Good to know:
+
+- When spaas applies a change, Caddy reads the whole Caddyfile. Edits you saved but did not load are loaded too.
+- If a change fails, spaas restores its previous files. Your sites keep running with the loaded configuration.
+- If your Caddyfile has an error, spaas cannot apply routes until you fix it. The error message names the file and line.
+- Your site wins: when you add a site for a domain that spaas serves, spaas leaves its route out and tells you.
+- If your Caddyfile has a `*.<base domain>` site, Caddy uses its wildcard certificate for the spaas domains under it and
+  does not request one per domain (measured with Caddy 2.11.9 and `tls internal`).
+- spaas does not store your Caddyfile, and its contents do not appear in git, logs or job output.
+- **Convert** refuses a project that a site in your Caddyfile still points to. Remove that site first, then convert
+  with the domain. An upstream with a variable (`{env.X}`) cannot be checked; the plan names those sites.
+
+**Settings** → **Caddy** shows the conditions and the generated files. **Turn off** empties the spaas files; it is
+refused while services or routes have a domain. The spaas GUI then needs the SSH tunnel again.
+
+### Take over Caddy
+
+The steps are in [Existing server](install.md#existing-server). What happens to your setup:
 
 | Yours | After the takeover |
 |---|---|
 | Sites in the Caddyfile and the files it imports | Kept in the [manual part](#the-manual-part) and in `caddy/conf/`; files outside the configuration directory and imports with a wildcard have to be copied by hand |
+| `import spaas/…` lines | Removed; the routes are in the spaas Caddyfile |
 | Global options | Only a comment in the Caddyfile. spaas writes its own global options block |
 | Extra published ports, networks, other mounts | Kept; the mounts are read-only |
 | `{env.X}` variables | Copied to the `.env` of spaas Caddy, not to git |
 | Image | Replaced with `spaas-caddy`: Caddy with the Hetzner, Cloudflare and Route 53 DNS modules and the L4 module |
 
-A custom Caddy image is not supported. If your Caddyfile needs a module that `spaas-caddy` does not have, the takeover
-fails after the old Caddy is stopped: spaas starts the old Caddy again, and the sites are unavailable in between. Check
-the modules first with `caddy list-modules --skip-standard` in your container.
+spaas validates the new configuration before it stops your Caddy. The job fails, and nothing changes, when:
 
-Until you take it over, your Caddy keeps running untouched, but spaas does not add routes or certificates for services
-to it.
+- your Caddyfile needs a module that `spaas-caddy` does not have;
+- your Caddyfile has its own `*.<base domain>` site. spaas always generates that site, so remove yours first;
+- you keep your own Caddy, `tlsMode` is `dns`, and the DNS provider variables are missing. Write them to the `.env` the
+  message names. To use another provider, change `dnsProvider` in `cluster.yml` first.
+
+After the switch, spaas checks your domains and, if you kept your own Caddy, the spaas domains that worked before. If
+one does not answer, the old Caddy is started again.
 
 ## L4 routes
 

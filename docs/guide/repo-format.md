@@ -22,6 +22,7 @@ directly: pushes from outside the controller are picked up by the repository wat
 | `profiles/<name>.yml`, `profiles/hooks/*` | Node profiles and hook scripts ([Profiles](profiles.md)) |
 | `bootstrap/<node>.sh` | Generated preparation script of each node (can be run by hand) |
 | `caddy/Caddyfile` | Generated part plus a manual part below the line `# --- ručno ---` |
+| `caddy/external/sites.caddy`, `caddy/external/global.caddy` | Routes for your own Caddy (only with `caddy.mode: external`, instead of `caddy/Caddyfile`); on the gateway in `spaas/` in the directory mounted at `/etc/caddy` |
 | `caddy/conf/` | Extra Caddy files (e.g. imported from an old Caddyfile), on the gateway in `<basePath>/<caddy dir>/conf/` |
 | `routes/<name>.yml` | External routes (Routes page) |
 | `services/<svc>/compose.yml` | Compose file of the service |
