@@ -972,6 +972,7 @@
 			"DOMAIN_DUPLICATE": "The domain is already used by another service or route.",
 			"DOMAIN_INVALID": "The domain is not valid.",
 			"DOMAIN_IN_MANUAL": "The domain is already in the manual part of the Caddyfile.",
+			"DOMAIN_IN_USER_CADDY": "Your Caddyfile already has this domain. Remove that block or choose another domain.",
 			"DOMAIN_OUTSIDE_BASE": "The domain is outside the base domain.",
 			"DOMAIN_RESERVED": "The domain is reserved.",
 			"DOWNGRADE": "The chosen tag is not newer than the current one.",

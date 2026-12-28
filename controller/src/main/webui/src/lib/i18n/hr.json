@@ -973,6 +973,7 @@
 			"DOMAIN_DUPLICATE": "Domenu već koristi drugi servis ili ruta.",
 			"DOMAIN_INVALID": "Domena nije ispravna.",
 			"DOMAIN_IN_MANUAL": "Domena je već u ručnom dijelu Caddyfilea.",
+			"DOMAIN_IN_USER_CADDY": "Tvoj Caddyfile već ima ovu domenu. Ukloni taj blok ili odaberi drugu domenu.",
 			"DOMAIN_OUTSIDE_BASE": "Domena je izvan bazne domene.",
 			"DOMAIN_RESERVED": "Domena je rezervirana.",
 			"DOWNGRADE": "Odabrani tag nije noviji od trenutnog.",

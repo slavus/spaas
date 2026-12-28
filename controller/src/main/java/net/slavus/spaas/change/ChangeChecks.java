@@ -7,6 +7,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 import net.slavus.spaas.adopt.CaddyTakeover;
+import net.slavus.spaas.caddy.EdgeCaddyState;
 import net.slavus.spaas.caddy.L4Ports;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.compose.ComposeValidator;
@@ -137,8 +138,10 @@ public final class ChangeChecks {
                 .forEach(s -> taken.put(s.domain().toLowerCase(java.util.Locale.ROOT), "servis " + s.name()));
         taken.put(("spaas." + state.cluster().baseDomain()).toLowerCase(java.util.Locale.ROOT), "kontroler");
         List<ExternalRoute> ordered = new ArrayList<>(state.routes().values());
+        boolean external = state.cluster().externalCaddy();
         try {
-            CaddyTakeover.manualDomains(existing).forEach(d -> taken.putIfAbsent(d, "ručni dio Caddyfilea"));
+            if (external) EdgeCaddyState.userDomains().forEach(d -> taken.putIfAbsent(d, "tvoj Caddyfile"));
+            else CaddyTakeover.manualDomains(existing).forEach(d -> taken.putIfAbsent(d, "ručni dio Caddyfilea"));
         } catch (IllegalArgumentException e) {
             // sudar s ručnom stranicom se ne može isključiti: nijedna vanjska ruta ne ulazi (servisi ostaju)
             ordered.forEach(r -> excluded.put(ROUTE_OWNER + r.name(), e.getMessage()));
@@ -255,6 +258,29 @@ public final class ChangeChecks {
         return new Violation("DOMAIN_IN_MANUAL", null, "Domenu " + spec.domain() + " već ima ručni blok u Caddyfileu "
                 + "(ispod oznake „" + net.slavus.spaas.caddy.CaddyfileRenderer.MARKER + "“). Veži taj blok na servis u "
                 + "Postavke → Caddy ili ga ukloni iz ručnog dijela.");
+    }
+
+    /** Kod sudara domene sa stranicom iz korisnikova Caddyfilea ({@code caddy.mode: external}). */
+    public static final String USER_DOMAIN = "DOMAIN_IN_USER_CADDY";
+
+    /**
+     * Nova ili promijenjena domena servisa koju već poslužuje netko drugi: korisnikov Caddyfile ({@value #USER_DOMAIN})
+     * ili ručni dio spaasova ({@link #manualDomain}). Null kad nema sudara.
+     */
+    public static Violation domainTaken(ClusterConfig c, ServiceSpec spec, ServiceSpec existing, byte[] caddyfile) {
+        if (!c.externalCaddy()) return manualDomain(spec, existing, caddyfile);
+        if (spec.domain() == null
+                || existing != null && spec.domain().equalsIgnoreCase(String.valueOf(existing.domain()))) {
+            return null;
+        }
+        return userDomain(spec.domain());
+    }
+
+    /** {@value #USER_DOMAIN} kad korisnikov Caddyfile ima stranicu za {@code domain}, inače null. */
+    public static Violation userDomain(String domain) {
+        if (!EdgeCaddyState.userDomains().contains(domain.toLowerCase(java.util.Locale.ROOT))) return null;
+        return new Violation(USER_DOMAIN, null, "Domenu " + domain + " već ima tvoj Caddyfile. Ukloni taj blok ili "
+                + "odaberi drugu domenu.");
     }
 
     /**
@@ -416,13 +442,14 @@ public final class ChangeChecks {
     public static List<ServiceSpec> renderable(ClusterState state, Map<String, ServiceSpec> services,
             Function<String, byte[]> composeOf, DomainOwnership ownership, Map<String, String> excluded,
             byte[] existing) {
-        List<String> manualDomains;
+        boolean external = state.cluster().externalCaddy();
+        java.util.Collection<String> manualDomains;
         try {
-            manualDomains = CaddyTakeover.manualDomains(existing);
+            manualDomains = external ? EdgeCaddyState.userDomains() : CaddyTakeover.manualDomains(existing);
         } catch (IllegalArgumentException e) {
             manualDomains = List.of();
         }
-        List<String> manual = manualDomains;
+        java.util.Collection<String> manual = manualDomains;
         List<ServiceSpec> valid = new ArrayList<>();
         new TreeMap<>(services).forEach((svc, spec) -> {
             if (!spec.isRouted()) {
@@ -433,7 +460,9 @@ public final class ChangeChecks {
                     : violations(svc, spec, compose, state, services, ownership);
             if (err == null && spec.isManaged() && spec.domain() != null
                     && manual.contains(spec.domain().toLowerCase(java.util.Locale.ROOT))) {
-                err = "domenu " + spec.domain() + " već ima ručni blok Caddyfilea (ispod oznake „"
+                err = external ? "domenu " + spec.domain() + " već ima tvoj Caddyfile; ukloni taj blok ili promijeni "
+                        + "domenu servisa"
+                        : "domenu " + spec.domain() + " već ima ručni blok Caddyfilea (ispod oznake „"
                         + net.slavus.spaas.caddy.CaddyfileRenderer.MARKER + "“); veži taj blok na servis u Postavke → "
                         + "Caddy ili ga ukloni iz ručnog dijela";
             }
@@ -452,10 +481,13 @@ public final class ChangeChecks {
      */
     public static Map<String, String> routeOwners(List<ServiceSpec> routable, List<ExternalRoute> routes) {
         Map<String, String> out = new java.util.LinkedHashMap<>();
+        // domena izostavljena pri primjeni na korisnikov Caddy nije naša
+        java.util.Set<String> user = EdgeCaddyState.omitted();
         routable.stream().filter(s -> s.domain() != null)
                 .forEach(s -> out.put(s.domain().toLowerCase(java.util.Locale.ROOT), s.name()));
         routes.stream().filter(r -> !r.isL4())
                 .forEach(r -> out.putIfAbsent(r.domain().toLowerCase(java.util.Locale.ROOT), ROUTE_OWNER + r.name()));
+        out.keySet().removeAll(user);
         return out;
     }
 

@@ -223,8 +223,8 @@ public class ServiceCreation {
         } catch (ValidationException e) {
             e.violations().forEach(v -> warnings.add(new Warning(v.code(), v.message(), true)));
         }
-        net.slavus.spaas.compose.Violation inManual = ChangeChecks.manualDomain(spec, null,
-                git.read(RepoPaths.caddyfile()).orElse(null));
+        net.slavus.spaas.compose.Violation inManual = ChangeChecks.domainTaken(state.cluster(), spec, null,
+                git.read(RepoPaths.caddyfile(state.cluster())).orElse(null));
         if (inManual != null) warnings.add(new Warning(inManual.code(), inManual.message(), true));
         Violation waiting = ChangeChecks.waitingDomain(svc, p.domain(), state, applyState.waitingDomains());
         if (waiting != null) warnings.add(new Warning(waiting.code(), waiting.message(), true));
@@ -264,7 +264,7 @@ public class ServiceCreation {
         List<String> backupSteps = List.of();
         List<String> installSteps = List.of();
         if (node != null) {
-            byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+            byte[] existing = git.read(RepoPaths.caddyfile(state.cluster())).orElse(null);
             List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
                     name -> name.equals(svc) ? diffCompose : state.compose(name), ownership, new HashMap<>(),
                     existing);

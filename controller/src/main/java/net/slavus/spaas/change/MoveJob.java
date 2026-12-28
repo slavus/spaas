@@ -743,7 +743,7 @@ final class MoveJob {
         JobStep s = job.step("Caddy ruta prema " + t.source());
         try {
             ClusterState state = RepoLock.run(() -> ClusterState.load(m.git));
-            byte[] caddyfile = RepoLock.run(() -> m.git.read(RepoPaths.caddyfile()).orElse(null));
+            byte[] caddyfile = RepoLock.run(() -> m.git.read(RepoPaths.caddyfile(state.cluster())).orElse(null));
             ClusterConfig c = state.cluster();
             NodeConfig edge = state.nodes().get(c.edgeNode());
             if (edge == null || caddyfile == null) {
@@ -753,7 +753,7 @@ final class MoveJob {
             CaddyApplier caddy = m.caddy;
             DeployResult d;
             try (NodeExecutor ex = m.executors.forNode(edge.name())) {
-                d = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyDir(), caddyfile, state.caddyConfFiles(),
+                d = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyTarget(), caddyfile, state.caddyConfFiles(),
                         true);
             }
             if (!d.ok()) {

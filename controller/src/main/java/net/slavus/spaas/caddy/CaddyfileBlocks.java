@@ -44,7 +44,7 @@ public final class CaddyfileBlocks {
 
     /** Tekst iza linije koja je točno oznaka (LF ili CRLF); bez oznake cijela datoteka; prazno za null. */
     public static String manualPart(byte[] caddyfile) {
-        if (caddyfile == null) return "";
+        if (caddyfile == null || CaddyfileRenderer.isExternal(caddyfile)) return "";
         String text = new String(caddyfile, StandardCharsets.UTF_8);
         int at = markerLine(text);
         return at < 0 ? text : text.substring(lineEnd(text, at));

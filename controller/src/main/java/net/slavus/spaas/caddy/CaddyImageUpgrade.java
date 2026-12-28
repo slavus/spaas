@@ -153,12 +153,12 @@ public class CaddyImageUpgrade {
             Snap snap = RepoLock.run(() -> {
                 ClusterState state = ClusterState.load(git);
                 return new Snap(state, change.render(state,
-                        git.read(net.slavus.spaas.repo.RepoPaths.caddyfile()).orElse(null), new java.util.HashMap<>()));
+                        git.read(net.slavus.spaas.repo.RepoPaths.caddyfile(state.cluster())).orElse(null), new java.util.HashMap<>()));
             });
             NodeConfig edge = snap.state().nodes().get(e.name());
             if (edge == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + e.name());
             net.slavus.spaas.deploy.DeployResult d = applier.apply(ex, edge.name(), edge.basePath(),
-                    snap.state().cluster().caddyDir(), snap.rendered().caddyfile(), snap.state().caddyConfFiles(), true);
+                    snap.state().cluster().caddyTarget(), snap.rendered().caddyfile(), snap.state().caddyConfFiles(), true);
             job.log(d.log());
             if (!d.ok()) {
                 applyState.setCaddyPending(true);

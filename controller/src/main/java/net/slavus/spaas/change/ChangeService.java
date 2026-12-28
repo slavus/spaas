@@ -17,6 +17,7 @@ import net.slavus.spaas.backup.BackupSecrets;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.caddy.EdgeFirewall;
+import net.slavus.spaas.caddy.ExternalCaddyDomains;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
@@ -155,6 +156,8 @@ public class ChangeService {
             List<Violation> ports = edgePorts(r.spec());
             if (!ports.isEmpty()) throw new ValidationException(ports);
         }
+        // prije RepoLocka: domene koje već ima korisnikov Caddyfile
+        ExternalCaddyDomains.refreshQuietly(git, executors);
         String node = r.apply() && r.spec() != null ? r.spec().node() : null;
         Saved saved = node == null ? RepoLock.run(() -> doSave(r, manualEdit))
                 : nodeOps.hold(node, "primjena servisa " + r.service(), () -> RepoLock.run(() -> doSave(r, manualEdit)));
@@ -180,7 +183,7 @@ public class ChangeService {
                 if (n == null) return null;
                 return new Edge(n.name(), n.sshPort() == 0 ? 22 : n.sshPort(),
                         n.basePath() + "/" + s.cluster().caddyDir() + "/compose.yml", s.cluster().caddyDir() + "-caddy-1",
-                        EdgeFirewall.keys(git.read(RepoPaths.caddyfile()).orElse(null)));
+                        EdgeFirewall.keys(git.read(RepoPaths.caddyfile(s.cluster())).orElse(null)));
             });
             if (e == null) return List.of();
             List<String> fresh = spec.l4Entries().stream().map(l -> l.port() + "/" + l.protocol())
@@ -302,11 +305,11 @@ public class ChangeService {
         Map<String, ServiceSpec> services = new HashMap<>(state.services());
         services.put(svc, spec);
         // spremljeni servis je 'changed' i već je prošao provjere; ostali ulaze u rute samo ako su potpuno ispravni
-        byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+        byte[] gitCaddyfile = git.read(RepoPaths.caddyfile(state.cluster())).orElse(null);
         byte[] existingCaddyfile = manualEdit == null ? gitCaddyfile
                 : net.slavus.spaas.caddy.CaddyfileBlocks.withManual(manualEdit.apply(
                         net.slavus.spaas.caddy.CaddyfileBlocks.manualPart(gitCaddyfile)));
-        Violation inManual = ChangeChecks.manualDomain(spec, existing, existingCaddyfile);
+        Violation inManual = ChangeChecks.domainTaken(state.cluster(), spec, existing, existingCaddyfile);
         if (inManual != null) {
             throw new ValidationException(List.of(inManual));
         }
@@ -350,7 +353,7 @@ public class ChangeService {
             net.slavus.spaas.caddy.EdgeCaddyState.restore(retried);
             throw e;
         }
-        writes.put(RepoPaths.caddyfile(), caddyfile);
+        writes.put(RepoPaths.caddyfile(state.cluster()), caddyfile);
         // L4 portovi edgea: firewallAllow i skripta edgea u istom commitu
         EdgeFirewall.Plan firewall = EdgeFirewall.plan(git, state, gitCaddyfile, caddyfile,
                 () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
@@ -361,7 +364,8 @@ public class ChangeService {
         }
         if (firewall.note() != null) warnings.add(new Violation("L4_FIREWALL_DEFERRED", null, firewall.note()));
         if (notRouted.containsKey(svc)) {
-            warnings.add(new Violation("DOMAIN_IN_MANUAL", null, "Servis nema generiranu rutu: "
+            warnings.add(new Violation(state.cluster().externalCaddy() ? ChangeChecks.USER_DOMAIN
+                    : "DOMAIN_IN_MANUAL", null, "Servis nema generiranu rutu: "
                     + notRouted.get(svc)));
         }
 
@@ -390,7 +394,10 @@ public class ChangeService {
             if (applyError == null) {
                 applyState.caddyApplied(ChangeChecks.routeOwners(routable, routes));
                 // Caddy bez L4 modula: HTTP je primijenjen, a L4 zapisi ovog servisa čekaju nadogradnju Caddyja
-                if (notice[0] != null && !spec.l4Entries().isEmpty()) applyError = notice[0];
+                // korisnikov Caddy: napomena je izostavljena domena
+                if (notice[0] != null && (!spec.l4Entries().isEmpty() || state.cluster().externalCaddy())) {
+                    applyError = notice[0];
+                }
             }
             applied = applyError == null;
             if (applied) {
@@ -592,7 +599,7 @@ public class ChangeService {
         }
         DeployResult reloaded;
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
-            reloaded = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyDir(), caddyfile, state.caddyConfFiles(),
+            reloaded = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyTarget(), caddyfile, state.caddyConfFiles(),
                     true);
         } catch (RuntimeException e) {
             applyState.setCaddyPending(true);

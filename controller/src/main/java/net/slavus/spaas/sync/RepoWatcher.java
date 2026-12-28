@@ -434,6 +434,8 @@ public class RepoWatcher {
     /** Jedan krug: nikad ne baca; greške se bilježe u {@link #lastError()}, a neuspjeli servisi ponavljaju. */
     public void sync() {
         List<String> applied = new ArrayList<>();
+        // prije RepoLocka: korisnikov Caddyfile se mijenja mimo gita, pa sukob domena nastaje i nestaje bez promjene ovdje
+        if (net.slavus.spaas.caddy.ExternalCaddyDomains.changed(git, executors)) applyState.setCaddyPending(true);
         RepoLock.run(() -> {
             try {
                 beforeSync.run();
@@ -677,6 +679,7 @@ public class RepoWatcher {
             } else if (p.startsWith(RepoPaths.wgExternalDir() + "/")) {
                 deferOrMark(paused, ApplyState.Deferred.WG_EXTERNAL, wgDirty);
             } else if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")
+                    || p.startsWith(RepoPaths.caddyExternalDir() + "/")
                     || p.startsWith(RepoPaths.routesDir() + "/")) {
                 caddyFile = true;
             } else if (p.startsWith(SERVICES)) {
@@ -733,7 +736,7 @@ public class RepoWatcher {
 
     /** Render kao u ChangeService: app.yml mogao se promijeniti mimo kontrolera; rezultat se samo primjenjuje. */
     private Render render(ClusterState state, NodeConfig edge, ChangeChecks.DomainOwnership ownership) {
-        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+        byte[] existing = git.read(RepoPaths.caddyfile(state.cluster())).orElse(null);
         Map<String, String> excluded = new TreeMap<>();
         List<ServiceSpec> valid = ChangeChecks.renderable(state, state.services(), state::compose, ownership,
                 excluded, existing);
@@ -836,7 +839,7 @@ public class RepoWatcher {
         }
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             // automatski pokušaj: neuspjela promjena L4 portova (rekreacija Caddyja) se ne ponavlja svakim krugom
-            DeployResult r = caddy.apply(ex, edge.name(), edge.basePath(), state.cluster().caddyDir(), rr.caddyfile(),
+            DeployResult r = caddy.apply(ex, edge.name(), edge.basePath(), state.cluster().caddyTarget(), rr.caddyfile(),
                     state.caddyConfFiles(), false);
             problemsAt = net.slavus.spaas.caddy.EdgeCaddyState.generation();
             if (r.ok()) {
@@ -894,9 +897,9 @@ public class RepoWatcher {
                 if (r.drift().isEmpty() || !net.slavus.spaas.caddy.EdgeCaddyState.lastApplied(sha256(r.caddyfile()))) {
                     return false;
                 }
-                byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+                byte[] gitCaddyfile = git.read(RepoPaths.caddyfile(state.cluster())).orElse(null);
                 Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
-                if (!java.util.Arrays.equals(gitCaddyfile, r.caddyfile())) writes.put(RepoPaths.caddyfile(), r.caddyfile());
+                if (!java.util.Arrays.equals(gitCaddyfile, r.caddyfile())) writes.put(RepoPaths.caddyfile(state.cluster()), r.caddyfile());
                 var fw = net.slavus.spaas.caddy.EdgeFirewall.plan(git, state, gitCaddyfile, r.caddyfile(),
                         () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
                 if (!fw.changed()) {

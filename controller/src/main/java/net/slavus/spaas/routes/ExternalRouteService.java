@@ -414,11 +414,13 @@ public class ExternalRouteService {
         // L4 port koji na edgeu već sluša drugi proces: upozorenje (Docker bi pri objavi javio zauzet port)
         PortCheck ports = route.isL4() ? portCheck(edgeName, name, route) : new PortCheck(List.of(), List.of());
         List<String> inUse = ports.warnings();
+        // prije RepoLocka: domene koje već ima korisnikov Caddyfile
+        net.slavus.spaas.caddy.ExternalCaddyDomains.refreshQuietly(git, executors);
         return nodeOps.hold(edgeName, "primjena vanjske rute " + name, () -> RepoLock.run(() -> {
             String oldHead = sync(author);
             if (!Objects.equals(oldHead, req.expectedHead())) throw new ConflictException(oldHead);
             ClusterState state = ClusterState.load(git);
-            byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+            byte[] gitCaddyfile = git.read(RepoPaths.caddyfile(state.cluster())).orElse(null);
             byte[] existing = manualEdit == null ? gitCaddyfile
                     : CaddyfileBlocks.withManual(manualEdit.apply(CaddyfileBlocks.manualPart(gitCaddyfile)));
             List<Violation> v = new ArrayList<>(resolution);
@@ -431,8 +433,11 @@ public class ExternalRouteService {
             if (route.domain() != null) {
                 String dup = domainTaken(route, state);
                 if (dup != null) v.add(new Violation("DOMAIN_DUPLICATE", null, dup));
+                Violation user = state.cluster().externalCaddy() ? ChangeChecks.userDomain(route.domain()) : null;
+                if (user != null) v.add(user);
                 try {
-                    String manual = manualDomainTaken(route.domain(), existing);
+                    String manual = state.cluster().externalCaddy() ? null
+                            : manualDomainTaken(route.domain(), existing);
                     if (manual != null) v.add(new Violation("DOMAIN_IN_MANUAL", null, manual));
                 } catch (IllegalArgumentException e) {
                     v.add(new Violation("CADDYFILE_MANUAL_INVALID", null, e.getMessage()));
@@ -460,7 +465,7 @@ public class ExternalRouteService {
                 r = render(next, route.name(), existing);
                 if (route.isL4()) l4Taken(name, state, next, r, existing);
                 edgeCaddy.guardListeners(state, gitCaddyfile, r, Set.of(ChangeChecks.ROUTE_OWNER + name));
-                writes.put(RepoPaths.caddyfile(), r.caddyfile());
+                writes.put(RepoPaths.caddyfile(state.cluster()), r.caddyfile());
                 fw = edgeCaddy.firewall(next, r.caddyfile(), writes, warnings);
                 commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(),
                         "rute: " + name + " → " + (route.isL4() ? route.listen() + "/" + route.kind() : route.domain())
@@ -487,12 +492,12 @@ public class ExternalRouteService {
             ClusterState state = ClusterState.load(git);
             if (git.read(RepoPaths.route(name)).isEmpty()) throw new NotFoundException("Ruta ne postoji: " + name);
             ClusterState next = state.withRoute(name, null);
-            byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+            byte[] gitCaddyfile = git.read(RepoPaths.caddyfile(state.cluster())).orElse(null);
             Rendered r = render(next, null, gitCaddyfile);
             // npr. terminate drugog vlasnika čiji SNI treba certifikat domene ove rute
             edgeCaddy.guardListeners(state, gitCaddyfile, r, Set.of(ChangeChecks.ROUTE_OWNER + name));
             Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
-            writes.put(RepoPaths.caddyfile(), r.caddyfile());
+            writes.put(RepoPaths.caddyfile(state.cluster()), r.caddyfile());
             List<String> warnings = new ArrayList<>();
             EdgeFirewall.Plan fw = edgeCaddy.firewall(next, r.caddyfile(), writes, warnings);
             String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes,
@@ -783,17 +788,25 @@ public class ExternalRouteService {
         return new ExternalRoute.BasicAuth(user, hashOnEdge(edgeName, password));
     }
 
-    /** {@code caddy hash-password} u spaas Caddyju na edgeu; lozinka samo kroz stdin, nikad u argv-u ni logu. */
-    private String hashOnEdge(String edgeName, String password) {
-        record Caddy(String root) {}
-        Caddy c = RepoLock.run(() -> {
+    /** Caddy gatewaya: direktorij spaas Caddyja ili korisnikov kontejner ({@code container}, inače null). */
+    private record CaddyAt(String root, String container) {}
+
+    private CaddyAt caddyAt(String edgeName) {
+        return RepoLock.run(() -> {
             ClusterState state = ClusterState.load(git);
             NodeConfig edge = state.nodes().get(edgeName);
             if (edge == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + edgeName);
-            return new Caddy(edge.basePath() + "/" + state.cluster().caddyDir());
+            return new CaddyAt(edge.basePath() + "/" + state.cluster().caddyDir(),
+                    state.cluster().caddyTarget().container());
         });
-        String cmd = "docker compose -f " + quote(c.root() + "/compose.yml")
-                + " exec -T caddy caddy hash-password --algorithm bcrypt";
+    }
+
+    /** {@code caddy hash-password} u spaas Caddyju na edgeu; lozinka samo kroz stdin, nikad u argv-u ni logu. */
+    private String hashOnEdge(String edgeName, String password) {
+        CaddyAt c = caddyAt(edgeName);
+        String cmd = (c.container() != null ? "docker exec -i " + quote(c.container())
+                : "docker compose -f " + quote(c.root() + "/compose.yml") + " exec -T caddy")
+                + " caddy hash-password --algorithm bcrypt";
         ExecResult r;
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             r = ex.exec(cmd, (password + "\n").getBytes(StandardCharsets.UTF_8), TIMEOUT);
@@ -871,16 +884,15 @@ public class ExternalRouteService {
      */
     List<String> resolveInCaddy(String edgeName, String host) {
         if (!host.matches("^[a-z0-9.-]{1,253}$")) throw new IllegalArgumentException("Neispravno ime: " + host);
-        String root = RepoLock.run(() -> {
-            ClusterState state = ClusterState.load(git);
-            NodeConfig edge = state.nodes().get(edgeName);
-            if (edge == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + edgeName);
-            return edge.basePath() + "/" + state.cluster().caddyDir();
-        });
+        CaddyAt c = caddyAt(edgeName);
+        // korisnikov image ne mora imati getent: spaasov image u mreži (i s resolverom) njegova kontejnera
+        String getent = c.container() != null
+                ? "docker run --rm --pull never --network " + quote("container:" + c.container())
+                        + " --entrypoint getent " + quote(net.slavus.spaas.SpaasImages.node())
+                : "docker compose -f " + quote(c.root() + "/compose.yml") + " exec -T caddy getent";
         ExecResult r;
         try (NodeExecutor ex = executors.forNode(edgeName)) {
-            r = ex.exec("docker compose -f " + quote(root + "/compose.yml") + " exec -T caddy getent ahosts '"
-                    + host + "'", TIMEOUT);
+            r = ex.exec(getent + " ahosts '" + host + "'", TIMEOUT);
         }
         if (r.exitCode() == 2) return List.of();
         if (!r.ok()) {

@@ -971,6 +971,7 @@
 			"DOMAIN_DUPLICATE": "このドメインは他のサービスまたはルートで使用されています。",
 			"DOMAIN_INVALID": "ドメインが無効です。",
 			"DOMAIN_IN_MANUAL": "このドメインはすでに Caddyfile の手動部分にあります。",
+			"DOMAIN_IN_USER_CADDY": "このドメインはすでにあなたの Caddyfile にあります。そのブロックを削除するか、別のドメインを選んでください。",
 			"DOMAIN_OUTSIDE_BASE": "このドメインはベースドメインの外にあります。",
 			"DOMAIN_RESERVED": "このドメインは予約されています。",
 			"DOWNGRADE": "選択したタグは現在のものより新しくありません。",

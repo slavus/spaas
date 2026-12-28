@@ -119,4 +119,12 @@ class ExternalSitesRendererTest {
             assertTrue(out.contains(route), route);
         }
     }
+
+    @Test
+    void generatedFileHasNoManualPart() {
+        byte[] file = (new String(CaddyfileRenderer.emptyExternal(), StandardCharsets.UTF_8)
+                + "\napp.test.local:8443 {\n\treverse_proxy x-web-1:80\n}\n").getBytes(StandardCharsets.UTF_8);
+        assertEquals("", CaddyfileBlocks.manualPart(file));
+        assertEquals(java.util.Set.of(), CaddyfileRenderer.manualPorts(file));
+    }
 }

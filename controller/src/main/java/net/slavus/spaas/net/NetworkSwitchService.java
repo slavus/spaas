@@ -301,7 +301,7 @@ public class NetworkSwitchService {
         composes.forEach((path, b) -> bySvc.put(path.split("/")[1], b));
         ClusterState after = state.withCluster(next).withComposes(bySvc);
 
-        byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+        byte[] gitCaddyfile = git.read(RepoPaths.caddyfile(next)).orElse(null);
         EdgeCaddyChange.Rendered was = edgeCaddy.render(state, gitCaddyfile, new HashMap<>());
         EdgeCaddyChange.Rendered now = edgeCaddy.render(after, gitCaddyfile, new HashMap<>());
         List<String> lost = was.routable().stream().map(ServiceSpec::name)
@@ -314,7 +314,7 @@ public class NetworkSwitchService {
         Map<String, byte[]> writes = new LinkedHashMap<>();
         writes.put(RepoPaths.clusterYml(), clusterYml);
         writes.putAll(composes);
-        if (!Arrays.equals(gitCaddyfile, now.caddyfile())) writes.put(RepoPaths.caddyfile(), now.caddyfile());
+        if (!Arrays.equals(gitCaddyfile, now.caddyfile())) writes.put(RepoPaths.caddyfile(next), now.caddyfile());
         return writes;
     }
 
@@ -659,7 +659,7 @@ public class NetworkSwitchService {
         try {
             Snap snap = RepoLock.run(() -> {
                 ClusterState s = ClusterState.load(git);
-                return new Snap(s, edgeCaddy.render(s, git.read(RepoPaths.caddyfile()).orElse(null),
+                return new Snap(s, edgeCaddy.render(s, git.read(RepoPaths.caddyfile(s.cluster())).orElse(null),
                         new HashMap<>()));
             });
             String[] notice = {null};
@@ -738,9 +738,9 @@ public class NetworkSwitchService {
         ClusterState next = state.withCluster(RepoYaml.read(clusterYml, ClusterConfig.class));
         Map<String, byte[]> writes = new LinkedHashMap<>();
         writes.put(RepoPaths.clusterYml(), clusterYml);
-        byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+        byte[] gitCaddyfile = git.read(RepoPaths.caddyfile(next.cluster())).orElse(null);
         byte[] caddyfile = edgeCaddy.render(next, gitCaddyfile, new HashMap<>()).caddyfile();
-        if (!Arrays.equals(gitCaddyfile, caddyfile)) writes.put(RepoPaths.caddyfile(), caddyfile);
+        if (!Arrays.equals(gitCaddyfile, caddyfile)) writes.put(RepoPaths.caddyfile(next.cluster()), caddyfile);
         return CommitPush.run(CommitSource.JOB, git, head, writes, Set.of(), message, user);
     }
 

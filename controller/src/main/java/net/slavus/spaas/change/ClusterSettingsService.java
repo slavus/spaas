@@ -328,9 +328,9 @@ public class ClusterSettingsService {
             EdgeCaddyChange.Rendered r = null;
             EdgeFirewall.Plan fw = null;
             if (caddyChange) {
-                byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+                byte[] gitCaddyfile = git.read(RepoPaths.caddyfile(next.cluster())).orElse(null);
                 r = edgeCaddy.render(next, gitCaddyfile, new HashMap<>());
-                if (!java.util.Arrays.equals(gitCaddyfile, r.caddyfile())) writes.put(RepoPaths.caddyfile(), r.caddyfile());
+                if (!java.util.Arrays.equals(gitCaddyfile, r.caddyfile())) writes.put(RepoPaths.caddyfile(next.cluster()), r.caddyfile());
                 fw = edgeCaddy.firewall(next, r.caddyfile(), writes, notes);
             }
             if (!base.equals(c.baseDomain())) {
@@ -494,9 +494,9 @@ public class ClusterSettingsService {
                 ClusterState next = ClusterState.load(git).withCluster(RepoYaml.read(clusterYml, ClusterConfig.class));
                 Map<String, byte[]> writes = new LinkedHashMap<>();
                 writes.put(RepoPaths.clusterYml(), clusterYml);
-                byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+                byte[] gitCaddyfile = git.read(RepoPaths.caddyfile(next.cluster())).orElse(null);
                 byte[] caddyfile = edgeCaddy.render(next, gitCaddyfile, new HashMap<>()).caddyfile();
-                if (!java.util.Arrays.equals(gitCaddyfile, caddyfile)) writes.put(RepoPaths.caddyfile(), caddyfile);
+                if (!java.util.Arrays.equals(gitCaddyfile, caddyfile)) writes.put(RepoPaths.caddyfile(next.cluster()), caddyfile);
                 return CommitPush.run(CommitSource.JOB, git, git.head(), writes, Set.of(), "klaster: DNS provider "
                         + "vraćen na " + (r.previousProvider() == null ? "(bez providera)" : r.previousProvider())
                         + " (Caddy s " + r.provider() + " nije proradio)", r.author());
@@ -523,9 +523,9 @@ public class ClusterSettingsService {
         ClusterState next = state.withCluster(RepoYaml.read(clusterYml, ClusterConfig.class));
         Map<String, byte[]> writes = new LinkedHashMap<>();
         writes.put(RepoPaths.clusterYml(), clusterYml);
-        byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+        byte[] gitCaddyfile = git.read(RepoPaths.caddyfile(next.cluster())).orElse(null);
         byte[] caddyfile = edgeCaddy.render(next, gitCaddyfile, new HashMap<>()).caddyfile();
-        if (!java.util.Arrays.equals(gitCaddyfile, caddyfile)) writes.put(RepoPaths.caddyfile(), caddyfile);
+        if (!java.util.Arrays.equals(gitCaddyfile, caddyfile)) writes.put(RepoPaths.caddyfile(next.cluster()), caddyfile);
         // isti provider i Caddyfile: commit ne mijenja ništa, ali nove vrijednosti i dalje traže rekreaciju
         return CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(), "klaster: DNS provider " + p.id(),
                 author);
@@ -577,7 +577,7 @@ public class ClusterSettingsService {
             record Snap(ClusterState state, EdgeCaddyChange.Rendered rendered) {}
             Snap snap = RepoLock.run(() -> {
                 ClusterState state = ClusterState.load(git);
-                return new Snap(state, edgeCaddy.render(state, git.read(RepoPaths.caddyfile()).orElse(null),
+                return new Snap(state, edgeCaddy.render(state, git.read(RepoPaths.caddyfile(state.cluster())).orElse(null),
                         new HashMap<>()));
             });
             NodeConfig edge = snap.state().nodes().get(e.name());

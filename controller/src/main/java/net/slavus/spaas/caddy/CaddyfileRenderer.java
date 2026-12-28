@@ -222,6 +222,13 @@ public final class CaddyfileRenderer {
         return EXTERNAL_HEADER.getBytes(StandardCharsets.UTF_8);
     }
 
+    /** Je li to datoteka iz {@code caddy/external/}: cijelu ju je iscrtao spaas, bez ručnog dijela. */
+    static boolean isExternal(byte[] file) {
+        byte[] header = emptyExternal();
+        return file.length >= header.length
+                && java.util.Arrays.equals(file, 0, header.length, header, 0, header.length);
+    }
+
     /**
      * {@code spaas/sites.caddy}: jedan blok po domeni (GUI, servisi, vanjske HTTP rute). Bez globalnih opcija i bez
      * wildcard bloka: njih, kao i certifikate izvan internog načina, određuje korisnikov Caddyfile.
@@ -530,7 +537,7 @@ public final class CaddyfileRenderer {
 
     /** Bajtovi iza prve linije koja je točno oznaka (uz LF ili CRLF); bez oznake je cijeli existing ručni dio. */
     private static byte[] manualPart(byte[] existing) {
-        if (existing == null) return new byte[0];
+        if (existing == null || isExternal(existing)) return new byte[0];
         byte[] marker = MARKER.getBytes(StandardCharsets.UTF_8);
         int lineStart = 0;
         while (lineStart <= existing.length) {

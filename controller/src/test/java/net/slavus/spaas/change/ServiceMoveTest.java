@@ -955,7 +955,7 @@ class ServiceMoveTest {
         // doslovni Caddyfile iz gita (commit premještanja, ruta na cilj) se odbija na samom ulazu primjene
         byte[] gitCaddyfile = store.read("caddy/Caddyfile").orElseThrow();
         net.slavus.spaas.deploy.DeployResult verbatim = new CaddyApplier(nodeOps).apply(executors().forNode("edge"),
-                "edge", "/services", "caddy", gitCaddyfile, Map.of(), true);
+                "edge", "/services", net.slavus.spaas.caddy.CaddyTarget.managed("caddy"), gitCaddyfile, Map.of(), true);
         assertFalse(verbatim.ok(), "Caddyfile s rutom na cilj odbijen");
         assertTrue(verbatim.error().contains("čeka razrješenje premještanja"), verbatim.error());
         assertNoCaddyRouteToTarget(before);

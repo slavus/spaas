@@ -971,6 +971,7 @@
 			"DOMAIN_DUPLICATE": "该域名已被其他服务或路由使用。",
 			"DOMAIN_INVALID": "域名无效。",
 			"DOMAIN_IN_MANUAL": "该域名已在 Caddyfile 的手动部分中。",
+			"DOMAIN_IN_USER_CADDY": "您的 Caddyfile 中已有该域名。请删除该站点块或选择其他域名。",
 			"DOMAIN_OUTSIDE_BASE": "该域名不在基础域名之下。",
 			"DOMAIN_RESERVED": "该域名为保留域名。",
 			"DOWNGRADE": "所选标签并不比当前标签新。",

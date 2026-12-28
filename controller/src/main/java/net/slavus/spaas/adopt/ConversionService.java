@@ -27,6 +27,7 @@ import java.util.function.Supplier;
 import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.backup.BackupSecrets;
 import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.caddy.CaddyTarget;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeChecks;
@@ -172,8 +173,10 @@ public class ConversionService {
      */
     public ConversionPlan plan(String svc, String domain, String exposeContainer, Integer exposePort) {
         record Loaded(ClusterState state, byte[] caddyfile) {}
-        Loaded loaded = RepoLock.run(() -> new Loaded(ClusterState.load(git),
-                git.read(RepoPaths.caddyfile()).orElse(null)));
+        Loaded loaded = RepoLock.run(() -> {
+            ClusterState st = ClusterState.load(git);
+            return new Loaded(st, git.read(RepoPaths.caddyfile(st.cluster())).orElse(null));
+        });
         ClusterState state = loaded.state();
         ServiceSpec spec = state.services().get(svc);
         if (spec == null) {
@@ -484,7 +487,7 @@ public class ConversionService {
         EdgeNode edge = EdgeNode.of(state);
         try (NodeExecutor ex = executors.forNode(spec.node());
                 NodeExecutor remoteEdge = edge.isNode(node) ? null : executors.forNode(edge.name())) {
-            Ops ops = new Ops(job, ex, svc, user, node.basePath(), state.cluster().caddyDir(),
+            Ops ops = new Ops(job, ex, svc, user, node.basePath(), state.cluster().caddyTarget(),
                     remoteEdge == null ? ex : remoteEdge, edge);
             JobStep s = job.step("Povratak na izvorni projekt");
             ExecResult ps = ops.exec("docker compose -p " + quote(svc) + " ps -a -q", TIMEOUT);
@@ -549,7 +552,7 @@ public class ConversionService {
         EdgeNode edge = EdgeNode.of(state);
         try (NodeExecutor ex = executors.forNode(spec.node());
                 NodeExecutor remoteEdge = edge.isNode(node) ? null : executors.forNode(edge.name())) {
-            new Run(p, user, job, ex, node.basePath(), spec, state.cluster().caddyDir(),
+            new Run(p, user, job, ex, node.basePath(), spec, state.cluster().caddyTarget(),
                     remoteEdge == null ? ex : remoteEdge, edge).execute();
         }
     }
@@ -612,7 +615,7 @@ public class ConversionService {
         final String svc;
         final String user;
         final String base;
-        final String caddyDir;
+        final CaddyTarget caddyTarget;
         final NodeExecutor edgeEx;
         final String edgeBase;
         /** Ime edge noda: promjena L4 portova Caddyja ga zauzima ({@link NodeOps}). */
@@ -620,14 +623,14 @@ public class ConversionService {
         /** Override s izvornim anonimnim volumenima, ako ga povratak piše; ide u izvorni {@code up -d}. */
         String extraComposeFile;
 
-        Ops(Job job, NodeExecutor ex, String svc, String user, String base, String caddyDir, NodeExecutor edgeEx,
+        Ops(Job job, NodeExecutor ex, String svc, String user, String base, CaddyTarget caddyTarget, NodeExecutor edgeEx,
                 EdgeNode edge) {
             this.job = job;
             this.ex = ex;
             this.svc = svc;
             this.user = user;
             this.base = base;
-            this.caddyDir = caddyDir;
+            this.caddyTarget = caddyTarget;
             this.edgeEx = edgeEx;
             this.edgeBase = edge.basePath();
             this.edgeName = edge.name();
@@ -676,7 +679,7 @@ public class ConversionService {
             }
             if (applyCaddy && withoutRoute != null) {
                 try {
-                    DeployResult r = caddy.apply(edgeEx, edgeName, edgeBase, caddyDir, withoutRoute.caddyfile(),
+                    DeployResult r = caddy.apply(edgeEx, edgeName, edgeBase, caddyTarget, withoutRoute.caddyfile(),
                             withoutRoute.conf(), true);
                     job.log(r.log());
                     if (r.ok()) {
@@ -829,10 +832,11 @@ public class ConversionService {
          */
         private void revertCommit(ServiceSpec unmanaged, byte[] appYml) {
             git.fetchAndFastForward();
-            Rendered r = render(ClusterState.load(git), unmanaged, null);
+            ClusterState now = ClusterState.load(git);
+            Rendered r = render(now, unmanaged, null);
             Map<String, byte[]> writes = new LinkedHashMap<>();
             writes.put(RepoPaths.appYml(svc), appYml);
-            writes.put(RepoPaths.caddyfile(), r.caddyfile());
+            writes.put(RepoPaths.caddyfile(now.cluster()), r.caddyfile());
             boolean fw = firewallPlan(writes, r.caddyfile());
             Set<String> deletes = new HashSet<>();
             for (String path : List.of(RepoPaths.composeYml(svc), RepoPaths.envAge(svc))) {
@@ -843,7 +847,7 @@ public class ConversionService {
         }
 
         void applyCaddy(JobStep s, Rendered r) {
-            DeployResult d = caddy.apply(edgeEx, edgeName, edgeBase, caddyDir, r.caddyfile(), r.conf(), true);
+            DeployResult d = caddy.apply(edgeEx, edgeName, edgeBase, caddyTarget, r.caddyfile(), r.conf(), true);
             job.log(d.log());
             if (!d.ok()) {
                 s.fail(d.error());
@@ -944,8 +948,8 @@ public class ConversionService {
         }
 
         Run(ConversionPlan p, String user, Job job, NodeExecutor ex, String base, ServiceSpec original,
-                String caddyDir, NodeExecutor edgeEx, EdgeNode edge) {
-            super(job, ex, p.service(), user, base, caddyDir, edgeEx, edge);
+                CaddyTarget caddyTarget, NodeExecutor edgeEx, EdgeNode edge) {
+            super(job, ex, p.service(), user, base, caddyTarget, edgeEx, edge);
             this.p = p;
             this.original = original;
             this.originalCmd = ComposeCmd.forAdopted(original.adoption());
@@ -1241,7 +1245,7 @@ public class ConversionService {
         private boolean validateCaddy() {
             JobStep s = job.step("Provjera Caddyfilea");
             return attempt(s, () -> {
-                must(s, edgeEx, "docker compose -f " + quote(edgeBase + "/" + caddyDir + "/compose.yml")
+                must(s, edgeEx, "docker compose -f " + quote(edgeBase + "/" + caddyTarget.dir() + "/compose.yml")
                         + " exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile", TIMEOUT);
                 s.ok("valjan");
             });
@@ -1286,7 +1290,7 @@ public class ConversionService {
                     Map<String, byte[]> writes = new LinkedHashMap<>();
                     writes.put(RepoPaths.appYml(svc), RepoYaml.write(managedSpec));
                     writes.put(RepoPaths.composeYml(svc), managedCompose);
-                    writes.put(RepoPaths.caddyfile(), r.caddyfile());
+                    writes.put(RepoPaths.caddyfile(fresh.cluster()), r.caddyfile());
                     writes.putAll(backupSecrets.passwordWrites(svc));
                     boolean fw = firewallPlan(writes, r.caddyfile());
                     String done = CommitPush.run(git, git.head(), writes, Set.of(), svc + ": usklađen", user);
@@ -1337,8 +1341,9 @@ public class ConversionService {
      * skup L4 slušatelja može promijeniti ({@code l4Allow}). True kad vatrozid čeka primjenu (watcher, nakon Caddyja).
      */
     private boolean firewallPlan(Map<String, byte[]> writes, byte[] caddyfile) {
-        return net.slavus.spaas.caddy.EdgeFirewall.plan(git, ClusterState.load(git),
-                git.read(RepoPaths.caddyfile()).orElse(null), caddyfile,
+        ClusterState state = ClusterState.load(git);
+        return net.slavus.spaas.caddy.EdgeFirewall.plan(git, state,
+                git.read(RepoPaths.caddyfile(state.cluster())).orElse(null), caddyfile,
                 () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes).changed();
     }
 
@@ -1347,7 +1352,7 @@ public class ConversionService {
             java.util.function.UnaryOperator<String> manual) {
         Map<String, ServiceSpec> services = new TreeMap<>(state.services());
         services.put(spec.name(), spec);
-        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+        byte[] existing = git.read(RepoPaths.caddyfile(state.cluster())).orElse(null);
         if (manual != null) {
             existing = ManualCaddyfile.withManual(manual.apply(ManualCaddyfile.manualPart(existing)));
         }

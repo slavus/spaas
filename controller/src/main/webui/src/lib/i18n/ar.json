@@ -976,6 +976,7 @@
 			"DOMAIN_DUPLICATE": "النطاق مستخدم بالفعل من خدمة أو مسار آخر.",
 			"DOMAIN_INVALID": "النطاق غير صالح.",
 			"DOMAIN_IN_MANUAL": "النطاق موجود بالفعل في الجزء اليدوي من Caddyfile.",
+			"DOMAIN_IN_USER_CADDY": "النطاق موجود بالفعل في Caddyfile الخاص بك. أزل تلك الكتلة أو اختر نطاقًا آخر.",
 			"DOMAIN_OUTSIDE_BASE": "النطاق خارج النطاق الأساسي.",
 			"DOMAIN_RESERVED": "النطاق محجوز.",
 			"DOWNGRADE": "الوسم المختار ليس أحدث من الحالي.",

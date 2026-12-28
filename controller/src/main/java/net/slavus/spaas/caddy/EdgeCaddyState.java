@@ -135,6 +135,58 @@ public final class EdgeCaddyState {
         return NO_L4.values().stream().map(NoL4::image).findFirst();
     }
 
+    /** Domene korisnikova Caddyfilea ({@code caddy.mode: external}), mala slova; null dok nisu pročitane. */
+    private static volatile Set<String> userDomains;
+    static final String USER_DOMAIN = "caddy-user-domain:";
+    static final String EXTERNAL = "caddy-external";
+    /** Domene spaasa izostavljene u zadnjoj primjeni jer ih ima korisnikov Caddyfile. */
+    private static final Map<String, Set<String>> OMITTED = new ConcurrentHashMap<>();
+    /** Zadnja primjena na korisnikov Caddy koja nije uspjela. */
+    private static final Map<String, String> EXTERNAL_ERROR = new ConcurrentHashMap<>();
+
+    /** Domene koje ima korisnikov Caddyfile; prazno u načinu {@code managed} i dok nisu pročitane. */
+    public static Set<String> userDomains() {
+        Set<String> d = userDomains;
+        return d == null ? Set.of() : d;
+    }
+
+    static boolean userDomainsKnown() {
+        return userDomains != null;
+    }
+
+    public static synchronized void setUserDomains(Set<String> domains) {
+        userDomains = Set.copyOf(domains);
+    }
+
+    static synchronized void addUserDomain(String domain) {
+        Set<String> next = new java.util.TreeSet<>(userDomains());
+        next.add(domain);
+        userDomains = Set.copyOf(next);
+    }
+
+    static void externalApplied(String root, Set<String> omitted) {
+        EXTERNAL_ERROR.remove(root);
+        OMITTED.put(root, Set.copyOf(omitted));
+    }
+
+    static void externalFailed(String root, String error) {
+        EXTERNAL_ERROR.put(root, error);
+    }
+
+    /** Domene izostavljene u zadnjoj primjeni. */
+    public static Set<String> omitted() {
+        Set<String> out = new java.util.TreeSet<>();
+        OMITTED.values().forEach(out::addAll);
+        return out;
+    }
+
+    /** Način {@code external} je isključen: ništa o korisnikovu Caddyju više ne vrijedi. */
+    static synchronized void forgetExternal() {
+        userDomains = null;
+        OMITTED.clear();
+        EXTERNAL_ERROR.clear();
+    }
+
     /** Broj primjena Caddyfilea (svaki pokušaj), da watcher zna kad ponovno izračunati pažnju iscrtavanja. */
     private static final java.util.concurrent.atomic.AtomicLong GENERATION = new java.util.concurrent.atomic.AtomicLong();
     /** sha256 zadnjeg uspješno primijenjenog Caddyfilea po direktoriju (prije micanja {@code layer4}). */
@@ -155,7 +207,10 @@ public final class EdgeCaddyState {
         return APPLIED.containsValue(sha);
     }
 
-    /** Pažnja edgea: {@code caddy-down} (kritično), {@code l4-unbindable:<ključ>} i {@code caddy-no-l4}. */
+    /**
+     * Pažnja edgea: {@code caddy-down} (kritično), {@code l4-unbindable:<ključ>}, {@code caddy-no-l4},
+     * {@code caddy-user-domain:<domena>} i {@code caddy-external}.
+     */
     public static Map<String, String> attention() {
         Map<String, String> out = new TreeMap<>();
         DOWN_BY_ROOT.forEach((root, d) -> out.put(DOWN, "Caddy ne radi (" + root + "): " + d.message()
@@ -169,6 +224,9 @@ public final class EdgeCaddyState {
                         + "jesu); pokreni nadogradnju Caddyja na stranici Rute");
             }
         });
+        omitted().forEach(d -> out.put(USER_DOMAIN + d, "Domenu " + d + " ima tvoj Caddyfile, pa je spaas ne "
+                + "poslužuje; ukloni svoj blok ili promijeni domenu u spaasu"));
+        EXTERNAL_ERROR.values().forEach(e -> out.put(EXTERNAL, "Promjene čekaju primjenu na tvoj Caddy: " + e));
         return out;
     }
 
@@ -189,6 +247,7 @@ public final class EdgeCaddyState {
         UNBINDABLE_KEYS.clear();
         NO_L4.clear();
         APPLIED.clear();
+        forgetExternal();
         clock = Instant::now;
     }
 }

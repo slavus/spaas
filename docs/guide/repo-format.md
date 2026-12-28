@@ -65,6 +65,8 @@ a newer format than the controller supports is read leniently). Fields marked *s
 | `caddy.oldContainer` | *spaas*: container of the old Caddy (when it was not a compose project) |
 | `caddy.extraNetworks` | *spaas*: networks of the old Caddy that spaas Caddy also joins |
 | `caddy.dir` | Directory of spaas Caddy under `basePath` (default `caddy`, `spaas-caddy` when `caddy` was taken) |
+| `caddy.mode` | *spaas*: `managed` (default, not written) or `external`: your own Caddy container serves the routes and spaas only writes `spaas/` in its `/etc/caddy` |
+| `caddy.container` | *spaas*: name of your Caddy container (only with `mode: external`) |
 | `backup` | Cluster backup target |
 | `backup.type` | `s3`, `sftp` or `rest` (derived from the URL prefix) |
 | `backup.url` | restic URL prefix; each service uses `<url>/spaas/<svc>` |

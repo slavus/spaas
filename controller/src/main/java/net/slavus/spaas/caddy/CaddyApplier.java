@@ -63,16 +63,16 @@ public final class CaddyApplier {
         this.ops = ops;
     }
 
-    /** Kao {@link #apply(NodeExecutor, String, String, String, byte[], Map, boolean)} bez imena edgea, od korisnika. */
-    public DeployResult apply(NodeExecutor edge, String basePath, String dir, byte[] caddyfile,
+    /** Kao {@link #apply(NodeExecutor, String, String, CaddyTarget, byte[], Map, boolean)} bez imena edgea, od korisnika. */
+    public DeployResult apply(NodeExecutor edge, String basePath, CaddyTarget target, byte[] caddyfile,
             Map<String, byte[]> confFiles) {
-        return apply(edge, null, basePath, dir, caddyfile, confFiles, true);
+        return apply(edge, null, basePath, target, caddyfile, confFiles, true);
     }
 
-    /** Kao {@link #apply(NodeExecutor, String, String, String, byte[], Map, boolean)} bez imena edgea. */
-    public DeployResult apply(NodeExecutor edge, String basePath, String dir, byte[] caddyfile,
+    /** Kao {@link #apply(NodeExecutor, String, String, CaddyTarget, byte[], Map, boolean)} bez imena edgea. */
+    public DeployResult apply(NodeExecutor edge, String basePath, CaddyTarget target, byte[] caddyfile,
             Map<String, byte[]> confFiles, boolean userInitiated) {
-        return apply(edge, null, basePath, dir, caddyfile, confFiles, userInitiated);
+        return apply(edge, null, basePath, target, caddyfile, confFiles, userInitiated);
     }
 
     /**
@@ -82,14 +82,15 @@ public final class CaddyApplier {
      * Caddy koji ne radi (ni vraćanje nije uspjelo) se najprije ponovno pokreće; automatski pokušaj uz odgodu.
      *
      * @param edgeNode ime edge noda za {@link NodeOps} (null: bez zauzimanja)
-     * @param dir direktorij spaas Caddyja ({@code ClusterConfig#caddyDir()})
+     * @param target spaas Caddy ili korisnikov kontejner ({@code ClusterConfig#caddyTarget()}); u korisnikovu se
+     *     {@code caddyfile} zapisuje kao {@code spaas/sites.caddy}, a {@code confFiles} se ne koristi
      * @param confFiles datoteke iz {@code caddy/conf/} repoa po relativnom imenu ({@code ClusterState#caddyConfFiles()});
      *     vrijednost null briše tu datoteku na edgeu prije provjere (vraća se kad primjena ne uspije)
      * @param userInitiated false za automatski pokušaj (watcher): neuspjela promjena portova se ne ponavlja
      */
-    public DeployResult apply(NodeExecutor edge, String edgeNode, String basePath, String dir, byte[] caddyfile,
+    public DeployResult apply(NodeExecutor edge, String edgeNode, String basePath, CaddyTarget target, byte[] caddyfile,
             Map<String, byte[]> confFiles, boolean userInitiated) {
-        return apply(edge, edgeNode, basePath, dir, caddyfile, confFiles, userInitiated, null);
+        return apply(edge, edgeNode, basePath, target, caddyfile, confFiles, userInitiated, null);
     }
 
     /**
@@ -104,7 +105,7 @@ public final class CaddyApplier {
 
     /**
      * Promjena okoline Caddyja ({@code <basePath>/<dir>/.env}, npr. DNS provider; pozivatelj ju je već zapisao):
-     * kao {@link #apply(NodeExecutor, String, String, String, byte[], Map, boolean)} od korisnika, ali se Caddyfile
+     * kao {@link #apply(NodeExecutor, String, String, CaddyTarget, byte[], Map, boolean)} od korisnika, ali se Caddyfile
      * provjerava u novom kontejneru s novom okolinom ({@code docker compose run --rm --no-deps}, bez objave portova),
      * a Caddy se uvijek rekreira ({@code up -d --force-recreate --wait}; reload ne čita novu okolinu). Neuspjeh vraća
      * prethodni compose, Caddyfile i conf datoteke, a {@code env.restoreEnv} prijašnji {@code .env} prije ponovnog
@@ -112,7 +113,7 @@ public final class CaddyApplier {
      */
     public DeployResult applyRecreating(NodeExecutor edge, String edgeNode, String basePath, String dir,
             byte[] caddyfile, Map<String, byte[]> confFiles, EnvChange env) {
-        DeployResult d = apply(edge, edgeNode, basePath, dir, caddyfile, confFiles, true,
+        DeployResult d = apply(edge, edgeNode, basePath, CaddyTarget.managed(dir), caddyfile, confFiles, true,
                 java.util.Objects.requireNonNull(env));
         return new DeployResult(d.ok(), redact(d.log(), env.secrets()), redact(d.error(), env.secrets()), d.applied());
     }
@@ -206,14 +207,14 @@ public final class CaddyApplier {
         return out;
     }
 
-    private DeployResult apply(NodeExecutor edge, String edgeNode, String basePath, String dir, byte[] caddyfile,
+    private DeployResult apply(NodeExecutor edge, String edgeNode, String basePath, CaddyTarget target, byte[] caddyfile,
             Map<String, byte[]> confFiles, boolean userInitiated, EnvChange env) {
         // premještanje s nepoznatim stanjem commita: ruta servisa ostaje na izvoru, za svakog pisca Caddyfilea
         String pinned = MovePins.check(caddyfile);
         if (pinned != null) {
             return new DeployResult(false, "", pinned);
         }
-        String root = basePath + "/" + dir;
+        String root = basePath + "/" + target.dir();
         ReentrantLock lock = EdgeCaddyState.lock(root);
         boolean got;
         try {
@@ -228,6 +229,11 @@ public final class CaddyApplier {
                     + "Caddyja; primjena čeka (watcher je ponavlja)");
         }
         try {
+            if (target.external()) {
+                DeployResult r = ExternalCaddyApplier.apply(edge, root, target, caddyfile);
+                EdgeCaddyState.applied(root, r.ok() ? sha256(caddyfile) : null);
+                return r;
+            }
             return applyLocked(edge, edgeNode, root, caddyfile, confFiles, userInitiated, env);
         } finally {
             lock.unlock();

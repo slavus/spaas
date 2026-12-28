@@ -870,7 +870,7 @@ public class DriftService {
     private String applyCaddyFromGit(ClusterState state, ServiceSpec spec) {
         EdgeCaddyChange change = new EdgeCaddyChange(git, executors, audit, applyState, caddy, () -> "");
         try {
-            EdgeCaddyChange.Rendered r = change.render(state, git.read(RepoPaths.caddyfile()).orElse(null),
+            EdgeCaddyChange.Rendered r = change.render(state, git.read(RepoPaths.caddyfile(state.cluster())).orElse(null),
                     new HashMap<>());
             String[] notice = {null};
             String err = change.applyCaddy(state, r, state.caddyConfFiles(), notice);

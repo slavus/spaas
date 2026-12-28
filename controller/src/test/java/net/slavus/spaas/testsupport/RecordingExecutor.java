@@ -78,6 +78,11 @@ public final class RecordingExecutor implements NodeExecutor {
         }
     }
 
+    /** Sadržaj datoteke iz memorije bez zapisa u {@link #reads()}; null kad ne postoji. */
+    public byte[] peek(String path) {
+        return files.get(path);
+    }
+
     /** Briše datoteku iz memorije (lažni {@code rm}), bez događaja. */
     public RecordingExecutor remove(String path) {
         files.remove(path);

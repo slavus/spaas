@@ -457,7 +457,7 @@ public class ServiceRemoval {
     private Without without(ClusterState state, String svc) {
         Map<String, ServiceSpec> services = new HashMap<>(state.services());
         services.remove(svc);
-        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+        byte[] existing = git.read(RepoPaths.caddyfile(state.cluster())).orElse(null);
         ChangeChecks.requireManualParsable(existing);
         Map<String, String> excluded = new HashMap<>();
         List<ServiceSpec> routable = ChangeChecks.renderable(state, services, state::compose,
@@ -489,7 +489,7 @@ public class ServiceRemoval {
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing,
                 state::compose);
         Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
-        writes.put(RepoPaths.caddyfile(), caddyfile);
+        writes.put(RepoPaths.caddyfile(state.cluster()), caddyfile);
         // L4 portovi servisa se zatvaraju u istom commitu (l4Allow i skripta edgea)
         var fw = net.slavus.spaas.caddy.EdgeFirewall.plan(git, state, existing, caddyfile,
                 () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
@@ -508,7 +508,7 @@ public class ServiceRemoval {
             return "Gateway ne postoji u nodes/: " + c.edgeNode();
         }
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
-            DeployResult d = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyDir(), r.caddyfile(),
+            DeployResult d = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyTarget(), r.caddyfile(),
                     r.state().caddyConfFiles(), true);
             if (d.ok()) applyState.setCaddyAppliedSha(d.applied());
             return d.ok() ? null : d.error();

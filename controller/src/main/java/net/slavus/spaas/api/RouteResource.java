@@ -96,8 +96,10 @@ public class RouteResource {
     public Overview overview() {
         // pod RepoLockom samo čitanje snimke; provjere servisa i ruta rade na nepromjenjivoj snimci izvan brave
         record Snapshot(String head, ClusterState state, byte[] caddyfile) {}
-        Snapshot s = RepoLock.run(() -> new Snapshot(git.head(), ClusterState.load(git),
-                git.read(RepoPaths.caddyfile()).orElse(null)));
+        Snapshot s = RepoLock.run(() -> {
+            ClusterState st = ClusterState.load(git);
+            return new Snapshot(git.head(), st, git.read(RepoPaths.caddyfile(st.cluster())).orElse(null));
+        });
         ClusterState state = s.state();
         Map<String, String> owners = applyState.domainOwners();
         Map<String, String> excluded = new TreeMap<>();

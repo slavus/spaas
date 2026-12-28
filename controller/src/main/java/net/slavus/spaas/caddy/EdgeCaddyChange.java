@@ -110,7 +110,7 @@ public final class EdgeCaddyChange {
      */
     public EdgeFirewall.Plan firewall(ClusterState next, byte[] caddyfile, Map<String, byte[]> writes,
             List<String> warnings) {
-        byte[] old = git.read(RepoPaths.caddyfile()).orElse(null);
+        byte[] old = git.read(RepoPaths.caddyfile(next.cluster())).orElse(null);
         EdgeFirewall.Plan fw = EdgeFirewall.plan(git, next, old, caddyfile,
                 () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
         if (!fw.added().isEmpty() || !fw.removed().isEmpty()) {
@@ -145,7 +145,8 @@ public final class EdgeCaddyChange {
         if (err != null) {
             return applyState.edgeFirewallPending() ? err + "; vatrozid gatewaya čeka primjenu nakon Caddyja" : err;
         }
-        String skipped = l4Required ? notice[0] : null;
+        // korisnikov Caddy: napomena je upravo izostavljena domena
+        String skipped = l4Required || state.cluster().externalCaddy() ? notice[0] : null;
         if (!applyState.edgeFirewallPending()) return skipped;
         String edgeName = state.cluster().edgeNode();
         try (NodeExecutor ex = executors.forNode(edgeName)) {
@@ -170,7 +171,7 @@ public final class EdgeCaddyChange {
         }
         DeployResult d;
         try (NodeExecutor ex = executors.forNode(edge.name())) {
-            d = caddy.apply(ex, edge.name(), edge.basePath(), state.cluster().caddyDir(), r.caddyfile(), conf, true);
+            d = caddy.apply(ex, edge.name(), edge.basePath(), state.cluster().caddyTarget(), r.caddyfile(), conf, true);
         } catch (RuntimeException e) {
             applyState.setCaddyPending(true);
             return "Primjena Caddyfilea na " + edge.name() + " nije uspjela: " + e.getMessage();
