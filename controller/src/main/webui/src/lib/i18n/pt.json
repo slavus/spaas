@@ -1208,6 +1208,7 @@
 			"USER_DISABLED": "O usuário está desativado.",
 			"USER_EXISTS": "O usuário já existe.",
 			"USER_NOT_FOUND": "O usuário não existe.",
+			"USER_ROUTE_TO_SERVICE": "O seu Caddyfile ainda aponta para este serviço; remova esse bloco e converta novamente.",
 			"USE_MOVE": "Use a movimentação para trocar de node.",
 			"USE_POST_SERVICES": "Use o assistente de novo serviço para um serviço novo.",
 			"VERIFY_RUNNING": "Uma verificação de restauração está em andamento.",

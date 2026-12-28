@@ -1207,6 +1207,7 @@
 			"USER_DISABLED": "Der Benutzer ist deaktiviert.",
 			"USER_EXISTS": "Der Benutzer existiert bereits.",
 			"USER_NOT_FOUND": "Der Benutzer existiert nicht.",
+			"USER_ROUTE_TO_SERVICE": "Dein Caddyfile leitet noch auf diesen Dienst; entferne den Block und starte die Umstellung erneut.",
 			"USE_MOVE": "Verwenden Sie das Verschieben, um den Node zu wechseln.",
 			"USE_POST_SERVICES": "Verwenden Sie für einen neuen Service den Assistenten für neue Services.",
 			"VERIFY_RUNNING": "Eine Prüfung der Wiederherstellung läuft.",

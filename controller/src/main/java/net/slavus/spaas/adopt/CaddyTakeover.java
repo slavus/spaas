@@ -118,12 +118,15 @@ public class CaddyTakeover {
     /** Osnovica drifta Caddyja nakon preuzimanja (null: ne bilježi se, npr. u testovima). */
     private volatile net.slavus.spaas.change.ApplyState applyState;
 
+    private volatile net.slavus.spaas.node.NodeOps nodeOps = new net.slavus.spaas.node.NodeOps();
+
     @Inject
     public CaddyTakeover(GitStore git, NodeExecutors executors, JobService jobs,
-            net.slavus.spaas.change.ApplyState applyState) {
+            net.slavus.spaas.change.ApplyState applyState, net.slavus.spaas.node.NodeOps nodeOps) {
         // novi Caddy možda tek dohvaća certifikate; svaka domena dobiva do minute
         this(git, executors, jobs, 12, Duration.ofSeconds(5));
         this.applyState = applyState;
+        this.nodeOps = nodeOps;
     }
 
     /** Preuzimanje zapisuje sažetak Caddyfilea i conf datoteka koje je stavilo na edge (osnovica drifta Caddyja). */
@@ -141,6 +144,12 @@ public class CaddyTakeover {
         this.domainRetryDelay = domainRetryDelay;
     }
 
+    /** Preuzimanje i njegov prekid drže gateway u {@code ops} (isključuje se s načinom external i nadogradnjom). */
+    public CaddyTakeover holding(net.slavus.spaas.node.NodeOps ops) {
+        this.nodeOps = ops;
+        return this;
+    }
+
     // ---- plan ----
 
     /** Otkrivanje na nodeu pa plan; node mora biti edge node klastera. */
@@ -156,18 +165,19 @@ public class CaddyTakeover {
 
     /** Plan i pokretanje posla; greške plana bacaju se odmah ({@link ValidationException}). */
     public String start(String node, String user) {
-        claim();
+        requireEdge(RepoLock.run(() -> ClusterState.load(git)), node);
+        claim(node, "preuzimanje Caddyja");
         try {
             TakeoverPlan p = plan(node);
             return jobs.start("Preuzimanje Caddyja", user, job -> {
                 try {
-                    run(p, user, job);
+                    nodeOps.asOwner(node, () -> run(p, user, job));
                 } finally {
-                    running.set(false);
+                    release(node);
                 }
             });
         } catch (RuntimeException e) {
-            running.set(false);
+            release(node);
             throw e;
         }
     }
@@ -194,17 +204,17 @@ public class CaddyTakeover {
             throw violation("NO_TAKEOVER_TO_ABORT", "Nema prekinutog preuzimanja Caddyja (" + RESTART_POLICY_FILE
                     + " ne postoji)");
         }
-        claim();
+        claim(node, "prekid preuzimanja Caddyja");
         try {
             return jobs.start("Prekid preuzimanja Caddyja", user, job -> {
                 try (NodeExecutor ex = executors.forNode(node)) {
                     runAbort(ex, job, base, saved[0], saved[1]);
                 } finally {
-                    running.set(false);
+                    release(node);
                 }
             });
         } catch (RuntimeException e) {
-            running.set(false);
+            release(node);
             throw e;
         }
     }
@@ -243,10 +253,21 @@ public class CaddyTakeover {
         return r.ok();
     }
 
-    private void claim() {
+    private void claim(String node, String what) {
         if (!running.compareAndSet(false, true)) {
             throw violation("CADDY_TAKEOVER_RUNNING", "Preuzimanje Caddyja ili njegov prekid već radi");
         }
+        try {
+            nodeOps.claimWaiting(node, what);
+        } catch (RuntimeException e) {
+            running.set(false);
+            throw e;
+        }
+    }
+
+    private void release(String node) {
+        nodeOps.release(node);
+        running.set(false);
     }
 
     /** Čita stari Caddyfile s edge noda (preko {@code configHostPath}) i dijeli ga na globalni blok i stranice. */
@@ -257,7 +278,8 @@ public class CaddyTakeover {
             throw violation("CADDY_ALREADY_TAKEN_OVER", "Caddy na gatewayu je već preuzet");
         }
         NodeConfig edge = edgeNode(state);
-        List<ProxyInfo> candidates = r.proxies().stream()
+        String external = c.externalCaddy() ? c.caddyTarget().container() : null;
+        List<ProxyInfo> candidates = external != null ? userCaddy(r, external) : r.proxies().stream()
                 .filter(p -> isCaddy(p.image()))
                 .filter(p -> !isSpaasCaddy(p, r, c, edge.basePath()))
                 .toList();
@@ -309,7 +331,8 @@ public class CaddyTakeover {
             oldDir = isDir ? path : parent(path);
             bytes = ex.read(file).orElseThrow(() ->
                     violation("CADDY_CONFIG_UNREADABLE", "Stari Caddyfile " + file + " nije čitljiv na nodeu"));
-            parsed = Caddyfile.parse(new String(bytes, StandardCharsets.UTF_8));
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            parsed = Caddyfile.parse(external == null ? text : dropSpaasImports(text, "", oldDir));
             for (String arg : parsed.fileImports()) {
                 String rel = importRelative(arg, oldDir);
                 if (rel == null) {
@@ -321,7 +344,11 @@ public class CaddyTakeover {
                 } else {
                     Optional<byte[]> content = ex.read(oldDir + "/" + rel);
                     if (content.isPresent()) {
-                        importFiles.put(rel, content.get());
+                        int slash = rel.lastIndexOf('/');
+                        importFiles.put(rel, external == null ? content.get() : dropSpaasImports(
+                                new String(content.get(), StandardCharsets.UTF_8),
+                                slash < 0 ? "" : rel.substring(0, slash + 1), oldDir)
+                                .getBytes(StandardCharsets.UTF_8));
                     } else {
                         warnings.add("Uvezena datoteka " + oldDir + "/" + rel + " ne postoji na nodeu");
                     }
@@ -349,7 +376,7 @@ public class CaddyTakeover {
                     + String.join(", ", parsed.globalOptions()));
         }
         List<String> networks = old.networks() == null ? List.of() : old.networks().stream()
-                .filter(n -> !SKIPPED_NETWORKS.contains(n)).distinct().toList();
+                .filter(n -> !SKIPPED_NETWORKS.contains(n) && !n.equals(c.gatewayNetworkName())).distinct().toList();
         ContainerInfo oldInfo = container(r, old.container());
         List<String> extraPorts = extraPorts(oldInfo == null ? List.of() : oldInfo.ports());
         List<String> extraMounts = extraMounts(oldInfo == null ? List.of() : oldInfo.mounts());
@@ -370,6 +397,47 @@ public class CaddyTakeover {
         return new TakeoverPlan(old, bytes, parsed.globalBlock(), rewriteImports(parsed.sites(), oldDir),
                 parsed.domains(), networks, compose, service, Map.copyOf(importFiles), List.copyOf(warnings), dir,
                 oldData, parsed.checks(), extraPorts, extraMounts, envNames);
+    }
+
+    /**
+     * Korisnikov Caddy iz {@code cluster.yml}: određuje ga ime kontejnera, jer vlastiti image ne mora imati „caddy“ u
+     * imenu, a direktorij može biti i onaj koji bi inače koristio spaas Caddy.
+     */
+    private static List<ProxyInfo> userCaddy(DiscoveryReport r, String name) {
+        ContainerInfo ci = container(r, name);
+        if (ci == null) return List.of();
+        String project = r.projects().stream().filter(p -> p.containers().contains(ci))
+                .map(ComposeProjectInfo::name).findFirst().orElse(null);
+        String conf = null;
+        for (String m : ci.mounts() == null ? List.<String>of() : ci.mounts()) {
+            if (m.startsWith("bind:") && m.endsWith(":/etc/caddy")) {
+                conf = m.substring("bind:".length(), m.length() - ":/etc/caddy".length());
+            }
+        }
+        return List.of(new ProxyInfo(name, project, ci.image(), conf, ci.networks()));
+    }
+
+    /** Spaasove datoteke u direktoriju {@code spaas/}, izravno ili uzorkom ({@code spaas/*.caddy}). */
+    private static final java.util.regex.Pattern SPAAS_IMPORT =
+            java.util.regex.Pattern.compile("spaas/(?:sites\\.caddy|global\\.caddy|[^/]*\\*[^/]*)");
+
+    /**
+     * Bez {@code import} redaka spaasovih datoteka: nakon preuzimanja te rute generira spaas u istom Caddyfileu.
+     * {@code dir} je direktorij datoteke ispod {@code /etc/caddy} (prazno ili sa {@code /} na kraju), jer se relativni
+     * uvoz računa od njega.
+     */
+    static String dropSpaasImports(String text, String dir, String oldDir) {
+        StringBuilder sb = new StringBuilder();
+        for (String line : Caddyfile.splitLines(text)) {
+            List<String> t = Caddyfile.tokens(line);
+            if (t.size() == 2 && t.get(0).equals("import")) {
+                String arg = Caddyfile.unquote(t.get(1));
+                String rel = importRelative(arg.startsWith("/") ? arg : dir + arg, oldDir);
+                if (rel != null && SPAAS_IMPORT.matcher(rel).matches()) continue;
+            }
+            sb.append(line);
+        }
+        return sb.toString();
     }
 
     /** Kontejner po imenu iz izvještaja otkrivanja, ili null. */
@@ -486,6 +554,11 @@ public class CaddyTakeover {
                 // Caddy je preuzet; zapis za prekid nakon pada više ne treba
                 run("rm -f " + quote(RESTART_POLICY_FILE), new ArrayList<>());
                 recordBaseline();
+                if (state.cluster().externalCaddy()) {
+                    net.slavus.spaas.caddy.EdgeCaddyState.forgetExternal();
+                    // rute izostavljene ili spremljene za vrijeme preuzimanja: watcher ih uskladi
+                    if (applyState != null) applyState.setCaddyPending(true);
+                }
             }
         }
 
@@ -649,18 +722,26 @@ public class CaddyTakeover {
             JobStep s = job.step("Commit");
             return attempt(s, () -> {
                 String oldName = p.old().project() == null ? p.old().container() : p.old().project();
-                ClusterConfig.CaddyState caddy = new ClusterConfig.CaddyState(true, p.old().project(),
-                        p.old().container(), p.networks(), p.dir());
+                ClusterConfig.CaddyState caddy = takenOver();
                 String commit = RepoLock.run(() -> {
                     git.fetchAndFastForward();
                     ClusterState fresh = ClusterState.load(git);
+                    if (!java.util.Objects.equals(fresh.cluster().caddy(), state.cluster().caddy())) {
+                        throw new IllegalStateException("caddy u cluster.yml se u međuvremenu promijenio");
+                    }
+                    Set<String> deletes = new java.util.TreeSet<>();
+                    if (fresh.cluster().externalCaddy()) {
+                        for (String f : List.of(RepoPaths.externalSites(), RepoPaths.externalGlobal())) {
+                            if (git.read(f).isPresent()) deletes.add(f);
+                        }
+                    }
                     Map<String, byte[]> writes = new LinkedHashMap<>();
                     writes.put(RepoPaths.caddyfile(), render(fresh));
                     p.importFiles().forEach((rel, content) ->
                             writes.put(RepoPaths.caddyConfDir() + "/" + rel, content));
                     writes.put(RepoPaths.clusterYml(), withCaddyState(
                             git.read(RepoPaths.clusterYml()).orElseThrow(), caddy));
-                    return CommitPush.run(git, git.head(), writes, Set.of(),
+                    return CommitPush.run(git, git.head(), writes, deletes,
                             "caddy: preuzet postojeći " + oldName, user);
                 });
                 s.ok(commit);
@@ -790,9 +871,23 @@ public class CaddyTakeover {
                     + " alpine:3.20 cp -a /from/. /to/", UP_TIMEOUT);
         }
 
-        private byte[] render(ClusterState st) {
+        /** {@code caddy} u cluster.yml nakon preuzimanja; {@code mode} i {@code container} nestaju. */
+        private ClusterConfig.CaddyState takenOver() {
+            return new ClusterConfig.CaddyState(true, p.old().project(), p.old().container(), p.networks(), p.dir());
+        }
+
+        private byte[] render(ClusterState current) {
             byte[] existing = (CaddyfileRenderer.MARKER + "\n" + manual).getBytes(StandardCharsets.UTF_8);
+            ClusterState st = current;
             List<net.slavus.spaas.repo.ServiceSpec> services = List.copyOf(st.services().values());
+            if (current.cluster().externalCaddy()) {
+                // cijeli Caddyfile umjesto datoteke za korisnikov Caddy; domene njegovih stranica ostaju njegove
+                st = current.withCluster(RepoYaml.read(withCaddyState(RepoYaml.write(current.cluster()), takenOver()),
+                        ClusterConfig.class));
+                services = net.slavus.spaas.change.ChangeChecks.renderable(st, st.services(), st::compose,
+                        new net.slavus.spaas.change.ChangeChecks.DomainOwnership(Map.of(), Set.of()),
+                        new java.util.HashMap<>(), existing);
+            }
             var routes = net.slavus.spaas.change.ChangeChecks.renderableRoutes(st,
                     services.stream().filter(net.slavus.spaas.repo.ServiceSpec::isRouted).toList(), existing,
                     Map.of(), new java.util.HashMap<>());

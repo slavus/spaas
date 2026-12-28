@@ -1208,6 +1208,7 @@
 			"USER_DISABLED": "Korisnik je onemogućen.",
 			"USER_EXISTS": "Korisnik već postoji.",
 			"USER_NOT_FOUND": "Korisnik ne postoji.",
+			"USER_ROUTE_TO_SERVICE": "Tvoj Caddyfile još vodi na ovaj servis; ukloni taj blok, pa ponovno pokreni usklađivanje.",
 			"USE_MOVE": "Za promjenu noda koristi premještanje.",
 			"USE_POST_SERVICES": "Za novi servis koristi čarobnjak za novi servis.",
 			"VERIFY_RUNNING": "Provjera vraćanja je u tijeku.",

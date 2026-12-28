@@ -1549,4 +1549,85 @@ class ConversionServiceTest {
         // 18000 ima drugi servis, 18001 je izvorni port samog servisa (objavljen dok traje usklađivanje)
         assertEquals(18002, p.hostPort());
     }
+
+    // ---- korisnikov Caddy (caddy.mode: external) ----
+
+    private net.slavus.spaas.testsupport.FakeUserCaddy userCaddy() throws Exception {
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+        remoteCommit(Map.of("cluster.yml", bytes(cluster(false) + "caddy:\n  takenOver: false\n  mode: external\n"
+                + "  container: moj-caddy\n")));
+        store.fetchAndFastForward();
+        return new net.slavus.spaas.testsupport.FakeUserCaddy(node).enabled();
+    }
+
+    /** Ruta korisnikova Caddyfilea za {@code app.example.hr} s upstreamom {@code dial}. */
+    private static String userRoute(String dial) {
+        return ",\"x\":{\"match\":[{\"host\":[\"app.example.hr\"]}],\"handle\":[{\"handler\":\"subroute\",\"routes\":"
+                + "[{\"handle\":[{\"handler\":\"reverse_proxy\",\"upstreams\":[{\"dial\":\"" + dial + "\"}]}]}]}]}";
+    }
+
+    @Test
+    void convertRunsInExternalMode() throws Exception {
+        var user = userCaddy();
+        // druga aplikacija na istom Caddyju ne smeta
+        user.extra = userRoute("druga-app:80");
+
+        Job.Snapshot s = runJob(plan());
+
+        assertEquals("ok", s.status(), s.log());
+        assertTrue(user.spaasDomains().contains("app.test.local"), user.spaasDomains().toString());
+        assertTrue(user.loaded.contains("app.test.local"));
+        assertEquals(ServiceSpec.Adoption.State.MANAGED, net.slavus.spaas.change.ClusterState.load(remote()).services()
+                .get("app").adoption().state());
+        assertTrue(remote().read("caddy/external/sites.caddy").isPresent());
+        assertTrue(appliedCaddyfiles().isEmpty(), "spaas Caddy ne postoji");
+        assertEquals(-1, indexOf(node.commands(), "/services/caddy/compose.yml"), node.commands().toString());
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    @Test
+    void convertRefusedWhileUserRoutePointsAtProject() throws Exception {
+        var user = userCaddy();
+        // container_name, ime koje daje compose, adresa hosta s objavljenim portom
+        for (String dial : List.of("myapp-web:80", "myapp-db-1:5432", "tcp/myapp_db_1:5432", "localhost:8080",
+                "host.docker.internal:8080", "127.0.0.1:8080")) {
+            user.extra = userRoute(dial);
+            ValidationException e = assertThrows(ValidationException.class, this::plan, dial);
+            assertEquals("USER_ROUTE_TO_SERVICE", e.violations().get(0).code(), dial);
+            assertTrue(e.violations().get(0).message().contains("app.example.hr"), e.getMessage());
+        }
+        // ime compose servisa rješava se samo na zajedničkoj mreži
+        user.extra = userRoute("web:80");
+        assertEquals("app", plan().service());
+        user.networks = List.of("edge", "myapp_default");
+        assertEquals("USER_ROUTE_TO_SERVICE",
+                assertThrows(ValidationException.class, this::plan).violations().get(0).code());
+        assertTrue(composeWrites().isEmpty());
+        assertEquals(-1, indexOf(node.commands(), " stop"), node.commands().toString());
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    /** Port drugog servera i tuđi port na hostu nisu ovaj servis. */
+    @Test
+    void unrelatedUserRoutesDoNotBlockConvert() throws Exception {
+        var user = userCaddy();
+        for (String dial : List.of("10.1.2.3:8080", "localhost:9999", "myapp-website:80", "unix//run/app.sock")) {
+            user.extra = userRoute(dial);
+            assertEquals("app", plan().service(), dial);
+        }
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    @Test
+    void unknownUpstreamsRefuseConvert() throws Exception {
+        var user = userCaddy();
+        user.userError = "/etc/caddy/Caddyfile:7";
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+
+        assertEquals("CADDY_NOT_READY", e.violations().get(0).code());
+        assertFalse(e.getMessage().contains(net.slavus.spaas.testsupport.FakeUserCaddy.SECRET));
+        assertTrue(composeWrites().isEmpty());
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
 }

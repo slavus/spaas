@@ -168,7 +168,7 @@ public class ConversionService {
      * @param exposeContainer null: kontejner koji je uvoz izabrao (prvi s objavljenim portom)
      * @param exposePort null: prvi ciljni port izloženog kontejnera
      * @throws ValidationException SERVICE_NOT_UNMANAGED, CADDY_NOT_TAKEN_OVER, SOURCE_DIR_CONFLICT,
-     *     MANUAL_ROUTE_TO_INTERNAL, COMPOSE_CONFIG_FAILED, EXPOSE_MISSING, SECRET_IN_COMPOSE i kršenja
+     *     MANUAL_ROUTE_TO_INTERNAL, USER_ROUTE_TO_SERVICE i CADDY_NOT_READY (vlastiti Caddy), COMPOSE_CONFIG_FAILED, EXPOSE_MISSING, SECRET_IN_COMPOSE i kršenja
      *     pravila composea
      */
     public ConversionPlan plan(String svc, String domain, String exposeContainer, Integer exposePort) {
@@ -187,7 +187,8 @@ public class ConversionService {
         if (!ComposeCmd.isAdopted(spec)) {
             throw violation("SERVICE_NOT_UNMANAGED", "Servis " + svc + " nije preuzet ili je već usklađen");
         }
-        if (c.caddy() == null || !c.caddy().takenOver()) {
+        boolean external = c.externalCaddy();
+        if (!external && (c.caddy() == null || !c.caddy().takenOver())) {
             throw violation("CADDY_NOT_TAKEN_OVER", "Caddy na gatewayu nije preuzet; najprije ga preuzmi");
         }
         NodeConfig node = state.nodes().get(spec.node());
@@ -204,6 +205,7 @@ public class ConversionService {
 
         List<String> notes = new ArrayList<>();
         Normalized n;
+        byte[] merged;
         Set<String> fileSources;
         Set<String> reserved = Set.of();
         EnvFile envFileVars;
@@ -212,7 +214,8 @@ public class ConversionService {
             if (!r.ok()) {
                 throw violation("COMPOSE_CONFIG_FAILED", "docker compose config nije uspio: " + output(r));
             }
-            n = normalize(r.stdout().getBytes(StandardCharsets.UTF_8), notes);
+            merged = r.stdout().getBytes(StandardCharsets.UTF_8);
+            n = normalize(merged, notes);
             refuseHostSystemMounts(n);
             fileSources = fileSources(ex, n);
             envFileVars = envFileVars(ex, r.stdout().getBytes(StandardCharsets.UTF_8), source + "/.env", notes);
@@ -222,6 +225,11 @@ public class ConversionService {
                 reserved = ls.stdout().lines().map(String::strip).filter(l -> !l.isEmpty())
                         .collect(java.util.stream.Collectors.toCollection(HashSet::new));
             }
+        }
+        if (external) {
+            refuseUserRoutes(state, node, a.project(), merged, n);
+            // korisnik je možda upravo maknuo svoj blok za tu domenu
+            net.slavus.spaas.caddy.ExternalCaddyDomains.refresh(git, executors, applyState);
         }
         ImportResult imp;
         try {
@@ -262,8 +270,7 @@ public class ConversionService {
         // ne-edge node (spec 8): bez mreže edge, izloženi kontejner objavljuje port na wg IP-u noda
         boolean remote = ComposeValidator.isRemote(c, node);
         // izvorni portovi servisa ostaju objavljeni dok traje usklađivanje, pa ni oni nisu slobodni
-        Set<Integer> ownPorts = new HashSet<>();
-        n.ports().values().forEach(ports -> ports.forEach(entry -> ownPorts.addAll(HostPorts.hostPorts(entry))));
+        Set<Integer> ownPorts = publishedPorts(n);
         Integer hostPort = remote && dom != null && expose != null && node.wgIp() != null
                 ? Integer.valueOf(HostPorts.allocate(state, node.name(), ownPorts)) : null;
         setNetworks(root, exposedName, !remote, c.gatewayNetworkName());
@@ -393,6 +400,33 @@ public class ConversionService {
         renames.forEach((from, to) -> notes.add("Ručna ruta prema kontejneru " + from + " prepisuje se na " + to
                 + " (novo ime kontejnera); povratak vraća staro ime."));
         return renames;
+    }
+
+    private static Set<Integer> publishedPorts(Normalized n) {
+        Set<Integer> out = new HashSet<>();
+        n.ports().values().forEach(ports -> ports.forEach(entry -> out.addAll(HostPorts.hostPorts(entry))));
+        return out;
+    }
+
+    /**
+     * Korisnikov Caddy ({@code caddy.mode: external}) ne smije voditi na kontejnere projekta. Kad se njegova
+     * konfiguracija ne može pročitati, usklađivanje se odbija: rute su tada nepoznate.
+     *
+     * @throws ValidationException USER_ROUTE_TO_SERVICE, CADDY_NOT_READY
+     */
+    private void refuseUserRoutes(ClusterState state, NodeConfig node, String project, byte[] merged, Normalized n) {
+        ClusterConfig c = state.cluster();
+        List<Violation> routes;
+        try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
+            var facts = net.slavus.spaas.caddy.ExternalCaddy.inspect(ex, c.caddyTarget().container());
+            routes = UserCaddyRoutes.check(net.slavus.spaas.caddy.ExternalCaddy.adapt(ex, facts).config(),
+                    facts.networks(), readYaml(merged), project, node, node.name().equals(c.edgeNode()),
+                    publishedPorts(n));
+        } catch (net.slavus.spaas.caddy.ExternalCaddyException e) {
+            throw violation("CADDY_NOT_READY", "Rute tvojeg Caddyja nisu poznate, pa se servis ne usklađuje: "
+                    + e.getMessage());
+        }
+        if (!routes.isEmpty()) throw new ValidationException(routes);
     }
 
     /** Plan i pokretanje posla; greške plana bacaju se odmah. Isti servis ne može imati dva posla odjednom. */
@@ -1245,6 +1279,12 @@ public class ConversionService {
         private boolean validateCaddy() {
             JobStep s = job.step("Provjera Caddyfilea");
             return attempt(s, () -> {
+                if (caddyTarget.external()) {
+                    net.slavus.spaas.caddy.ExternalCaddy.validate(edgeEx,
+                            net.slavus.spaas.caddy.ExternalCaddy.inspect(edgeEx, caddyTarget.container()));
+                    s.ok("valjan");
+                    return;
+                }
                 must(s, edgeEx, "docker compose -f " + quote(edgeBase + "/" + caddyTarget.dir() + "/compose.yml")
                         + " exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile", TIMEOUT);
                 s.ok("valjan");

@@ -206,7 +206,7 @@ public final class EdgeCaddyState {
     }
 
     /** Način {@code external} je isključen: ništa o korisnikovu Caddyju više ne vrijedi. */
-    static synchronized void forgetExternal() {
+    public static synchronized void forgetExternal() {
         userDomains = null;
         OMITTED.clear();
         EXTERNAL_ERROR.clear();

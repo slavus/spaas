@@ -1207,6 +1207,7 @@
 			"USER_DISABLED": "The user is disabled.",
 			"USER_EXISTS": "The user already exists.",
 			"USER_NOT_FOUND": "The user does not exist.",
+			"USER_ROUTE_TO_SERVICE": "Your Caddyfile still routes to this service; remove that block, then convert again.",
 			"USE_MOVE": "Use the move to change the node.",
 			"USE_POST_SERVICES": "Use the new service wizard for a new service.",
 			"VERIFY_RUNNING": "A restore verification is in progress.",

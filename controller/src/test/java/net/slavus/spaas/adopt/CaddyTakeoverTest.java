@@ -647,4 +647,135 @@ class CaddyTakeoverTest {
         assertEquals(List.of("636:636/tcp"), net.slavus.spaas.caddy.CaddyCompose.l4Ports(
                 net.slavus.spaas.caddy.CaddyCompose.withL4Ports(text, List.of("636:636/tcp"))));
     }
+
+    // ---- iz načina external ----
+
+    private static final String EXTERNAL_CLUSTER = """
+            name: test
+            baseDomain: test.local
+            acmeEmail: admin@test.local
+            tlsMode: internal
+            edgeNode: edge
+            allowServicesOnEdge: true
+            caddy:
+              takenOver: false
+              mode: external
+              container: old-proxy-1
+            """;
+
+    /** Klaster s korisnikovim Caddyjem čiji Caddyfile uvozi spaasove datoteke na sve načine. */
+    private void external() throws Exception {
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+        try (Git g = Git.cloneRepository().setURI(remoteUrl).setDirectory(tmp.resolve("ext").toFile()).call()) {
+            Path d = tmp.resolve("ext");
+            Files.writeString(d.resolve("cluster.yml"), EXTERNAL_CLUSTER);
+            Files.createDirectories(d.resolve("caddy/external"));
+            byte[] empty = net.slavus.spaas.caddy.CaddyfileRenderer.emptyExternal();
+            Files.write(d.resolve("caddy/external/sites.caddy"), empty);
+            Files.write(d.resolve("caddy/external/global.caddy"), empty);
+            g.rm().addFilepattern("caddy/Caddyfile").call();
+            g.add().addFilepattern(".").call();
+            PersonIdent r = new PersonIdent("r", "r@x");
+            g.commit().setMessage("external").setAuthor(r).setCommitter(r).call();
+            g.push().call();
+        }
+        store.fetchAndFastForward();
+        node.seed("/opt/old/conf/Caddyfile", ("{\n\temail a@b.hr\n\timport spaas/global.caddy\n}\n"
+                + "import spaas/sites.caddy\nimport /etc/caddy/spaas/*.caddy\nimport sub/all.caddy\n"
+                + "a.example.com {\n\trespond ok\n}\n").getBytes(StandardCharsets.UTF_8));
+        node.seed("/opt/old/conf/sub/all.caddy", "import ../spaas/sites.caddy\n(x) {\n\theader A 1\n}\n"
+                .getBytes(StandardCharsets.UTF_8));
+        node.seed("/opt/old/conf/spaas/sites.caddy", "spaas.test.local {\n\trespond stari\n}\n"
+                .getBytes(StandardCharsets.UTF_8));
+        node.when("curl ", new ExecResult(0, "200", ""));
+    }
+
+    @Test
+    void takeoverDropsSpaasImports() throws Exception {
+        external();
+
+        CaddyTakeover.TakeoverPlan p = takeover().plan(report());
+
+        String manual = CaddyTakeover.manualPart(p);
+        assertFalse(manual.contains("spaas/"), manual);
+        assertTrue(manual.contains("import sub/all.caddy\n"), manual);
+        assertEquals(java.util.Set.of("sub/all.caddy"), p.importFiles().keySet());
+        assertEquals("(x) {\n\theader A 1\n}\n", str(p.importFiles().get("sub/all.caddy")));
+        assertFalse(String.join("\n", p.warnings()).contains("spaas/"), p.warnings().toString());
+        assertTrue(str(p.oldCaddyfile()).contains("import spaas/sites.caddy"), "kopija ostaje doslovna");
+    }
+
+    @Test
+    void takeoverClearsExternalMode() throws Exception {
+        external();
+        net.slavus.spaas.caddy.EdgeCaddyState.setUserDomains(java.util.Set.of("a.example.com"));
+        CaddyTakeover t = takeover();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("ok", s.status(), s.log());
+        JGitStore r = remote();
+        ClusterConfig c = net.slavus.spaas.change.ClusterState.load(r).cluster();
+        assertFalse(c.externalCaddy());
+        assertTrue(c.caddy().takenOver());
+        assertFalse(str(r.read("cluster.yml").orElseThrow()).contains("external"));
+        assertTrue(r.read("caddy/external/sites.caddy").isEmpty());
+        assertTrue(r.read("caddy/external/global.caddy").isEmpty());
+        String caddyfile = str(r.read("caddy/Caddyfile").orElseThrow());
+        assertTrue(caddyfile.contains("# --- ručno ---"), caddyfile);
+        assertTrue(caddyfile.contains("spaas.test.local"), caddyfile);
+        assertTrue(caddyfile.contains("acme") || caddyfile.contains("email"), "cijeli Caddyfile: " + caddyfile);
+        assertArrayEquals(r.read("caddy/Caddyfile").orElseThrow(),
+                node.read(BASE + "/caddy/conf/Caddyfile").orElseThrow());
+        assertEquals(java.util.Set.of(), net.slavus.spaas.caddy.EdgeCaddyState.userDomains());
+    }
+
+    @Test
+    void failedTakeoverKeepsExternalMode() throws Exception {
+        node.when("--resolve a.example.com", new ExecResult(0, "000", ""));
+        external();
+        net.slavus.spaas.caddy.EdgeCaddyState.setUserDomains(java.util.Set.of("a.example.com"));
+        CaddyTakeover t = takeover();
+        String before = store.head();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("rolled-back", s.status(), s.log());
+        assertEquals(before, remote().head());
+        assertTrue(net.slavus.spaas.change.ClusterState.load(store).cluster().externalCaddy());
+        assertEquals(java.util.Set.of("a.example.com"), net.slavus.spaas.caddy.EdgeCaddyState.userDomains());
+        assertTrue(str(node.read("/opt/old/conf/spaas/sites.caddy").orElseThrow()).contains("stari"));
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    /** Vlastiti image bez „caddy“ u imenu i direktorij koji bi inače bio spaasov: kontejner određuje cluster.yml. */
+    @Test
+    void takeoverFindsConfiguredContainerWithCustomImage() throws Exception {
+        external();
+        node.seed(BASE + "/caddy/conf/Caddyfile", "a.example.com {\n\trespond ok\n}\n"
+                .getBytes(StandardCharsets.UTF_8));
+        ContainerInfo own = new ContainerInfo("id1", "old-proxy-1", "proxy", "registry.example.hr/moj-proxy:3",
+                "running", List.of(), List.of("bind:" + BASE + "/caddy/conf:/etc/caddy"), List.of("edge", "web"));
+        ProxyInfo other = new ProxyInfo("drugi", null, "caddy:2", "/opt/x", List.of());
+        DiscoveryReport r = new DiscoveryReport("Debian", "29", List.of(new ComposeProjectInfo("proxy",
+                BASE + "/caddy", List.of(BASE + "/caddy/compose.yml"), List.of(own))), List.of(), List.of(),
+                List.of(other), Map.of(), 0, -1, "none", List.of(), List.of());
+
+        CaddyTakeover.TakeoverPlan p = takeover().plan(r);
+
+        assertEquals("old-proxy-1", p.old().container());
+        assertEquals("proxy", p.old().project());
+        assertEquals("spaas-caddy", p.dir());
+        assertEquals(List.of("web"), p.networks());
+    }
+
+    @Test
+    void takeoverHoldsTheGateway() throws Exception {
+        var ops = new net.slavus.spaas.node.NodeOps();
+        ops.requestWait = Duration.ofMillis(1);
+        ops.claim("edge", "drugi posao");
+        CaddyTakeover t = takeover().holding(ops);
+        assertThrows(net.slavus.spaas.node.NodeBusyException.class, () -> t.start("edge", "ana"));
+        assertThrows(net.slavus.spaas.node.NodeBusyException.class, () -> t.start("edge", "ana"));
+    }
 }

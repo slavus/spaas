@@ -1206,6 +1206,7 @@
 			"USER_DISABLED": "该用户已停用。",
 			"USER_EXISTS": "该用户已存在。",
 			"USER_NOT_FOUND": "该用户不存在。",
+			"USER_ROUTE_TO_SERVICE": "您的 Caddyfile 仍指向该服务；请删除该块，然后重新转换。",
 			"USE_MOVE": "请使用迁移功能更改节点。",
 			"USE_POST_SERVICES": "请使用新建服务向导创建新服务。",
 			"VERIFY_RUNNING": "恢复验证正在进行中。",
