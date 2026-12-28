@@ -49,7 +49,11 @@ public final class EdgeCaddyState {
      * ne čita edge, jer bi vidjela napola zapisane datoteke.
      */
     public static boolean busy(String basePath, String dir) {
-        ReentrantLock l = LOCKS.get(basePath + "/" + dir);
+        return busy(basePath + "/" + dir);
+    }
+
+    static boolean busy(String root) {
+        ReentrantLock l = LOCKS.get(root);
         return l != null && l.isLocked();
     }
 

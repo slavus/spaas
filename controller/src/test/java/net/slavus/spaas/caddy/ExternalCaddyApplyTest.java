@@ -158,25 +158,89 @@ class ExternalCaddyApplyTest {
     }
 
     @Test
-    void symlinkedSpaasDirIsRefused() {
-        RecordingExecutor ex = new RecordingExecutor().when(c -> c.contains("! -L " + FakeUserCaddy.CONF + "/spaas"),
-                () -> new ExecResult(1, "", ""));
+    void refusedDirectoryWritesNothing() {
+        RecordingExecutor ex = new RecordingExecutor().when(c -> c.startsWith("op="), () -> new ExecResult(45, "", ""));
         FakeUserCaddy u = new FakeUserCaddy(ex).enabled();
         DeployResult r = new CaddyApplier().apply(u.ex, "n1", "/apps", TARGET, sites("a.test.local"), Map.of(), true);
         assertFalse(r.ok());
         assertEquals(List.of(), u.ex.writes());
+        assertTrue(u.ex.commands().stream().noneMatch(c -> c.contains("caddy reload")));
     }
 
     @Test
-    void proxySecretIsPrivateToTheCaddyUser() {
-        StringBuilder log = new StringBuilder();
-        ExternalCaddyApplier.writeSecret(user.ex, FakeUserCaddy.CONF + "/spaas", 1000,
-                java.util.Optional.of("s3cr3t-proxy".getBytes(StandardCharsets.UTF_8)));
-        RecordingExecutor.Event w = user.ex.writes().get(0);
-        assertEquals(DIR + "proxy.secret", w.path());
-        assertEquals("0600", w.mode());
-        assertTrue(user.ex.commands().contains("chown -h 1000 " + DIR + "proxy.secret"), user.ex.commands().toString());
-        assertTrue(user.ex.commands().stream().noneMatch(c -> c.contains("s3cr3t")), log.toString());
+    void proxySecretIsPrivateToTheCaddyUser() throws Exception {
+        var field = net.slavus.spaas.auth.ProxySecret.class.getDeclaredField("forCaddy");
+        field.setAccessible(true);
+        Object before = field.get(null);
+        field.set(null, "s3cr3t-proxy".getBytes(StandardCharsets.UTF_8));
+        try {
+            DeployResult r = apply(sites("a.test.local"));
+            assertTrue(r.ok(), r.error());
+            assertEquals("s3cr3t-proxy", new String(user.file("proxy.secret"), StandardCharsets.UTF_8));
+            assertEquals("0600", user.ex.writes().stream().filter(w -> w.path().equals(DIR + "proxy.secret"))
+                    .findFirst().orElseThrow().mode());
+            assertTrue(user.ex.commands().stream().anyMatch(c -> c.contains("name=proxy.secret mode=0600 uid=1000 ")));
+            assertTrue(user.ex.commands().stream().noneMatch(c -> c.contains("s3cr3t")));
+            assertFalse(r.log().contains("s3cr3t"));
+        } finally {
+            field.set(null, before);
+        }
+    }
+
+    @Test
+    void foreignContentIsNeverWrittenBack() {
+        // npr. datoteka gatewaya podmetnuta u spaas/ iz kontejnera
+        user.ex.seed(DIR + "sites.caddy", "root:$6$hash:1::\n".getBytes(StandardCharsets.UTF_8));
+        user.userError = "/etc/caddy/Caddyfile:7";
+        assertFalse(apply(sites("a.test.local")).ok());
+        assertTrue(user.ex.writes().stream().noneMatch(w -> new String(w.content(), StandardCharsets.UTF_8)
+                .contains("hash")));
+        assertArrayEquals(CaddyfileRenderer.emptyExternal(), user.file("sites.caddy"));
+    }
+
+    @Test
+    void duplicateInUserFileKeepsSpaasRoutes() {
+        assertTrue(apply(sites("a.test.local", "b.test.local")).ok());
+        user.sites.addAll(List.of("x.example.hr", "x.example.hr"));
+        DeployResult r = apply(sites("a.test.local", "b.test.local", "c.test.local"));
+        assertFalse(r.ok());
+        assertTrue(r.error().startsWith("Greška je u tvom Caddyfileu"), r.error());
+        assertEquals(List.of("a.test.local", "b.test.local"), user.spaasDomains());
+        assertEquals(Set.of(), EdgeCaddyState.userDomains());
+    }
+
+    @Test
+    void conflictInOldFilesDropsOnlyThatSite() {
+        assertTrue(apply(sites("a.test.local", "b.test.local")).ok());
+        user.sites.add("b.test.local");
+        DeployResult r = apply(sites("a.test.local", FakeUserCaddy.BROKEN));
+        assertFalse(r.ok());
+        assertEquals(List.of("a.test.local"), user.spaasDomains());
+    }
+
+    @Test
+    void failedReloadDoesNotRestoreTheConflict() {
+        assertTrue(apply(sites("a.test.local", "b.test.local")).ok());
+        user.sites.add("b.test.local");
+        user.reloadFails = true;
+        assertFalse(apply(sites("a.test.local", "b.test.local", "c.test.local")).ok());
+        assertEquals(List.of("a.test.local"), user.spaasDomains());
+    }
+
+    @Test
+    void droppedConnectionIsRepairedByTheNextApply() {
+        assertTrue(apply(sites("a.test.local")).ok());
+        user.beforeValidate = () -> {
+            user.dropWrites = true;
+            throw new IllegalStateException("veza prekinuta");
+        };
+        DeployResult r = apply(sites("a.test.local", "b.test.local"));
+        assertFalse(r.ok());
+        assertTrue(r.error().contains("vraćanje prijašnjih datoteka nije uspjelo"), r.error());
+        user.beforeValidate = () -> {};
+        user.dropWrites = false;
+        assertTrue(apply(sites("a.test.local", "b.test.local")).ok());
+        assertEquals(List.of("a.test.local", "b.test.local"), user.spaasDomains());
     }
 
     @Test

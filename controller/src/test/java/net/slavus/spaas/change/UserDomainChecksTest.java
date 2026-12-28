@@ -296,4 +296,49 @@ class UserDomainChecksTest {
         watcher().sync();
         assertEquals(List.of("spaas.test.local", "shop.test.local"), user.spaasDomains());
     }
+
+    @Test
+    void refusedSaveDoesNotHideTheConflict() throws Exception {
+        pushService("aplikacija", "app.test.local");
+        watcher().sync();
+        assertEquals(List.of("spaas.test.local", "app.test.local"), user.spaasDomains());
+        user.sites.add("app.test.local");
+        assertThrows(ValidationException.class, () -> changes().save(request("trgovina", "shop.test.local", true)));
+        watcher().sync();
+        assertEquals(List.of("spaas.test.local"), user.spaasDomains());
+
+        // isto za vraćanje rute: spremanje bez primjene ne smije potrošiti promjenu
+        user.sites.remove("app.test.local");
+        changes().save(request("druga", "druga.test.local", false));
+        watcher().sync();
+        assertTrue(user.spaasDomains().contains("app.test.local"), user.spaasDomains().toString());
+    }
+
+    @Test
+    void applyDuringRefreshDoesNotTurnOwnDomainIntoUsers() {
+        ClusterState state = ClusterState.load(store);
+        user.beforeAdapt = () -> {
+            user.beforeAdapt = () -> {};
+            byte[] next = (new String(user.file("sites.caddy"), StandardCharsets.UTF_8)
+                    + "\nnova.test.local {\n\treverse_proxy x-web-1:80\n}\n").getBytes(StandardCharsets.UTF_8);
+            assertTrue(new CaddyApplier().apply(user.ex, "edge", state.nodes().get("edge").basePath(),
+                    state.cluster().caddyTarget(), next, Map.of(), true).ok());
+        };
+        net.slavus.spaas.caddy.ExternalCaddyDomains.refresh(store, executors(), applyState);
+        assertFalse(EdgeCaddyState.userDomains().contains("nova.test.local"));
+        net.slavus.spaas.caddy.ExternalCaddyDomains.refresh(store, executors(), applyState);
+        assertTrue(EdgeCaddyState.userDomains().contains("shop.test.local"));
+        assertFalse(EdgeCaddyState.userDomains().contains("nova.test.local"));
+    }
+
+    @Test
+    void conflictOfAnotherServiceIsNotThisServicesError() throws Exception {
+        pushService("prva", "prva.test.local");
+        pushService("druga", "druga.test.local");
+        watcher().sync();
+        user.sites.addAll(List.of("prva.test.local", "druga.test.local"));
+        ChangeResult r = changes().save(request("aplikacija", "app.test.local", true));
+        assertTrue(r.applied(), r.applyError());
+        assertEquals(List.of("spaas.test.local", "app.test.local"), user.spaasDomains());
+    }
 }

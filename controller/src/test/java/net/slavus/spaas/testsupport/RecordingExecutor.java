@@ -31,6 +31,8 @@ public final class RecordingExecutor implements NodeExecutor {
 
     // dretveno sigurno: tokovi (npr. LogStreams) zovu exec/stream iz drugih niti dok test čita commands()
     private final List<Event> events = new CopyOnWriteArrayList<>();
+    private final List<Map.Entry<Predicate<String>, java.util.function.BiFunction<String, byte[], ExecResult>>>
+            stdinRules = new CopyOnWriteArrayList<>();
     private final List<Rule> rules = new CopyOnWriteArrayList<>();
     private final Map<String, byte[]> files = Collections.synchronizedMap(new HashMap<>());
     private final List<String> reads = new CopyOnWriteArrayList<>();
@@ -58,6 +60,13 @@ public final class RecordingExecutor implements NodeExecutor {
     /** Općenito pravilo; {@code Supplier} omogućuje različite odgovore pri ponovljenim pozivima. */
     public RecordingExecutor when(Predicate<String> match, Supplier<ExecResult> result) {
         rules.add(new Rule(match, result));
+        return this;
+    }
+
+    /** Kao {@link #when(Predicate, Supplier)}, uz naredbu i njezin stdin. */
+    public RecordingExecutor whenStdin(Predicate<String> match,
+            java.util.function.BiFunction<String, byte[], ExecResult> result) {
+        stdinRules.add(Map.entry(match, result));
         return this;
     }
 
@@ -132,6 +141,9 @@ public final class RecordingExecutor implements NodeExecutor {
             if (r.match().test(command)) {
                 return r.result().get();
             }
+        }
+        for (var r : stdinRules) {
+            if (r.getKey().test(command)) return r.getValue().apply(command, stdin);
         }
         if (strict) {
             unknown.add(command);

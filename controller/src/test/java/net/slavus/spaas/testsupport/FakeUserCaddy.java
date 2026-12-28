@@ -24,7 +24,16 @@ public final class FakeUserCaddy {
     /** Tajna iz korisnikova Caddyfilea: Caddy je citira u svakoj grešci. */
     public static final String SECRET = "tajna-iz-caddyfilea";
 
+    private static final java.util.regex.Pattern SPAAS_DIR = java.util.regex.Pattern.compile(
+            "^op=(read|write) conf=(\\S+) name=([a-z.]+)(?: mode=([0-7]+) uid=(\\d*))?");
+
     public final RecordingExecutor ex;
+    /** Izvodi se prije svakog {@code caddy adapt} (npr. primjena koja se dogodi usred čitanja). */
+    public volatile Runnable beforeAdapt = () -> {};
+    /** Izvodi se prije svakog {@code caddy validate}. */
+    public volatile Runnable beforeValidate = () -> {};
+    /** Zapis u {@code spaas/} baca (prekinuta veza). */
+    public volatile boolean dropWrites;
     /** Stranice korisnikova Caddyfilea na disku. */
     public final List<String> sites = new ArrayList<>(List.of("moja.example.hr"));
     /** Dodatni JSON ruta (npr. upstreami za usklađivanje), ubačen u {@code apps.http}. */
@@ -51,8 +60,15 @@ public final class FakeUserCaddy {
         this.ex = ex;
         ex.when(c -> c.startsWith("docker inspect --type container"), this::inspect);
         ex.when(c -> c.startsWith("stat -c %u /proc/"), () -> ok("1000\n"));
-        ex.when(c -> c.contains(" caddy adapt "), () -> check(true));
-        ex.when(c -> c.contains(" caddy validate "), () -> check(false));
+        ex.whenStdin(c -> SPAAS_DIR.matcher(c).find(), this::spaasDir);
+        ex.when(c -> c.contains(" caddy adapt "), () -> {
+            beforeAdapt.run();
+            return check(true);
+        });
+        ex.when(c -> c.contains(" caddy validate "), () -> {
+            beforeValidate.run();
+            return check(false);
+        });
         ex.when(c -> c.contains(" caddy reload "), () -> {
             ExecResult r = check(true);
             if (!r.ok()) return r;
@@ -62,6 +78,20 @@ public final class FakeUserCaddy {
         });
         ex.when(c -> c.contains("127.0.0.1:2019/config/"), () -> adminUp ? ok(running()) : error("refused " + SECRET));
         loaded = null;
+    }
+
+    /** Čitanje i zapis {@code SpaasDir}; zapis je i događaj u {@code writes()}. */
+    private ExecResult spaasDir(String command, byte[] stdin) {
+        var m = SPAAS_DIR.matcher(command);
+        if (!m.find()) throw new AssertionError(command);
+        String path = m.group(2) + "/spaas/" + m.group(3);
+        if (dropWrites && m.group(1).equals("write")) throw new IllegalStateException("veza prekinuta");
+        if (m.group(1).equals("write")) {
+            ex.write(path, stdin, m.group(4));
+            return ok("");
+        }
+        byte[] f = ex.paths().contains(path) ? ex.peek(path) : null;
+        return f == null ? new ExecResult(44, "", "") : ok(new String(f, StandardCharsets.UTF_8));
     }
 
     /** spaas datoteke kakve ostavi uključivanje, učitane u Caddy. */

@@ -276,6 +276,15 @@ public final class ChangeChecks {
         return userDomain(spec.domain());
     }
 
+    /** Poruka kad je zadnja primjena na korisnikov Caddy izostavila baš {@code domain}; inače null. */
+    public static String omitted(ClusterConfig c, String domain) {
+        if (!c.externalCaddy() || domain == null
+                || !EdgeCaddyState.omitted().contains(domain.toLowerCase(java.util.Locale.ROOT))) {
+            return null;
+        }
+        return "Ruta za " + domain + " nije primijenjena: tu domenu već ima tvoj Caddyfile";
+    }
+
     /** {@value #USER_DOMAIN} kad korisnikov Caddyfile ima stranicu za {@code domain}, inače null. */
     public static Violation userDomain(String domain) {
         if (!EdgeCaddyState.userDomains().contains(domain.toLowerCase(java.util.Locale.ROOT))) return null;

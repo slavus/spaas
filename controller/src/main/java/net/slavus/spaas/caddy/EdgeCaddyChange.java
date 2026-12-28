@@ -145,8 +145,7 @@ public final class EdgeCaddyChange {
         if (err != null) {
             return applyState.edgeFirewallPending() ? err + "; vatrozid gatewaya čeka primjenu nakon Caddyja" : err;
         }
-        // korisnikov Caddy: napomena je upravo izostavljena domena
-        String skipped = l4Required || state.cluster().externalCaddy() ? notice[0] : null;
+        String skipped = l4Required ? notice[0] : null;
         if (!applyState.edgeFirewallPending()) return skipped;
         String edgeName = state.cluster().edgeNode();
         try (NodeExecutor ex = executors.forNode(edgeName)) {

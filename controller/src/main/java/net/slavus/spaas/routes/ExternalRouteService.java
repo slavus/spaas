@@ -415,7 +415,7 @@ public class ExternalRouteService {
         PortCheck ports = route.isL4() ? portCheck(edgeName, name, route) : new PortCheck(List.of(), List.of());
         List<String> inUse = ports.warnings();
         // prije RepoLocka: domene koje već ima korisnikov Caddyfile
-        net.slavus.spaas.caddy.ExternalCaddyDomains.refreshQuietly(git, executors);
+        net.slavus.spaas.caddy.ExternalCaddyDomains.refresh(git, executors, applyState);
         return nodeOps.hold(edgeName, "primjena vanjske rute " + name, () -> RepoLock.run(() -> {
             String oldHead = sync(author);
             if (!Objects.equals(oldHead, req.expectedHead())) throw new ConflictException(oldHead);
@@ -478,6 +478,7 @@ public class ExternalRouteService {
             audit.record(author, AUDIT_ROUTE, name + " " + (route.isL4() ? route.listen() + "/" + route.kind()
                     : route.domain()));
             String err = edgeCaddy.apply(next, r, next.caddyConfFiles(), fw, route.isL4());
+            if (err == null) err = ChangeChecks.omitted(next.cluster(), route.domain());
             return new Saved(commit, err == null, err, warnings);
         }));
     }

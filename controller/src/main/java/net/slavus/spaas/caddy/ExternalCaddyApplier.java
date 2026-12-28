@@ -1,10 +1,5 @@
 package net.slavus.spaas.caddy;
 
-import static net.slavus.spaas.deploy.ComposeCmd.quote;
-
-import java.time.Duration;
-import java.util.Arrays;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -24,7 +19,6 @@ final class ExternalCaddyApplier {
     static final String GLOBAL = "global.caddy";
     static final String SECRET = "proxy.secret";
     static final String USER_ERROR = "Greška je u tvom Caddyfileu";
-    private static final Duration TIMEOUT = Duration.ofSeconds(60);
 
     private ExternalCaddyApplier() {}
 
@@ -53,104 +47,117 @@ final class ExternalCaddyApplier {
         if (f.hostNetwork() || network != null && !f.networks().contains(network)) {
             throw new IllegalStateException(who + " nije na Docker mreži " + network + " (dodaj je u njegov compose)");
         }
-        return f.confHostDir() + "/spaas";
+        return f.confHostDir() + "/" + SpaasDir.NAME;
     }
 
     private static DeployResult applyChecked(NodeExecutor ex, CaddyTarget target, byte[] sites, Set<String> omitted,
             StringBuilder log) {
         ExternalCaddy.Facts f = ExternalCaddy.inspect(ex, target.container());
-        String dir = directory(f, target.network());
-        log.append("Caddy ").append(f.container()).append(", datoteke u ").append(dir).append('\n');
-        makeDirectory(ex, dir);
-        String sitesFile = dir + "/" + SITES;
-        String globalFile = dir + "/" + GLOBAL;
-        // import datoteke koje nema ruši korisnikov Caddy, pa je „prije“ u najmanju ruku prazna datoteka
-        byte[] oldSites = ex.read(sitesFile).orElse(CaddyfileRenderer.emptyExternal());
-        byte[] oldGlobal = ex.read(globalFile).orElse(CaddyfileRenderer.emptyExternal());
+        log.append("Caddy ").append(f.container()).append(", datoteke u ").append(directory(f, target.network()))
+                .append('\n');
+        byte[] oldSites = previous(ex, f, SITES);
+        byte[] oldGlobal = previous(ex, f, GLOBAL);
         byte[] global = CaddyfileRenderer.emptyExternal();
-        byte[] next = sites;
-        for (String d : CaddyfileRenderer.siteDomains(next)) {
-            if (EdgeCaddyState.userDomains().contains(d)) {
-                next = CaddyfileRenderer.withoutSite(next, d);
+        byte[] rendered = sites;
+        for (String d : EdgeCaddyState.userDomains()) {
+            if (CaddyfileRenderer.siteDomains(rendered).contains(d)) {
+                rendered = CaddyfileRenderer.withoutSite(rendered, d);
                 omitted.add(d);
             }
+            oldSites = without(oldSites, d);
         }
         Set<String> fresh = new TreeSet<>();
         try {
-            writeSecret(ex, dir, f.uid(), ProxySecret.forCaddy());
-            ex.write(globalFile, global, "0644");
-            ex.write(sitesFile, next, "0644");
+            Optional<byte[]> secret = ProxySecret.forCaddy();
+            if (secret.isPresent()) SpaasDir.write(ex, f.confHostDir(), SECRET, secret.get(), "0600", f.uid());
+            write(ex, f, GLOBAL, global);
+            write(ex, f, SITES, rendered);
             while (true) {
                 try {
                     ExternalCaddy.validate(ex, f);
                     break;
                 } catch (ExternalCaddyException e) {
                     String d = e.ambiguousDomain();
-                    if (d == null || !CaddyfileRenderer.siteDomains(next).contains(d)) throw e;
-                    EdgeCaddyState.addUserDomain(d);
-                    omitted.add(d);
+                    if (d == null || !CaddyfileRenderer.siteDomains(rendered).contains(d)) throw e;
                     fresh.add(d);
-                    next = CaddyfileRenderer.withoutSite(next, d);
-                    ex.write(sitesFile, next, "0644");
+                    rendered = CaddyfileRenderer.withoutSite(rendered, d);
+                    oldSites = without(oldSites, d);
+                    write(ex, f, SITES, rendered);
                     log.append("domenu ").append(d).append(" već ima korisnikov Caddyfile; izostavljena\n");
                 }
             }
+            // tek ispravna konfiguracija potvrđuje da je sukob bio s korisnikovom stranicom
+            fresh.forEach(EdgeCaddyState::addUserDomain);
+            omitted.addAll(fresh);
             log.append("caddy validate: u redu\n");
             ExternalCaddy.reload(ex, f);
             log.append("caddy reload: u redu\n");
         } catch (RuntimeException e) {
             log.append(message(e)).append('\n');
-            return new DeployResult(false, log.toString(),
-                    restore(ex, f, sitesFile, oldSites, globalFile, oldGlobal, e, log));
+            return new DeployResult(false, log.toString(), restore(ex, f, oldSites, oldGlobal, e, log));
         }
         String notice = fresh.isEmpty() ? "" : "Tvoj Caddyfile već ima stranicu za " + String.join(", ", fresh)
                 + ", pa spaas za nju ne primjenjuje rutu; ostale rute su primijenjene";
-        return new DeployResult(true, log.toString(), notice, Map.of(SITES, CaddyApplier.sha256(next), GLOBAL,
+        return new DeployResult(true, log.toString(), notice, Map.of(SITES, CaddyApplier.sha256(rendered), GLOBAL,
                 CaddyApplier.sha256(global)));
     }
 
-    /** Vraća prijašnje datoteke; poruka razlikuje grešku u korisnikovu Caddyfileu od greške u spaasovoj promjeni. */
-    private static String restore(NodeExecutor ex, ExternalCaddy.Facts f, String sitesFile, byte[] oldSites,
-            String globalFile, byte[] oldGlobal, RuntimeException cause, StringBuilder log) {
+    /**
+     * Prijašnja datoteka za povratak. Bez nje korisnikov import pada, pa je najmanje što ostaje prazna datoteka; sadržaj
+     * bez spaasova zaglavlja nije naš i ne vraća se.
+     */
+    private static byte[] previous(NodeExecutor ex, ExternalCaddy.Facts f, String name) {
+        byte[] empty = CaddyfileRenderer.emptyExternal();
         try {
-            ex.write(sitesFile, oldSites, "0644");
-            ex.write(globalFile, oldGlobal, "0644");
+            return SpaasDir.read(ex, f.confHostDir(), name).filter(CaddyfileRenderer::isExternal).orElse(empty);
+        } catch (IllegalStateException e) {
+            return empty; // npr. simbolička veza: zapis je zamjenjuje
+        }
+    }
+
+    private static byte[] without(byte[] sites, String domain) {
+        return CaddyfileRenderer.siteDomains(sites).contains(domain) ? CaddyfileRenderer.withoutSite(sites, domain)
+                : sites;
+    }
+
+    private static void write(NodeExecutor ex, ExternalCaddy.Facts f, String name, byte[] content) {
+        SpaasDir.write(ex, f.confHostDir(), name, content, "0644", null);
+    }
+
+    /**
+     * Vraća prijašnje datoteke (bez stranica koje već ima korisnik) i provjerava da korisnikov Caddy s njima može krenuti.
+     * Poruka razlikuje grešku u korisnikovu Caddyfileu od greške u spaasovoj promjeni.
+     */
+    private static String restore(NodeExecutor ex, ExternalCaddy.Facts f, byte[] oldSites, byte[] oldGlobal,
+            RuntimeException cause, StringBuilder log) {
+        try {
+            byte[] sites = oldSites;
+            write(ex, f, SITES, sites);
+            write(ex, f, GLOBAL, oldGlobal);
             log.append("vraćene prijašnje datoteke\n");
-            boolean validation = cause instanceof ExternalCaddyException e
-                    && e.step() == ExternalCaddyException.Step.VALIDATE;
-            if (!validation) return message(cause);
-            try {
-                ExternalCaddy.validate(ex, f);
-                return message(cause);
-            } catch (ExternalCaddyException old) {
-                boolean ours = old.ambiguousDomain() != null || old.file() != null && old.file().startsWith("spaas/");
-                if (!ours) return USER_ERROR + ": " + message(old);
-                // ni prijašnje datoteke nisu ispravne: s praznima korisnikov Caddy barem može ponovno krenuti
-                ex.write(sitesFile, CaddyfileRenderer.emptyExternal(), "0644");
-                ex.write(globalFile, CaddyfileRenderer.emptyExternal(), "0644");
-                log.append("ni prijašnje datoteke nisu ispravne; upisane su prazne\n");
-                return message(cause);
+            while (true) {
+                try {
+                    ExternalCaddy.validate(ex, f);
+                    return message(cause);
+                } catch (ExternalCaddyException old) {
+                    String d = old.ambiguousDomain();
+                    if (d != null && CaddyfileRenderer.siteDomains(sites).contains(d)) {
+                        sites = CaddyfileRenderer.withoutSite(sites, d);
+                        write(ex, f, SITES, sites);
+                        continue;
+                    }
+                    if (old.file() == null || !old.file().startsWith(SpaasDir.NAME + "/")) {
+                        return USER_ERROR + ": " + message(old);
+                    }
+                    // ni prijašnje datoteke nisu ispravne: s praznima korisnikov Caddy barem može ponovno krenuti
+                    write(ex, f, SITES, CaddyfileRenderer.emptyExternal());
+                    write(ex, f, GLOBAL, CaddyfileRenderer.emptyExternal());
+                    log.append("ni prijašnje datoteke nisu ispravne; upisane su prazne\n");
+                    return message(cause);
+                }
             }
         } catch (RuntimeException e) {
             return message(cause) + "; vraćanje prijašnjih datoteka nije uspjelo: " + message(e);
-        }
-    }
-
-    /** Korisnikov kontejner može pisati u svoj direktorij: {@code spaas} kao simbolička veza vodila bi drugamo. */
-    static void makeDirectory(NodeExecutor ex, String dir) {
-        if (!ex.exec("[ ! -L " + quote(dir) + " ] && mkdir -p " + quote(dir), TIMEOUT).ok()) {
-            throw new IllegalStateException("Direktorij " + dir + " nije moguće stvoriti ili je simbolička veza");
-        }
-    }
-
-    /** Tajna proxyja čitljiva samo procesu Caddyja ({@code uid}). */
-    static void writeSecret(NodeExecutor ex, String dir, int uid, Optional<byte[]> secret) {
-        if (secret.isEmpty()) return;
-        String path = dir + "/" + SECRET;
-        Optional<byte[]> before = ex.read(path);
-        if (before.isEmpty() || !Arrays.equals(before.get(), secret.get())) ex.write(path, secret.get(), "0600");
-        if (!ex.exec("chown -h " + uid + " " + quote(path), TIMEOUT).ok()) {
-            throw new IllegalStateException("Vlasnik datoteke " + path + " nije postavljen");
         }
     }
 

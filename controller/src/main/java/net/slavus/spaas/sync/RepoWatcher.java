@@ -435,7 +435,7 @@ public class RepoWatcher {
     public void sync() {
         List<String> applied = new ArrayList<>();
         // prije RepoLocka: korisnikov Caddyfile se mijenja mimo gita, pa sukob domena nastaje i nestaje bez promjene ovdje
-        if (net.slavus.spaas.caddy.ExternalCaddyDomains.changed(git, executors)) applyState.setCaddyPending(true);
+        net.slavus.spaas.caddy.ExternalCaddyDomains.refresh(git, executors, applyState);
         RepoLock.run(() -> {
             try {
                 beforeSync.run();

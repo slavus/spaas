@@ -157,7 +157,7 @@ public class ChangeService {
             if (!ports.isEmpty()) throw new ValidationException(ports);
         }
         // prije RepoLocka: domene koje već ima korisnikov Caddyfile
-        ExternalCaddyDomains.refreshQuietly(git, executors);
+        ExternalCaddyDomains.refresh(git, executors, applyState);
         String node = r.apply() && r.spec() != null ? r.spec().node() : null;
         Saved saved = node == null ? RepoLock.run(() -> doSave(r, manualEdit))
                 : nodeOps.hold(node, "primjena servisa " + r.service(), () -> RepoLock.run(() -> doSave(r, manualEdit)));
@@ -394,10 +394,8 @@ public class ChangeService {
             if (applyError == null) {
                 applyState.caddyApplied(ChangeChecks.routeOwners(routable, routes));
                 // Caddy bez L4 modula: HTTP je primijenjen, a L4 zapisi ovog servisa čekaju nadogradnju Caddyja
-                // korisnikov Caddy: napomena je izostavljena domena
-                if (notice[0] != null && (!spec.l4Entries().isEmpty() || state.cluster().externalCaddy())) {
-                    applyError = notice[0];
-                }
+                if (notice[0] != null && !spec.l4Entries().isEmpty()) applyError = notice[0];
+                if (applyError == null) applyError = ChangeChecks.omitted(state.cluster(), spec.domain());
             }
             applied = applyError == null;
             if (applied) {

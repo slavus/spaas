@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
@@ -23,12 +24,18 @@ public final class ExternalCaddyDomains {
 
     private ExternalCaddyDomains() {}
 
-    /** Čita domene; vraća domene spaasovih stranica koje su sada na disku. */
-    static List<String> refresh(NodeExecutor ex, CaddyTarget t) {
+    /**
+     * Čita domene; vraća domene spaasovih stranica koje su sada na disku. {@code root}: ključ brave primjene. Primjena
+     * koja je u međuvremenu promijenila datoteke poništava čitanje (vlastita nova domena izgledala bi kao korisnikova):
+     * prijašnje domene ostaju, a rezultat je null.
+     */
+    static List<String> refresh(NodeExecutor ex, String root, CaddyTarget t) {
+        long generation = EdgeCaddyState.generation();
+        if (EdgeCaddyState.busy(root)) return null;
         ExternalCaddy.Facts f = ExternalCaddy.inspect(ex, t.container());
-        String dir = ExternalCaddyApplier.directory(f, null);
-        List<String> own = ex.read(dir + "/" + ExternalCaddyApplier.SITES).map(CaddyfileRenderer::siteDomains)
-                .orElse(List.of());
+        ExternalCaddyApplier.directory(f, null);
+        List<String> own = SpaasDir.read(ex, f.confHostDir(), ExternalCaddyApplier.SITES)
+                .map(CaddyfileRenderer::siteDomains).orElse(List.of());
         Set<String> user = new TreeSet<>();
         try {
             user.addAll(ExternalCaddy.adapt(ex, f).hosts());
@@ -39,41 +46,41 @@ public final class ExternalCaddyDomains {
             user.addAll(EdgeCaddyState.userDomains());
             user.add(e.ambiguousDomain());
         }
+        if (EdgeCaddyState.busy(root) || EdgeCaddyState.generation() != generation) return null;
         EdgeCaddyState.setUserDomains(user);
         return own;
     }
 
-    /** Osvježava domene kad je način {@code external}; nikad ne baca. Pod RepoLockom ne radi ništa. */
-    public static void refreshQuietly(GitStore git, NodeExecutors executors) {
-        changed(git, executors);
-    }
-
     /**
-     * Osvježava domene i vraća treba li Caddy ponovno primijeniti: skup spaasovih domena koje drži korisnik se
-     * promijenio, ili (jednom nakon pokretanja kontrolera) na disku nedostaje stranica koju korisnik više nema.
+     * Osvježava domene kad je način {@code external}; nikad ne baca, a pod RepoLockom ne radi ništa. Kad se skup spaasovih
+     * domena koje drži korisnik promijenio, ili (jednom nakon pokretanja kontrolera) na disku nedostaje stranica koju
+     * korisnik više nema, Caddy ide na čekanje u {@code applyState}: tako ga primijeni watcher i kad pozivatelj odustane
+     * od svoje promjene.
      */
-    public static boolean changed(GitStore git, NodeExecutors executors) {
-        if (git == null || RepoLock.heldByCurrentThread()) return false;
+    public static void refresh(GitStore git, NodeExecutors executors, ApplyState applyState) {
+        if (git == null || RepoLock.heldByCurrentThread()) return;
         try {
             ClusterState state = RepoLock.run(() -> ClusterState.load(git));
             NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
-            if (!state.cluster().externalCaddy() || edge == null) return false;
+            if (!state.cluster().externalCaddy() || edge == null) return;
+            CaddyTarget target = state.cluster().caddyTarget();
             Set<String> wanted = wanted(state);
             boolean first = !EdgeCaddyState.userDomainsKnown();
             Set<String> before = held(wanted);
             List<String> own;
             try (NodeExecutor ex = executors.forNode(edge.name())) {
-                own = refresh(ex, state.cluster().caddyTarget());
+                own = refresh(ex, edge.basePath() + "/" + target.dir(), target);
             }
+            if (own == null) return;
             Set<String> after = held(wanted);
-            if (!first) return !before.equals(after);
             Set<String> missing = new HashSet<>(wanted);
             missing.removeAll(own);
             missing.removeAll(after);
-            return !missing.isEmpty() || own.stream().anyMatch(after::contains);
+            if (first ? !missing.isEmpty() || own.stream().anyMatch(after::contains) : !before.equals(after)) {
+                applyState.setCaddyPending(true);
+            }
         } catch (RuntimeException e) {
             LOG.infof("Domene korisnikova Caddyja nisu pročitane: %s", e.getMessage());
-            return false;
         }
     }
 
