@@ -103,8 +103,12 @@ public class ExternalCaddyService {
     }
 
     private String text(String path) {
-        return git.read(path).map(b -> BCRYPT.matcher(new String(b, StandardCharsets.UTF_8)).replaceAll("***"))
-                .orElse("");
+        return git.read(path).map(b -> maskHashes(new String(b, StandardCharsets.UTF_8))).orElse("");
+    }
+
+    /** Tekst bez hasheva lozinki ruta. */
+    public static String maskHashes(String text) {
+        return BCRYPT.matcher(text).replaceAll("***");
     }
 
     /** Uvjeti za {@code container} i zapreke u klasteru. */

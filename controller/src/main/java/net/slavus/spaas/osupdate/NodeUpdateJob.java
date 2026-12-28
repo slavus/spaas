@@ -145,9 +145,12 @@ public class NodeUpdateJob {
     /** Opcije ažuriranja jednog noda nakon zadanih vrijednosti; {@code window} samo za politiku window. */
     record Options(boolean backup, RebootPolicy reboot, RebootPolicy.Occurrence window, boolean dockerRestart) {}
 
-    /** Node i njegovi servisi iz jedne snimke repoa. */
+    /**
+     * Node i njegovi servisi iz jedne snimke repoa. {@code caddyRoot}: direktorij spaas Caddyja, {@code userCaddy}:
+     * kontejner korisnikova Caddyja; na gatewayu je postavljeno jedno, drugdje nijedno.
+     */
     private record Target(NodeConfig node, boolean rhel, boolean edge, boolean wgPeer, List<ServiceSpec> services,
-            String caddyRoot) {}
+            String caddyRoot, String userCaddy) {}
 
     /** Poslana naredba restarta: trenutak i {@code boot_id} prije (novi boot_id znači da se node restartao). */
     private record Reboot(Instant at, String bootIdBefore) {}
@@ -783,6 +786,12 @@ public class NodeUpdateJob {
                         + r.error());
                 s.ok("rade: " + String.join(", ", expected));
             }
+            if (t.userCaddy() != null) {
+                JobStep s = job.step(prefix + "Health check: Caddy");
+                DeployResult r = guarded(s, () -> deployer.waitRunning(ex, t.userCaddy()));
+                if (!r.ok()) throw fail(s, "caddy", "tvoj Caddy na gatewayu ne radi: " + r.error());
+                s.ok("kontejner " + t.userCaddy() + " radi");
+            }
             if (t.caddyRoot() != null && ex.read(t.caddyRoot() + "/compose.yml").isPresent()) {
                 JobStep s = job.step(prefix + "Health check: Caddy");
                 DeployResult r = guarded(s, () -> deployer.waitReady(ex, "docker compose -f "
@@ -984,11 +993,13 @@ public class NodeUpdateJob {
             boolean wg = git.read(RepoPaths.wgPeer(name)).isPresent();
             List<ServiceSpec> services = state.services().values().stream().filter(s -> name.equals(s.node()))
                     .toList();
-            String caddy = edge ? node.basePath() + "/" + state.cluster().caddyDir() : null;
-            return new Target(node, false, edge, wg, services, caddy);
+            boolean external = state.cluster().externalCaddy();
+            String user = edge && external ? state.cluster().caddyTarget().container() : null;
+            String caddy = edge && !external ? node.basePath() + "/" + state.cluster().caddyDir() : null;
+            return new Target(node, false, edge, wg, services, caddy, user);
         });
         return new Target(t.node(), OsUpdateStatusService.isRhel(t.node(), executors), t.edge(), t.wgPeer(),
-                t.services(), t.caddyRoot());
+                t.services(), t.caddyRoot(), t.userCaddy());
     }
 
     private static String composeCmd(Target t, ServiceSpec svc) {

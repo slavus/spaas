@@ -348,6 +348,22 @@ public final class ServiceDeployer {
         return waitReady(ex, cmd, expected, waitTimeout, new StringBuilder());
     }
 
+    /** Čeka da Docker javi da kontejner {@code container} (izvan spaasovih compose projekata) radi. */
+    public DeployResult waitRunning(NodeExecutor ex, String container) {
+        StringBuilder log = new StringBuilder();
+        Duration elapsed = Duration.ZERO;
+        while (true) {
+            ExecResult r = run(ex, "docker inspect --type container -f '{{.State.Running}}' " + quote(container), log);
+            if (r.ok() && r.stdout().strip().equals("true")) return new DeployResult(true, log.toString(), "");
+            if (elapsed.compareTo(waitTimeout) >= 0) {
+                return new DeployResult(false, log.toString(), "Istek vremena od " + waitTimeout.toSeconds()
+                        + " s: kontejner " + container + " ne radi");
+            }
+            sleeper.sleep(pollInterval);
+            elapsed = elapsed.plus(pollInterval);
+        }
+    }
+
     private DeployResult waitReady(NodeExecutor ex, String cmd, List<String> expected, Duration waitTimeout,
             StringBuilder log) {
         Duration elapsed = Duration.ZERO;

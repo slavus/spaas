@@ -67,4 +67,24 @@ class ProxySecretSyncTest {
                 ProxySecretSync.check(edge, ROOT, SECRET, pending::incrementAndGet));
         assertEquals(1, pending.get());
     }
+
+    /** Korisnikov Caddy ({@code caddy.mode: external}): tajna je u {@code spaas/} njegova direktorija. */
+    @Test
+    void changedProxySecretMarksPending() {
+        var user = new net.slavus.spaas.testsupport.FakeUserCaddy().enabled();
+        CaddyTarget target = new CaddyTarget("caddy", net.slavus.spaas.testsupport.FakeUserCaddy.NAME, "edge");
+        String file = net.slavus.spaas.testsupport.FakeUserCaddy.CONF + "/spaas/proxy.secret";
+        AtomicInteger pending = new AtomicInteger();
+        assertEquals(ProxySecretSync.Outcome.PENDING,
+                ProxySecretSync.checkExternal(user.ex, target, SECRET, pending::incrementAndGet));
+        user.ex.seed(file, "stara".getBytes(StandardCharsets.US_ASCII));
+        assertEquals(ProxySecretSync.Outcome.PENDING,
+                ProxySecretSync.checkExternal(user.ex, target, SECRET, pending::incrementAndGet));
+        assertEquals(2, pending.get());
+        user.ex.seed(file, SECRET);
+        assertEquals(ProxySecretSync.Outcome.UP_TO_DATE,
+                ProxySecretSync.checkExternal(user.ex, target, SECRET, pending::incrementAndGet));
+        assertEquals(2, pending.get());
+        assertTrue(user.ex.writes().isEmpty());
+    }
 }

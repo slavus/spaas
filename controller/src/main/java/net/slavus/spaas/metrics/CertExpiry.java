@@ -111,6 +111,11 @@ public class CertExpiry {
                 error = "gateway nije u repou";
                 return;
             }
+            if (state.cluster().externalCaddy()) {
+                notAfter = Map.of();
+                error = "istek certifikata nije dostupan: gateway koristi tvoj Caddy";
+                return;
+            }
             String compose = node.basePath() + "/" + state.cluster().caddyDir() + "/compose.yml";
             try (NodeExecutor ex = executors.forNode(edge)) {
                 if (!CaddyApplier.isSpaasCaddy(ex.read(compose).orElse(null))) {

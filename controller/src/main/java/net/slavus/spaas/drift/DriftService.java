@@ -207,9 +207,12 @@ public class DriftService {
     /** Prazno kad se HEAD promijenio za vrijeme čitanja (ništa nije upisano). */
     private Optional<List<Drift>> checkOnce() {
         NodeDrift nd = nodeDrift;
-        Start start = RepoLock.run(() -> new Start(ClusterState.load(git), git.head(), rowVersion.get(),
-                busy.generation(), nodeOps.generation(), git.read(RepoPaths.caddyfile()).orElse(null),
-                EdgeCaddyState.generation(), nd == null || nd.backup() == null ? 0 : nd.backup().installGeneration()));
+        Start start = RepoLock.run(() -> {
+            ClusterState s = ClusterState.load(git);
+            return new Start(s, git.head(), rowVersion.get(), busy.generation(), nodeOps.generation(),
+                    git.read(RepoPaths.caddyfile(s.cluster())).orElse(null), EdgeCaddyState.generation(),
+                    nd == null || nd.backup() == null ? 0 : nd.backup().installGeneration());
+        });
         ClusterState state = start.state();
         Set<String> skipped = new HashSet<>();
         state.services().forEach((svc, spec) -> {

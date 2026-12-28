@@ -22,7 +22,6 @@ final class SpaasDir {
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final long MAX_FILE = 4L * 1024 * 1024;
     private static final int MISSING = 44;
-    private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final String ENTER = "cd -P -- \"$conf\" && p=$(pwd -P) && [ ! -L " + NAME + " ] && "
             + "{ [ -d " + NAME + " ] || mkdir -m 0755 " + NAME + "; } && cd -P " + NAME
@@ -52,7 +51,7 @@ final class SpaasDir {
     /** Zapisuje datoteku ({@code uid}: vlasnik, null: korisnik veze); direktorij stvara ako ga nema. */
     static void write(NodeExecutor ex, String conf, String name, byte[] content, String mode, Integer uid) {
         byte[] random = new byte[16];
-        RANDOM.nextBytes(random);
+        new SecureRandom().nextBytes(random); // bez statičkog polja: native image bi zapekao sjeme
         ExecResult r = ex.exec("op=write conf=" + quote(conf) + " name=" + quote(name) + " mode=" + quote(mode)
                 + " uid=" + (uid == null ? "" : uid) + " tmp=.spaas-" + HexFormat.of().formatHex(random) + "; "
                 + ENTER + WRITE, content, TIMEOUT);

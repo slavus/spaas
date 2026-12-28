@@ -178,7 +178,10 @@ public class NetworkPreflight {
             if (name.equals(state.cluster().edgeNode())) {
                 // upstreami preko overlaya trebaju Caddy kojim spaas upravlja (spaja se na overlay)
                 String compose = node.basePath() + "/" + state.cluster().caddyDir() + "/compose.yml";
-                if (!net.slavus.spaas.caddy.CaddyApplier.isSpaasCaddy(ex.read(compose).orElse(null))) {
+                if (state.cluster().externalCaddy()) {
+                    blockers.add(new Problem(net.slavus.spaas.caddy.CaddyExternalException.CODE, name, "Gateway koristi"
+                            + " tvoj Caddy: Swarm traži Caddy kojim upravlja spaas"));
+                } else if (!net.slavus.spaas.caddy.CaddyApplier.isSpaasCaddy(ex.read(compose).orElse(null))) {
                     blockers.add(new Problem("CADDY_NOT_TAKEN_OVER", name, compose + " ne pokreće spaas Caddy: Swarm"
                             + " traži preuzet Caddy na gatewayu"));
                 }

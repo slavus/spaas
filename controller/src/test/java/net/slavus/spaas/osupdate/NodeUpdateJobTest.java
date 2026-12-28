@@ -402,4 +402,22 @@ class NodeUpdateJobTest {
         assertTrue(f.ops.busy("n1").isEmpty());
         assertNotNull(status.status("n1").status(), "stanje se osvježava nakon ažuriranja");
     }
+
+    /** Korisnikov Caddy: nakon restarta se čeka njegov kontejner, a compose spaas Caddyja se ne gleda. */
+    @Test
+    void osUpdateWaitsForUserContainer() {
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(f.store, f.store.head(),
+                java.util.Map.of("cluster.yml", (new String(f.store.read("cluster.yml").orElseThrow(),
+                        java.nio.charset.StandardCharsets.UTF_8) + "caddy:\n  takenOver: false\n  mode: external\n  container: moj-caddy\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(), "test", "test"));
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
+        f.node("edge").rebootRequiredAfterUpgrade = true;
+        f.node("edge").ex.when(c -> c.startsWith("docker inspect --type container") && c.contains("moj-caddy"),
+                () -> new net.slavus.spaas.node.ExecResult(0, checks.incrementAndGet() > 2 ? "true\n" : "false\n", ""));
+        Job.Snapshot s = f.await(svc.startUpdate("edge", new UpdateRequest(null, "if-needed", null), "admin"));
+        assertEquals(Job.OK, s.status(), s.log());
+        assertEquals("kontejner moj-caddy radi", step(s, "Health check: Caddy").detail());
+        assertEquals(3, checks.get());
+        assertTrue(f.node("edge").commands().stream().noneMatch(c -> c.contains("/caddy/compose.yml")));
+    }
 }

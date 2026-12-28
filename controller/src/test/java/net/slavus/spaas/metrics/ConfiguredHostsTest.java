@@ -194,4 +194,12 @@ class ConfiguredHostsTest {
         git.caddyfileAt.put("c2", "shop.example.com {\n\trespond \"x\"\n");
         assertEquals(4, hosts.domains().size(), "neispravan Caddyfile: zadnji poznati skup");
     }
+
+    @Test
+    void domainsFromExternalSites() {
+        FakeGit git = new FakeGit();
+        git.head = "c1";
+        git.conf.put("caddy/external/sites.caddy", "shop.example.com {\n\treverse_proxy shop-web-1:80\n}\n");
+        assertEquals(java.util.Set.of("shop.example.com"), new ConfiguredHosts(git).domains());
+    }
 }

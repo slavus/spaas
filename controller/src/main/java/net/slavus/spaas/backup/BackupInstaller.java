@@ -620,7 +620,8 @@ public class BackupInstaller {
      */
     private void ensureSpaasNode(NodeExecutor ex, NodeConfig node, ClusterConfig cluster, String agentUrl) {
         byte[] compose = resource(NODE_COMPOSE_RESOURCE);
-        boolean spaasCaddy = node.name().equals(cluster.edgeNode())
+        // uz korisnikov Caddy kolektor nema cilj, ni kad je na gatewayu ostao compose spaas Caddyja
+        boolean spaasCaddy = node.name().equals(cluster.edgeNode()) && !cluster.externalCaddy()
                 && CaddyApplier.isSpaasCaddy(ex.read(caddyCompose(node, cluster)).orElse(null));
         String envText = nodeEnv(node, cluster, spaasCaddy, metricsInterval, metricsDuInterval, agentUrl);
         byte[] env = envText.getBytes(StandardCharsets.UTF_8);
@@ -782,10 +783,10 @@ public class BackupInstaller {
 
     // ---- cilj kolektora na edgeu ----
 
-    /** Zadnji viđeni (edge, direktorij Caddyja, preuzet) iz cluster.yml; null do prvog čitanja. */
+    /** Zadnji viđeni (edge, direktorij Caddyja, preuzet, korisnikov) iz cluster.yml; null do prvog čitanja. */
     private volatile CollectorTarget collectorTarget;
 
-    private record CollectorTarget(String edge, String caddyDir, boolean takenOver) {}
+    private record CollectorTarget(String edge, String caddyDir, boolean takenOver, boolean external) {}
 
     /**
      * Nakon usklađivanja s remoteom ({@code RepoWatcher}) i periodično iz {@code MetricsCollector} (i bez remotea),
@@ -807,7 +808,8 @@ public class BackupInstaller {
             ClusterConfig c = git.read(RepoPaths.clusterYml())
                     .map(b -> RepoYaml.read(b, ClusterConfig.class)).orElse(null);
             if (c == null) return List.of();
-            now = new CollectorTarget(c.edgeNode(), c.caddyDir(), c.caddy() != null && c.caddy().takenOver());
+            now = new CollectorTarget(c.edgeNode(), c.caddyDir(), c.caddy() != null && c.caddy().takenOver(),
+                    c.externalCaddy());
         } catch (RuntimeException e) {
             LOG.debugf("cluster.yml za cilj kolektora nije pročitan: %s", message(e));
             return List.of();

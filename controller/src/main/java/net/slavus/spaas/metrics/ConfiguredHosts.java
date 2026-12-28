@@ -66,7 +66,8 @@ public class ConfiguredHosts implements Predicate<String> {
             if (head == null) {
                 domains = Set.of();
             } else {
-                String caddyfile = git.readAt(head, RepoPaths.caddyfile())
+                String caddyfile = git.readAt(head, external(head) ? RepoPaths.externalSites()
+                        : RepoPaths.caddyfile())
                         .map(b -> new String(b, StandardCharsets.UTF_8)).orElse(null);
                 // sve iz istog commita (HEAD se može pomaknuti tijekom čitanja)
                 Map<String, String> conf = new TreeMap<>();
@@ -80,6 +81,11 @@ public class ConfiguredHosts implements Predicate<String> {
         }
         cached = new Cached(head, domains);
         return domains;
+    }
+
+    /** Direktorij {@code caddy/external} postoji samo uz korisnikov Caddy ({@code caddy.mode: external}). */
+    private boolean external(String head) {
+        return !git.listAt(head, RepoPaths.caddyExternalDir()).isEmpty();
     }
 
     /** Datoteke ispod {@code dir} u commitu {@code head} (do dubine 4). */

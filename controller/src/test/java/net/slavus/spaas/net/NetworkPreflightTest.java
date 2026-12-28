@@ -213,4 +213,12 @@ class NetworkPreflightTest {
         nodes.put("n2", node(INACTIVE, NETS, ROUTES + "10.249.0.5 via 10.10.0.9 dev wg0\n"));
         assertEquals(List.of("SUBNET_OVERLAP@n2"), codes(preflight.check(state("", ""), Network.SWARM).blockers()));
     }
+
+    /** Korisnikov Caddy: Swarm nije podržan ni kad je na gatewayu ostao compose spaas Caddyja. */
+    @Test
+    void externalCaddyBlocksSwarm() {
+        assertEquals(List.of("CADDY_EXTERNAL@edge"), codes(preflight.check(state(
+                "caddy:\n  takenOver: false\n  mode: external\n  container: moj-caddy\n", ""), Network.SWARM)
+                .blockers()));
+    }
 }

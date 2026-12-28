@@ -797,6 +797,8 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
         @Override
         public Snapshot load() {
             ClusterState st = ClusterState.load(git);
+            // korisnikov Caddy: spaas ne čita njegove certifikate, pa nema ni ciljeva isporuke
+            if (st.cluster().externalCaddy()) return new Snapshot(null, Map.of());
             Map<String, Target> targets = new LinkedHashMap<>();
             st.services().forEach((name, spec) -> {
                 NodeConfig n = st.nodes().get(spec.node());
@@ -824,6 +826,7 @@ public class CertDeliveryService implements ServiceDeployer.CertGate {
             ClusterConfig c = st.cluster();
             NodeConfig e = st.nodes().get(c.edgeNode());
             if (e == null) throw new IllegalStateException("Gateway node ne postoji u nodes/: " + c.edgeNode());
+            net.slavus.spaas.caddy.CaddyExternalException.requireManaged(c, "Isporuka certifikata");
             return new Edge(e.name(), CaddyCertSource.certificatesDir(basePath(e, c), c.caddyDir()),
                     c.tlsMode() == ClusterConfig.TlsMode.INTERNAL);
         }

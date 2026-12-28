@@ -83,7 +83,8 @@ public class RouteResource {
      */
     public record Overview(String head, String baseDomain, String edgeNode, List<RouteView> routes,
             List<PeerView> peers, String handshakeError, List<L4View> l4, CaddyImageUpgrade.Status caddyImage,
-            String edgeFirewallPolicy, Map<String, String> l4Excluded) {}
+            String edgeFirewallPolicy, Map<String, String> l4Excluded,
+            boolean externalCaddy) {}
 
     /** Odgovor na pokretanje posla. */
     public record JobStarted(String jobId) {}
@@ -125,7 +126,8 @@ public class RouteResource {
                 .map(p -> view(state, p, hs.ages().get(p.name()))).toList();
         net.slavus.spaas.repo.NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
         return new Overview(s.head(), state.cluster().baseDomain(), state.cluster().edgeNode(), rv, pv, hs.error(), l4,
-                caddyImage.status(), edge == null ? null : edge.effectiveFirewallPolicy(), l4Services);
+                caddyImage.status(), edge == null ? null : edge.effectiveFirewallPolicy(), l4Services,
+                state.cluster().externalCaddy());
     }
 
     /** Posao nadogradnje Caddyja na edgeu ({@link CaddyImageUpgrade}); 409 NODE_BUSY dok edge radi drugo. */

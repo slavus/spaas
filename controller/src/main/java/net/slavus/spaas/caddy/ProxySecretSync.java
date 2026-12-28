@@ -71,6 +71,7 @@ public class ProxySecretSync {
         }
         NodeExecutor edge;
         String root;
+        CaddyTarget external;
         try {
             ClusterState state = ClusterState.load(git);
             NodeConfig node = state.nodes().get(state.cluster().edgeNode());
@@ -79,14 +80,29 @@ public class ProxySecretSync {
             }
             edge = executors.forNode(node.name());
             root = node.basePath() + "/" + state.cluster().caddyDir();
+            external = state.cluster().externalCaddy() ? state.cluster().caddyTarget() : null;
         } catch (RuntimeException e) {
             LOG.warnf("Stanje klastera za provjeru tajne proxyja nije dostupno: %s", e.getMessage());
             return Outcome.NOT_SPAAS_CADDY;
         }
-        return check(edge, root, secret.get(), () -> {
+        Runnable pending = () -> {
             applyState.setCaddyPending(true);
             watcher.syncSoon();
-        });
+        };
+        return external != null ? checkExternal(edge, external, secret.get(), pending)
+                : check(edge, root, secret.get(), pending);
+    }
+
+    /** Kao {@link #check(NodeExecutor, String, byte[], Runnable)} za korisnikov Caddy ({@code caddy.mode: external}). */
+    static Outcome checkExternal(NodeExecutor edge, CaddyTarget target, byte[] secret, Runnable markPending) {
+        try {
+            if (Arrays.equals(ExternalCaddyFiles.secret(edge, target).orElse(null), secret)) return Outcome.UP_TO_DATE;
+        } catch (RuntimeException e) {
+            LOG.warnf("Tajna proxyja na gatewayu se ne može pročitati (%s); rute se ponovno primjenjuju",
+                    e.getMessage());
+        }
+        markPending.run();
+        return Outcome.PENDING;
     }
 
     /**

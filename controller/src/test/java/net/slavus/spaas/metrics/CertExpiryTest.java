@@ -174,4 +174,14 @@ class CertExpiryTest {
         assertTrue(certs.notAfter().isEmpty());
         assertFalse(certs.error() == null);
     }
+
+    @Test
+    void certExpiryReportsUnsupportedWithoutExec() {
+        files.put("cluster.yml", ("name: test\nbaseDomain: test.local\nacmeEmail: a@test.local\nedgeNode: edge\n"
+                + "caddy:\n  takenOver: false\n  mode: external\n  container: moj-caddy\n").getBytes(StandardCharsets.UTF_8));
+        certs.refresh();
+        assertEquals(java.util.List.of(), edge.commands());
+        assertTrue(certs.error().contains("nije dostupan"), certs.error());
+        assertTrue(certs.notAfter().isEmpty());
+    }
 }

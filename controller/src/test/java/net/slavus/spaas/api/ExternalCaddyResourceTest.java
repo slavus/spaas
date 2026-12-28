@@ -109,6 +109,7 @@ class ExternalCaddyResourceTest {
             String head = git.head();
             RbacFixture.as(t).get("/api/caddy/external").then().statusCode(200).body("enabled", equalTo(true))
                     .body("container", equalTo(FakeUserCaddy.NAME));
+            RbacFixture.as(t).get("/api/routes").then().statusCode(200).body("externalCaddy", equalTo(true));
             Map<String, Object> manual = Map.of("text", "x.example.org {\n\trespond ok\n}\n", "expectedHead", head);
             RbacFixture.as(t).body(manual).put("/api/caddy/manual").then().statusCode(409)
                     .body("code", equalTo("CADDY_EXTERNAL"));

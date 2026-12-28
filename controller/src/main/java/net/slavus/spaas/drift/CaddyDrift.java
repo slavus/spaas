@@ -24,6 +24,8 @@ import net.slavus.spaas.caddy.ConfSecrets;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.caddy.EdgeCaddyChange;
 import net.slavus.spaas.caddy.EdgeCaddyState;
+import net.slavus.spaas.caddy.ExternalCaddyFiles;
+import net.slavus.spaas.caddy.ExternalCaddyService;
 import net.slavus.spaas.caddy.EdgeFirewall;
 import net.slavus.spaas.caddy.ManualCaddyService;
 import net.slavus.spaas.change.ApplyState;
@@ -66,6 +68,9 @@ public final class CaddyDrift {
     /** Razlog uz drift koji mijenja generirani dio ({@link Drift#acceptBlocked()}). */
     public static final String GENERATED = "generirani dio se iscrtava iz app.yml i ruta; premjesti izmjenu u ručni dio"
             + " ili pregazi";
+    /** Razlog uz drift spaasovih datoteka na korisnikovu Caddyju. */
+    static final String EXTERNAL = "datoteke u spaas/ iscrtava spaas; svoje izmjene stavi u svoj Caddyfile, a ove"
+            + " pregazi";
     static final String UNKNOWN_BASELINE = "! osnovica nepoznata: kontroler nema sažetak zadnje primjene Caddyfilea, pa"
             + " se gateway uspoređuje s iscrtavanjem iz gita";
     static final String MISSING = "datoteka nedostaje na gatewayu";
@@ -99,7 +104,12 @@ public final class CaddyDrift {
      * poznata.
      */
     record Read(String edge, Map<String, byte[]> drifting, Map<String, byte[]> expected, boolean manualOnly,
-            boolean baselineKnown) {}
+            boolean baselineKnown, boolean external) {
+        /** Zašto se drift ne može prihvatiti u git; null kad može. */
+        String blocked() {
+            return external ? EXTERNAL : manualOnly ? null : GENERATED;
+        }
+    }
 
     /**
      * Drift Caddyfilea na {@code edge} prema gitu ({@code s}, {@code gitCaddyfile} = {@code caddy/Caddyfile} iz istog
@@ -126,6 +136,7 @@ public final class CaddyDrift {
         String edgeName = s.cluster().edgeNode();
         NodeConfig n = s.nodes().get(edgeName);
         if (n == null) return Optional.empty();
+        if (s.cluster().externalCaddy()) return readExternal(s, gitCaddyfile, edge, applied, owners);
         String root = n.basePath() + "/" + s.cluster().caddyDir();
         // korisnikov Caddy (prije preuzimanja) nije pod spaasom: nema što uspoređivati
         if (!CaddyApplier.isSpaasCaddy(edge.read(root + "/compose.yml").orElse(null))) return Optional.empty();
@@ -165,7 +176,30 @@ public final class CaddyDrift {
         if (drifting.isEmpty()) return Optional.empty();
         boolean manualOnly = !drifting.containsKey(CaddyApplier.CADDYFILE)
                 || manualOnly(s, drifting.get(CaddyApplier.CADDYFILE), rendered, owners);
-        return Optional.of(new Read(edgeName, drifting, expected, manualOnly, applied.isPresent()));
+        return Optional.of(new Read(edgeName, drifting, expected, manualOnly, applied.isPresent(), false));
+    }
+
+    /**
+     * Korisnikov Caddy: samo {@code spaas/sites.caddy} i {@code spaas/global.caddy}. Stranica koju ima korisnikov
+     * Caddyfile se ni ne primjenjuje, pa nije drift.
+     */
+    private static Optional<Read> readExternal(ClusterState s, byte[] gitSites, NodeExecutor edge,
+            Optional<Map<String, String>> applied, Map<String, String> owners) {
+        Map<String, byte[]> actual = ExternalCaddyFiles.read(edge, s.cluster().caddyTarget());
+        Map<String, String> baseline = applied.orElse(Map.of());
+        Map<String, byte[]> expected = new LinkedHashMap<>();
+        Map<String, byte[]> drifting = new LinkedHashMap<>();
+        ExternalCaddyFiles.expected(EdgeCaddyChange.render(s, gitSites, new HashMap<>(), owners).caddyfile())
+                .forEach((file, want) -> {
+                    String name = ExternalCaddyFiles.PREFIX + file;
+                    byte[] have = actual.get(file);
+                    expected.put(name, want);
+                    boolean same = have != null && (Arrays.equals(have, want)
+                            || DriftDetector.sha256(have).equals(baseline.get(file)));
+                    if (!same) drifting.put(name, have);
+                });
+        return drifting.isEmpty() ? Optional.empty() : Optional.of(new Read(s.cluster().edgeNode(), drifting, expected,
+                false, applied.isPresent(), true));
     }
 
     /** Ime u driftu za datoteku {@code <root>/conf/<rel>}: {@code Caddyfile} ili {@code conf/<rel>}. */
@@ -239,11 +273,12 @@ public final class CaddyDrift {
                     if (stripped.length() < body.length()) body = stripped;
                 }
                 body = maskSecrets(body);
+                if (r.external()) body = ExternalCaddyService.maskHashes(body);
                 if (expected == null) body = EXTRA + "\n" + body;
             }
             DriftDetector.section(out, name, body);
         });
-        String rowBlocked = !r.manualOnly() ? GENERATED
+        String rowBlocked = r.blocked() != null ? r.blocked()
                 : !blocked.isEmpty() && blocked.keySet().containsAll(r.drifting().keySet()) ? Drift.ALL_ITEMS_BLOCKED
                 : null;
         return new Drift(Drift.CADDY, r.edge(), r.edge(), Instant.now(), out.toString(),
@@ -284,8 +319,10 @@ public final class CaddyDrift {
      */
     public Accepted accept(String edgeName, Set<String> files, boolean revertUnapplied, String user) {
         record Snap(ClusterState state, String head, byte[] caddyfile) {}
-        Snap snap = RepoLock.run(() -> new Snap(ClusterState.load(git), git.head(),
-                git.read(RepoPaths.caddyfile()).orElse(null)));
+        Snap snap = RepoLock.run(() -> {
+            ClusterState state = ClusterState.load(git);
+            return new Snap(state, git.head(), git.read(RepoPaths.caddyfile(state.cluster())).orElse(null));
+        });
         requireEdge(snap.state(), edgeName);
         NodeConfig edge = snap.state().nodes().get(edgeName);
         // operacija na edgeu ili primjena Caddyja u tijeku: stanje edgea nije za git
@@ -306,10 +343,10 @@ public final class CaddyDrift {
         }
         if (read.isEmpty()) return new Accepted(Set.of(), null);
         Read r = read.get();
-        if (!r.manualOnly()) {
+        if (r.blocked() != null) {
             // ni conf datoteke same: sljedeća primjena iz gita bi tiho pregazila izmjenu generiranog dijela
             throw new ValidationException(List.of(new Violation(GENERATED_CODE, null,
-                    "Caddyfile na gatewayu " + edgeName + " se ne može prihvatiti u git: " + GENERATED)));
+                    "Caddyfile na gatewayu " + edgeName + " se ne može prihvatiti u git: " + r.blocked())));
         }
         Set<String> selected = files;
         if (files == null || files.isEmpty()) {
@@ -399,7 +436,7 @@ public final class CaddyDrift {
             change.sync(user);
             ClusterState state = ClusterState.load(git);
             requireEdge(state, edgeName);
-            byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+            byte[] gitCaddyfile = git.read(RepoPaths.caddyfile(state.cluster())).orElse(null);
             EdgeCaddyChange.Rendered r = change.render(state, gitCaddyfile, new HashMap<>());
             // datoteke u conf/ kojih nema u gitu: primjena ih briše prije provjere (vraća ih kad ne uspije)
             Map<String, byte[]> conf = new java.util.TreeMap<>(state.caddyConfFiles());

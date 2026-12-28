@@ -1438,4 +1438,21 @@ class BackupInstallerTest {
         assertFalse(installer.installedSince("n9", gen));
         assertFalse(installer.installing("edge"));
     }
+
+    /** Korisnikov Caddy: ni ostavljeni compose spaas Caddyja ne daje kolektoru cilj; promjena načina ponovno instalira. */
+    @Test
+    void collectorGetsNoCaddyCompose() throws Exception {
+        BackupInstaller i = installer();
+        i.refreshCollectorTarget(n -> {});
+        remoteCommit(Map.of("cluster.yml", utf8(new String(store.read("cluster.yml").orElseThrow(),
+                java.nio.charset.StandardCharsets.UTF_8) + "caddy:\n  takenOver: false\n  mode: external\n  container: moj-caddy\n")));
+        store.fetchAndFastForward();
+        List<String> again = new java.util.ArrayList<>();
+        i.refreshCollectorTarget(again::add);
+        assertEquals(List.of("edge"), again);
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy")
+                .when("docker inspect", new ExecResult(1, "", "No such object"));
+        i.installNode("edge");
+        assertFalse(deployedEnv().contains("SPAAS_CADDY_COMPOSE"), deployedEnv());
+    }
 }

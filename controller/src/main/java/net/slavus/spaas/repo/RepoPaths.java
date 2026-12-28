@@ -79,7 +79,12 @@ public final class RepoPaths {
 
     /** Generirana konfiguracija Caddyja klastera {@code c}: cijeli Caddyfile ili samo stranice za korisnikov Caddy. */
     public static String caddyfile(ClusterConfig c) {
-        return c.externalCaddy() ? caddyExternalDir() + "/sites.caddy" : caddyfile();
+        return c.externalCaddy() ? externalSites() : caddyfile();
+    }
+
+    /** Stranice koje spaas dodaje korisnikovu Caddyju. */
+    public static String externalSites() {
+        return caddyExternalDir() + "/sites.caddy";
     }
 
     /** Dio za globalni blok korisnikova Caddyfilea. */

@@ -1,4 +1,3 @@
-# GET putanje bez parametara putanje (NativeSmokeGetsTest ih uspoređuje s resursima; NativeImageSmokeIT ih poziva kao admin)
 /api/attention
 /api/attention/handshakes
 /api/attention/nodes
@@ -15,6 +14,7 @@
 /api/backups/deleted
 /api/backups/last24h
 /api/caddy/conf
+/api/caddy/external
 /api/caddy/manual
 /api/cluster/network
 /api/cluster/network/preflight
