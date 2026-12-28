@@ -13,6 +13,7 @@ change (issues, branches, commits, pull requests) is in
 | Docker with compose | a current release | the dev and demo clusters, integration and E2E tests, image builds |
 | git, ssh-keygen | any | `dev/stack/up.sh` checks for them |
 | curl, jq | any | `dev/demo/up.sh` checks for them |
+| restic | 0.16 or newer, at `/usr/local/bin/restic` (or set `spaas.restic-binary`) | backup maintenance (check, prune) when the controller runs on the host, as in the dev stack |
 | WireGuard kernel module | loaded on the host | the demo cluster (`modprobe wireguard`) |
 | strace, jq, wget | any | a few controller unit tests (`CollectorScriptTest`); CI installs them |
 | ffmpeg (`ffprobe`), zip, unzip | any | some website tests (demo video, press kit) |
@@ -109,7 +110,7 @@ with `site/scripts/lhci-local.sh` after a site build.
 | `images/` | `caddy` (Caddy with DNS plugins and the L4 module) and `node` (backup scheduler, restic, metrics collector) |
 | `deploy/` | Compose files for the gateway (`deploy/gateway/`) and the nodes (`deploy/node/`), and `install/install.sh`; see [deploy/README.md](../../deploy/README.md) |
 | `dev/stack/`, `dev/demo/` | Local development cluster and demo cluster |
-| `dev/release/` | Release helpers: `release-images.sh`, `native-build.sh`, `image-state.sh` |
+| `dev/release/` | Release helpers: `prepare.sh`, `release-images.sh`, `native-build.sh`, `image-state.sh` |
 | `docs/guide/` | User guides in Markdown (this file included); the website copies them |
 | `site/` | The website (Astro and Starlight): home, catalogue, comparison, press kit, the guides and a generated reference |
 | `brand/` | Logo, banners and social preview |

@@ -35,8 +35,8 @@ Later starts skip the steps that are already done.
   GUI is then at `http://<ip>:5173` and services at `https://<name>.<ip>.nip.io`.
 - **Environment only, without the controller:** `SPAAS_DEV_NO_CONTROLLER=1 dev/stack/up.sh`. Start the controller
   by hand with `cd controller && ./mvnw quarkus:dev -Dquarkus.profile=stack`.
-- **Ports:** 80 and 443 for Caddy, 2222 for SSH to the gateway (127.0.0.1 only) and 5173 for the GUI. Change them
-  with `SPAAS_DEV_HTTP_PORT`, `SPAAS_DEV_HTTPS_PORT` and `SPAAS_DEV_SSH_PORT`.
+- **Ports:** 80 and 443 for Caddy, 2222 for SSH to the gateway (127.0.0.1 only) and 5173 for the GUI (fixed). Change
+  the first three with `SPAAS_DEV_HTTP_PORT`, `SPAAS_DEV_HTTPS_PORT` and `SPAAS_DEV_SSH_PORT`.
 
 ## Useful commands
 

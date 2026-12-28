@@ -97,7 +97,9 @@ not run in CI, so say in the pull request which ones you ran.
   `controller/target/EndpointPolicies.java`; copy that file over, do not edit it by hand. View-as mode is read-only.
 - Database changes are new Flyway migrations in `controller/src/main/resources/db/migration/` (or `db/metrics/` for
   the metrics database); released migrations are never changed.
-- Dependencies use pinned versions only (no ranges), at least two weeks old. GitHub Actions are pinned by commit SHA.
+- Dependencies use pinned versions only (no ranges), at least two weeks old. Base images and upstream
+  tool binaries in `images/` and `controller/src/main/docker/` are the exception: they take the latest release, pinned by
+  exact version tag. GitHub Actions are pinned by commit SHA.
 - Language: commit messages, guides, the site, the README, GUI source text and comments in files that ship to
   servers (`catalog/`, `images/`, `deploy/`) are in English. Existing Java comments and server-side messages are in
   Croatian.

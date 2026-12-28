@@ -45,7 +45,7 @@ catalogue lives in [`catalog/`](catalog/index.yml); see [Service templates](docs
 
 ## Install
 
-On the server that will be the gateway (Ubuntu 22.04/24.04, Debian 12, Rocky/Alma 9), as root:
+On the server that will be the gateway (Ubuntu 22.04/24.04, Debian 12, Rocky/Alma 9; amd64 or arm64), as root:
 
 ```sh
 curl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh
@@ -55,6 +55,7 @@ Then finish the setup in your browser through the SSH tunnel the script prints. 
 
 ## Documentation
 
+- [Getting started](docs/guide/getting-started.md): from an empty server to the first service
 - [Architecture and concepts](docs/guide/architecture.md): what runs where, and how a cluster grows
 - [Install](docs/guide/install.md): one-command install, setup wizard, existing servers, manual install
 - [Upgrade](docs/guide/upgrade.md): upgrading spaas itself, rollback, manual recovery
@@ -62,6 +63,10 @@ Then finish the setup in your browser through the SSH tunnel the script prints. 
 - [Repository format](docs/guide/repo-format.md): every file and field of the cluster repository
 - [Customizing Caddy](docs/guide/caddy.md), [Maintenance](docs/guide/maintenance.md) and
   [Users and access](docs/guide/users-access.md) (roles and permissions), [LDAP](docs/guide/ldap.md)
+- [Services](docs/guide/services.md), [Domains and routes](docs/guide/domains-routes.md) and
+  [Service upgrades](docs/guide/service-upgrades.md)
+- [Nodes](docs/guide/nodes.md) and [Adopting an existing server](docs/guide/adopt-server.md)
+- [Backup and restore](docs/guide/backup-restore.md) and [Monitoring](docs/guide/monitoring.md)
 - [Where to run it](docs/guide/where-to-run.md): server requirements, sizes and providers
 - [Service templates](docs/guide/templates.md) and catalogues
 - [Node profiles](docs/guide/profiles.md)
@@ -107,7 +112,7 @@ dev/stack/down.sh --reset  # delete everything and start over
 | Backup target | Settings → Backup → rest-server, `rest:http://10.250.77.10:8000/` |
 | LDAP (optional) | `ldap://127.0.0.1:3890`, base `dc=spaas,dc=dev`, admin `uid=admin,dc=spaas,dc=dev` / `ldap-admin-dev` |
 
-Ports 80, 443, 2222 (127.0.0.1) and 5173 can be changed with `SPAAS_DEV_HTTP_PORT`, `SPAAS_DEV_HTTPS_PORT` and
+Ports 80, 443 and 2222 (127.0.0.1) can be changed with `SPAAS_DEV_HTTP_PORT`, `SPAAS_DEV_HTTPS_PORT` and
 `SPAAS_DEV_SSH_PORT`. Without the controller: `SPAAS_DEV_NO_CONTROLLER=1 dev/stack/up.sh`, then
 `cd controller && ./mvnw quarkus:dev -Dquarkus.profile=stack`. A test LDAP user and group, and the LDAP settings to
 enter, are in [dev/stack/README.md](dev/stack/README.md#ldap). These are development credentials only.

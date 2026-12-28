@@ -113,7 +113,7 @@ a newer format than the controller supports is read leniently). Fields marked *s
 |---|---|
 | `name` | Node name (same as the file name) |
 | `address` | Address the controller uses for SSH |
-| `publicAddress` | Public IPv4 address or host name where workers reach the node. On the gateway it is the WireGuard endpoint of all workers and the address DNS records should point to; a gateway installed with `install.sh` has `address: host.docker.internal` (SSH from the controller container) and the detected public address here. Without the field `address` is used (clusters created before plan 9) |
+| `publicAddress` | Public IPv4 address or host name where workers reach the node. On the gateway it is the WireGuard endpoint of all workers and the address DNS records should point to; a gateway installed with `install.sh` has `address: host.docker.internal` (SSH from the controller container) and the detected public address here. Without the field `address` is used |
 | `sshPort` | SSH port |
 | `sshUser` | SSH user (root) |
 | `hostKey` | Host key fingerprint (`SHA256:…`), checked on every connection |
@@ -211,7 +211,7 @@ a newer format than the controller supports is read leniently). Fields marked *s
 
 | Version | Change |
 |---|---|
-| 1 | Original format (plans 1–8) |
+| 1 | Original format |
 | 2 | Every `nodes/<node>.yml` has `mode` (missing or empty becomes `ssh`); `cluster.yml` gets `formatVersion: 2`. New clusters start at 2 |
 
 A controller supports exactly one current format (`RepoFormat.CURRENT`) and migrates older repositories at startup

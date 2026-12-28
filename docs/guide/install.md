@@ -167,10 +167,10 @@ The GUI is then at `https://spaas.<base domain>`. The tunnel keeps working as a 
 |---|---|
 | `/apps/spaas/compose.yml` | Controller compose. *Maintained by spaas*: install and self-upgrade overwrite it |
 | `/apps/spaas/compose.override.yml` | Your own changes to the controller compose (used by install and self-upgrade) |
-| `/apps/spaas/.env` | Settings (0600): `SPAAS_CONTROLLER_IMAGE`, `SPAAS_IMAGES_PREFIX`, `SPAAS_GUI_PORT`, `SPAAS_AGENT_PORT`, `SPAAS_AGENT_BIND`; during setup `SPAAS_SETUP_*`; without the wizard `SPAAS_REPO_URL`, `SPAAS_ADMIN_PASSWORD` |
+| `/apps/spaas/.env` | Settings (0600): `SPAAS_CONTROLLER_IMAGE`, `SPAAS_IMAGES_PREFIX`, `SPAAS_NETWORK`, `SPAAS_SELF_COMPOSE_DIR`, `SPAAS_GUI_PORT`, `SPAAS_AGENT_PORT`, `SPAAS_AGENT_BIND`; during setup `SPAAS_SETUP_*`; without the wizard `SPAAS_REPO_URL`, `SPAAS_ADMIN_PASSWORD` |
 | `/apps/spaas/_data/state/` | `spaas.db`, `metrics.db`, `repo-url`, the git working copy, self-upgrade backups (`upgrade/<id>/`) |
 | `/apps/spaas/_data/keys/` | `id_ed25519` (controller SSH key), `age.key` (cluster key), `known_hosts`; owner 1001, 0700 |
-| `<base path>/caddy/` | spaas Caddy: `compose.yml`, `.env` (DNS credentials, 0600), `conf/Caddyfile` |
+| `<base path>/caddy/` (`<base path>/spaas-caddy/` when a takeover found `caddy` in use) | spaas Caddy: `compose.yml`, `.env` (DNS credentials, 0600), `conf/Caddyfile` |
 
 The controller runs as user 1001. Its container is `spaas-controller-1` on the `spaas-network` network; Caddy proxies
 `spaas.<base domain>` to it.
@@ -178,8 +178,9 @@ The controller runs as user 1001. Its container is `spaas-controller-1` on the `
 ## Existing server
 
 A server that already runs services (for example `/apps/<name>/compose.yml` with data in `/apps/<name>/_data`) and its
-own Caddy (for example `/apps/caddy`) is taken over without downtime. spaas first only reads; the old Caddy keeps
-serving until you take it over in the GUI.
+own Caddy (for example `/apps/caddy`) can be taken over step by step. spaas first only reads; the old Caddy keeps
+serving until you take it over in the GUI. The takeover itself stops the old Caddy before it starts spaas Caddy, so all
+sites are unavailable for a short time.
 
 1. Install with the base path of the existing services. `/apps` is the default; for services elsewhere pass it, for
    example `--base-path /srv`:
@@ -200,6 +201,8 @@ serving until you take it over in the GUI.
    environment to `/apps/spaas-caddy/.env`. A Caddyfile with a literal secret (for example `dns cloudflare <token>`)
    is refused: replace it with `{env.NAME}` and put the value into the old Caddy's environment or
    `/apps/spaas-caddy/.env`. The old Caddy is stopped with restart disabled; on failure it is started again.
+   spaas Caddy runs the `spaas-caddy` image, not yours: see
+   [Existing Caddy and custom images](caddy.md#existing-caddy-and-custom-images).
 5. After the takeover the GUI is at `https://spaas.<base domain>`.
 6. Services: discovery → **Adopt** (the default service name is the project name), then **Convert**. A project in
    `/apps/<name>` converted as `<name>` stays in place: data in `/apps/<name>/_data` and container names stay, so an
@@ -248,11 +251,15 @@ On an [existing server](#existing-server) skip everything about `/apps/caddy`.
 ```
 SPAAS_CONTROLLER_IMAGE=ghcr.io/slavus/spaas-controller:<version>
 SPAAS_IMAGES_PREFIX=ghcr.io/slavus
+SPAAS_NETWORK=spaas-network
+SPAAS_SELF_COMPOSE_DIR=/apps/spaas
 SPAAS_REPO_URL=git@git.example.com:infra/cluster.git
 SPAAS_ADMIN_PASSWORD=<password of the local admin>
 ```
 
 `SPAAS_IMAGES_PREFIX` is the registry of `spaas-node` and `spaas-caddy`; a fork sets its own `ghcr.io/<owner>`.
+`SPAAS_NETWORK` is the Docker network created above and `SPAAS_SELF_COMPOSE_DIR` the directory that self-upgrade works
+in; without them the controller falls back to the older network `edge` and `/opt/spaas`.
 
 `/apps/caddy/.env` (mode 0600), for example for Hetzner DNS:
 
@@ -289,6 +296,7 @@ docker compose run --rm controller init \
 | `--public-address <host>` | Public address of the gateway (`publicAddress` in `nodes/gateway.yml`): the WireGuard endpoint of workers. Without it `--edge-address` is used. Required when the gateway address is `host.docker.internal` (the default): `init` exits with 2 otherwise |
 | `--edge-port <port>` | SSH port of the gateway (default `22`) |
 | `--base-path <dir>` | Base path for services on the gateway (default `/apps`) |
+| `--write-caddyfile <file>` | Also write the initial Caddyfile to this path inside the container |
 
 `init` creates `_data/keys/id_ed25519` and `_data/keys/age.key` (both 0600; an existing SSH key is reused), stores the
 confirmed git key in `_data/keys/known_hosts`, writes `cluster.yml`, `nodes/gateway.yml`, `cluster/recipients.txt` and
@@ -331,7 +339,7 @@ Settings → Cluster (permission `cluster.settings`) changes what `init` or the 
   `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`). Values are written only to Caddy's `.env` on the gateway (0600) and are never
   shown again (the GUI shows only whether they are set). Caddy validates the configuration with the new environment
   and is recreated; if it does not become healthy, the old `.env` is restored and the provider change is reverted in
-  git. Cloudflare and Route 53 need `spaas-caddy` 0.6.0 or newer: upgrade Caddy on the Routes page first.
+  git.
 - **Git**: shows the remote, HEAD and the last sync. **Change remote** takes an SSH URL (HTTPS is refused): fetch the
   host key fingerprint, confirm it, add the deploy key, check. The new remote must be empty or contain the current
   commit (a remote that is behind is fast-forwarded). Then the controller pushes, stores the URL in

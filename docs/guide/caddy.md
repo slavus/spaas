@@ -4,7 +4,8 @@ Caddy on the gateway serves every domain of the cluster. spaas writes most of it
 a manual part where you can add whatever Caddy supports. This guide covers what spaas generates, how to extend it, and
 which kind of route fits which special case.
 
-The Caddyfile is `caddy/Caddyfile` in the cluster repository and `/apps/caddy/conf/Caddyfile` on the gateway. Settings
+The Caddyfile is `caddy/Caddyfile` in the cluster repository and `<base path>/caddy/conf/Caddyfile` on the gateway
+(by default `/apps/caddy`; `/apps/spaas-caddy` when a takeover found `/apps/caddy` in use). Settings
 → **Caddy** shows both parts and the history of changes.
 
 ## What spaas generates
@@ -90,6 +91,26 @@ directives, a port in the address) stay manual.
 
 If someone edits the Caddyfile or a `caddy/conf/` file on the gateway directly, spaas reports it as drift. You can
 accept the change into git or reset the gateway to the git version. See [Services](services.md#drift).
+
+## Existing Caddy and custom images
+
+On a server that already runs Caddy in a container, spaas can take it over (Nodes → gateway → discovery → **Take over
+Caddy**, see [Existing server](install.md#existing-server)). What happens to your setup:
+
+| Yours | After the takeover |
+|---|---|
+| Sites in the Caddyfile and the files it imports | Kept in the [manual part](#the-manual-part) and in `caddy/conf/`; files outside the configuration directory and imports with a wildcard have to be copied by hand |
+| Global options | Only a comment in the Caddyfile. spaas writes its own global options block |
+| Extra published ports, networks, other mounts | Kept; the mounts are read-only |
+| `{env.X}` variables | Copied to the `.env` of spaas Caddy, not to git |
+| Image | Replaced with `spaas-caddy`: Caddy with the Hetzner, Cloudflare and Route 53 DNS modules and the L4 module |
+
+A custom Caddy image is not supported. If your Caddyfile needs a module that `spaas-caddy` does not have, the takeover
+fails after the old Caddy is stopped: spaas starts the old Caddy again, and the sites are unavailable in between. Check
+the modules first with `caddy list-modules --skip-standard` in your container.
+
+Until you take it over, your Caddy keeps running untouched, but spaas does not add routes or certificates for services
+to it.
 
 ## L4 routes
 

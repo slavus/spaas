@@ -41,7 +41,7 @@ tools:
       - https://docs.dokploy.com/docs/core/backups
       - https://docs.dokploy.com/docs/core/permissions
       - https://docs.dokploy.com/docs/core/domains
-      - https://docs.dokploy.com/en/docs/core/server/overview
+      - https://github.com/Dokploy/dokploy/blob/canary/apps/dokploy/src/components/dashboard/settings/web-server/update-server.tsx
       - https://github.com/Dokploy/dokploy/blob/canary/LICENSE.MD
   - id: dokku
     name: Dokku
@@ -100,9 +100,9 @@ rows:
   - id: small-vps
     label: Stated minimum for a small VPS
     better: [dokku, caprover]
-    note: Dokku and CapRover publish a 1 GB minimum. We have not published a measured minimum for spaas yet.
+    note: Dokku and CapRover publish a 1 GB minimum. For spaas we recommend 2 vCPU and 4 GB RAM to start with; that is not a measured minimum.
     values:
-      spaas: No published minimum yet
+      spaas: 2 vCPU, 4 GB RAM, 40 GB disk recommended
       kubernetes: 2 GB RAM per machine, 2 CPUs for the control plane
       coolify: 2 CPUs, 2 GB RAM, 10 GB disk
       dokploy: 2 GB RAM, 30 GB disk
@@ -268,7 +268,7 @@ rows:
     sources:
       kubernetes: https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-upgrade/
       coolify: https://coolify.io/docs/knowledge-base/self-update
-      dokploy: https://docs.dokploy.com/en/docs/core/server/overview
+      dokploy: https://github.com/Dokploy/dokploy/blob/canary/apps/dokploy/src/components/dashboard/settings/web-server/update-server.tsx
       dokku: https://dokku.com/docs/getting-started/upgrading/
       caprover: https://github.com/caprover/caprover/blob/master/CHANGELOG.md
       portainer: https://docs.portainer.io/start/upgrade/docker

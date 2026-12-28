@@ -20,8 +20,7 @@ Nodes and the gateway get `spaas-node` and `spaas-caddy` like this:
    same name.
 
 The job step says which happened ("pulled from the registry" or "built from the embedded context", with the reason).
-Pinning `spaas-node` and `spaas-caddy` by digest is planned after the first public release; until then the context
-label protects consistency.
+`spaas-node` and `spaas-caddy` are pinned by tag; the context label checks that a pulled image matches the controller.
 
 Every change in `images/node` or `images/caddy` needs a new tag (`SpaasImages.NODE_TAG`/`CADDY_TAG`, the compose files
 in `deploy/`) and a new `*_CONTEXT_SHA256`; `SpaasImagesTest` checks this.
@@ -100,8 +99,9 @@ applies to other dependencies, and are pinned by their most specific version tag
 `ubi9-quarkus-micro-image:2.0-2026-12-27`), not by digest; `BaseImagePinTest` checks this. A rebuild of the same tag
 upstream (OS package fixes) is picked up by the next image build. Check for newer releases before every release.
 
-The images carry third-party tools as their projects publish them: restic and supercronic are the release binaries
-(checked against the published checksums), Caddy is built by the official `caddy:<version>-builder` image with the
+The images carry third-party tools as their projects publish them: supercronic, and restic in the
+controller image, are the release binaries (checked against the published checksums), restic in `spaas-node` is the
+alpine package, Caddy is built by the official `caddy:<version>-builder` image with the
 plugin versions as released. spaas does not rebuild them with a newer Go or replace their modules. A CVE in one of
 them shows up in code scanning and is taken with the next upstream release (raise the version and its checksums, and
 for `spaas-node` and `spaas-caddy` the tag, see [Images](#images)).
@@ -147,10 +147,10 @@ never overwritten. The JReleaser log is attached to the workflow run as the arti
 - *A failed release:* delete the tag (`git push origin :refs/tags/v0.9.0` and `git tag -d v0.9.0`), fix the cause
   on `main` (with an entry in `changelog/v0.9.0/` if users notice the fix) and tag the fixed commit again with
   `git tag -a v0.9.0 -m "spaas 0.9.0"`. Images pushed by digest without a tag are not visible to users.
-- *First release:* the GHCR packages do not exist yet and GHCR answers 403 for them. Set the repository variable
+- *First release in a new registry namespace* (for example a fork): the GHCR packages do not exist yet and GHCR answers 403 for them. Set the repository variable
   `SPAAS_FIRST_RELEASE=true` for the first release, then *remove it*; the workflow fails while it is set and the
   controller image already has a tag.
-- *Make the GHCR packages public* (or link them to the public repository) after the first push. Otherwise nodes
+- *Make the GHCR packages public* (or link them to the public repository) after that first push. Otherwise nodes
   cannot pull anonymously and fall back to building images, which takes minutes.
 
 ## Publishing the website
