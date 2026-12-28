@@ -301,18 +301,57 @@ public record ClusterConfig(
      * Stanje preuzetog Caddyja na edge nodeu: stari projekt (ili samostalni kontejner) je zaustavljen, a spaas Caddy
      * se uz mrežu {@code edge} spaja i na {@code extraNetworks} starog Caddyja. {@code dir} je direktorij spaas
      * Caddyja ispod {@code basePath} (zadano {@code caddy}; {@code spaas-caddy} kad je {@code caddy} zauzet).
+     *
+     * <p>{@code mode: external}: Caddy je korisnikov ({@code container}); spaas ga ne zaustavlja, ne rekreira i ne mijenja
+     * mu datoteke, nego zapisuje samo {@code /etc/caddy/spaas/}, koji korisnikov Caddyfile uvozi. Zadani način
+     * ({@code managed}) se ne zapisuje.
      */
     public record CaddyState(boolean takenOver, String oldProject, String oldContainer, List<String> extraNetworks,
-            String dir) {
+            String dir, @JsonInclude(JsonInclude.Include.NON_NULL) CaddyMode mode,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String container) {
 
         /** Zadani direktorij (i ime compose projekta) spaas Caddyja ispod {@code basePath}. */
         public static final String DEFAULT_DIR = "caddy";
+        /** Ime Docker kontejnera (ide u naredbe na gatewayu). */
+        private static final java.util.regex.Pattern CONTAINER =
+                java.util.regex.Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$");
 
         public CaddyState {
+            if (mode == CaddyMode.MANAGED) mode = null;
+            if (mode == CaddyMode.EXTERNAL) {
+                if (container == null || !CONTAINER.matcher(container).matches()) {
+                    throw new IllegalArgumentException("caddy.container: neispravno ime kontejnera: " + container);
+                }
+                if (takenOver) {
+                    throw new IllegalArgumentException("caddy: takenOver i mode: external se isključuju");
+                }
+            } else if (container != null) {
+                throw new IllegalArgumentException("caddy.container vrijedi samo uz mode: external");
+            }
             if (dir == null || dir.isBlank()) dir = DEFAULT_DIR;
             if (!ServiceName.isValid(dir)) {
                 throw new IllegalArgumentException("Neispravan direktorij spaas Caddyja: " + dir);
             }
+        }
+
+        public CaddyState(boolean takenOver, String oldProject, String oldContainer, List<String> extraNetworks,
+                String dir) {
+            this(takenOver, oldProject, oldContainer, extraNetworks, dir, null, null);
+        }
+
+        /** Korisnikov Caddy u kontejneru {@code container}. */
+        public static CaddyState external(String container) {
+            return new CaddyState(false, null, null, List.of(), null, CaddyMode.EXTERNAL, container);
+        }
+    }
+
+    public enum CaddyMode {
+        MANAGED,
+        EXTERNAL;
+
+        @JsonValue
+        public String yamlValue() {
+            return name().toLowerCase(Locale.ROOT);
         }
     }
 
@@ -360,6 +399,18 @@ public record ClusterConfig(
     /** Direktorij spaas Caddyja ispod {@code basePath} ({@code <basePath>/<dir>/compose.yml, conf/}). */
     public String caddyDir() {
         return caddy == null ? CaddyState.DEFAULT_DIR : caddy.dir();
+    }
+
+    /** Rute idu kroz korisnikov Caddy ({@code caddy.mode: external}). */
+    public boolean externalCaddy() {
+        return caddy != null && caddy.mode() == CaddyMode.EXTERNAL;
+    }
+
+    /** Caddy na koji se primjenjuju rute: spaasov direktorij ili korisnikov kontejner. */
+    public net.slavus.spaas.caddy.CaddyTarget caddyTarget() {
+        return externalCaddy()
+                ? new net.slavus.spaas.caddy.CaddyTarget(caddyDir(), caddy.container(), gatewayNetworkName())
+                : net.slavus.spaas.caddy.CaddyTarget.managed(caddyDir());
     }
 
     public enum TlsMode {

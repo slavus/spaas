@@ -72,6 +72,21 @@ public final class RepoPaths {
         return "caddy/Caddyfile";
     }
 
+    /** Direktorij generiranih datoteka za korisnikov Caddy ({@code caddy.mode: external}). */
+    public static String caddyExternalDir() {
+        return "caddy/external";
+    }
+
+    /** Generirana konfiguracija Caddyja klastera {@code c}: cijeli Caddyfile ili samo stranice za korisnikov Caddy. */
+    public static String caddyfile(ClusterConfig c) {
+        return c.externalCaddy() ? caddyExternalDir() + "/sites.caddy" : caddyfile();
+    }
+
+    /** Dio za globalni blok korisnikova Caddyfilea. */
+    public static String externalGlobal() {
+        return caddyExternalDir() + "/global.caddy";
+    }
+
     /** Dodatne datoteke Caddyja (npr. uvezene iz starog Caddyfilea), na nodeu u {@code <basePath>/<dir>/conf/}. */
     public static String caddyConfDir() {
         return "caddy/conf";
