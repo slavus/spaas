@@ -31,6 +31,8 @@
 	/** Postavke → Klaster (mockup `setCluster`): opće, DNS, git, runtime i mreža. */
 	let view = $state<ClusterSettingsView | null>(null);
 	let loadError = $state<string | null>(null);
+	/** korisnikov Caddy: certifikate i DNS provider podešava on */
+	let externalCaddy = $state(false);
 
 	let form = $state<GeneralForm>({ baseDomain: '', acmeEmail: '', defaultLanguage: 'hr' });
 	let generalBusy = $state(false);
@@ -58,6 +60,8 @@
 		loadError = null;
 		try {
 			adopt(await api.clusterSettings());
+			// dodatak stranici: njegova greška ne skriva postavke
+			externalCaddy = (await api.externalCaddy().catch(() => null))?.enabled === true;
 		} catch (e) {
 			loadError = describe(e);
 		}
@@ -218,57 +222,63 @@
 			{/if}
 			{#if generalError}<div class="note bad" role="alert">{generalError}</div>{/if}
 
-			<Panel legend={t('klaster.dns')} sub={t('klaster.dnsPod')}>
-				{#if view.tlsMode !== 'dns'}
-					<div class="note" role="note">{t('klaster.dnsInterni')}</div>
-				{/if}
-				<div class="field">
-					<span class="flabel">{t('klaster.dnsProvider')}</span>
-					<div class="radio" role="radiogroup" aria-label={t('klaster.dnsProvider')}>
-						{#each view.dnsProviders as p (p.id)}
-							<label><input type="radio" name="cl-dns" value={p.id} bind:group={provider} />{p.id}</label>
-						{/each}
-					</div>
-				</div>
-				{#each fields as f (f.key)}
+			{#if externalCaddy}
+				<Panel legend={t('klaster.dns')} sub={t('klaster.dnsPod')}>
+					<div class="note info" role="note">{t('caddy.vlastitiDns')}</div>
+				</Panel>
+			{:else}
+				<Panel legend={t('klaster.dns')} sub={t('klaster.dnsPod')}>
+					{#if view.tlsMode !== 'dns'}
+						<div class="note" role="note">{t('klaster.dnsInterni')}</div>
+					{/if}
 					<div class="field">
-						<label for="cl-dns-{f.key}"
-							><code>{f.key}</code>{#if f.set}<small class="ok-t" data-testid="dns-set-{f.key}">{t('klaster.postavljeno')}</small
-								>{:else}<small>{t('klaster.nijePostavljeno')}</small>{/if}</label
+						<span class="flabel">{t('klaster.dnsProvider')}</span>
+						<div class="radio" role="radiogroup" aria-label={t('klaster.dnsProvider')}>
+							{#each view.dnsProviders as p (p.id)}
+								<label><input type="radio" name="cl-dns" value={p.id} bind:group={provider} />{p.id}</label>
+							{/each}
+						</div>
+					</div>
+					{#each fields as f (f.key)}
+						<div class="field">
+							<label for="cl-dns-{f.key}"
+								><code>{f.key}</code>{#if f.set}<small class="ok-t" data-testid="dns-set-{f.key}">{t('klaster.postavljeno')}</small
+									>{:else}<small>{t('klaster.nijePostavljeno')}</small>{/if}</label
+							>
+							<input
+								id="cl-dns-{f.key}"
+								type="password"
+								autocomplete="off"
+								spellcheck="false"
+								placeholder={f.set ? t('klaster.dnsZamijeni') : ''}
+								value={f.value}
+								oninput={(e) => (dnsValues = { ...dnsValues, [f.key]: e.currentTarget.value })}
+							/>
+						</div>
+					{/each}
+					{#if view.dnsTokenSet === null}
+						<p class="small mu">{t('klaster.dnsEdgeNedostupan')}</p>
+					{/if}
+					{#if needsUpgrade}
+						<div class="note bad" role="note">
+							{t('klaster.dnsCaddyStar', { image: view.caddyImage ?? '?' })}
+							<a class="u" href="/routes">{t('klaster.dnsCaddyNadogradnja')}</a>
+						</div>
+					{/if}
+					<p class="small mu">{t('klaster.dnsOpis')}</p>
+					{#snippet foot()}
+						<span
+							>{#if dnsResult}{t('klaster.spremljeno', { commit: short(dnsResult.commit) })} ·
+								<a class="u" href="/jobs/{dnsResult.jobId}">{t('posao.otvori')}</a>{:else}{t('klaster.dnsFoot')}{/if}</span
 						>
-						<input
-							id="cl-dns-{f.key}"
-							type="password"
-							autocomplete="off"
-							spellcheck="false"
-							placeholder={f.set ? t('klaster.dnsZamijeni') : ''}
-							value={f.value}
-							oninput={(e) => (dnsValues = { ...dnsValues, [f.key]: e.currentTarget.value })}
-						/>
-					</div>
-				{/each}
-				{#if view.dnsTokenSet === null}
-					<p class="small mu">{t('klaster.dnsEdgeNedostupan')}</p>
-				{/if}
-				{#if needsUpgrade}
-					<div class="note bad" role="note">
-						{t('klaster.dnsCaddyStar', { image: view.caddyImage ?? '?' })}
-						<a class="u" href="/routes">{t('klaster.dnsCaddyNadogradnja')}</a>
-					</div>
-				{/if}
-				<p class="small mu">{t('klaster.dnsOpis')}</p>
-				{#snippet foot()}
-					<span
-						>{#if dnsResult}{t('klaster.spremljeno', { commit: short(dnsResult.commit) })} ·
-							<a class="u" href="/jobs/{dnsResult.jobId}">{t('posao.otvori')}</a>{:else}{t('klaster.dnsFoot')}{/if}</span
-					>
-					<Btn
-						variant="dark"
-						disabled={dnsBusy || needsUpgrade || !dnsReady}
-						onclick={saveDns}>{dnsBusy ? t('servis.spremam') : t('klaster.dnsSpremi')}</Btn
-					>
-				{/snippet}
-			</Panel>
+						<Btn
+							variant="dark"
+							disabled={dnsBusy || needsUpgrade || !dnsReady}
+							onclick={saveDns}>{dnsBusy ? t('servis.spremam') : t('klaster.dnsSpremi')}</Btn
+						>
+					{/snippet}
+				</Panel>
+			{/if}
 			{#if dnsError}<div class="note bad" role="alert">{dnsError}</div>{/if}
 		</div>
 

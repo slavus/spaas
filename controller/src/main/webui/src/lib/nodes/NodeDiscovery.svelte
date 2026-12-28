@@ -12,8 +12,9 @@
 	import { deriveServiceName, groupRisks } from '../adopt';
 	import { short } from '../format';
 	import { t } from '../i18n/t';
+	import ExternalCaddy from '../caddy/ExternalCaddy.svelte';
 	import SaveFeedback from '../SaveFeedback.svelte';
-	import { refreshStatus } from '../session.svelte';
+	import { refreshStatus, session } from '../session.svelte';
 	import Btn from '../ui/Btn.svelte';
 	import Chip from '../ui/Chip.svelte';
 	import Confirm from '../ui/Confirm.svelte';
@@ -47,6 +48,9 @@
 	let caddyError = $state<unknown>(null);
 	let caddyBusy = $state(false);
 	let caddyConfirm = $state(false);
+	/** dijalog „Zadrži moj Caddy“: ime kontejnera (prazno: korisnik ga upisuje), null kad je zatvoren */
+	let keepCaddy = $state<string | null>(null);
+	const gateway = $derived((session.status?.gatewayNode ?? session.status?.edgeNode) === name);
 
 	const groups = $derived(report ? groupRisks(report.risks) : []);
 	const riskLed = { danger: 'err', warn: 'warn', info: 'off' } as const;
@@ -265,12 +269,16 @@
 								<td class="r">
 									{#if isCaddy(p)}
 										<Btn variant="primary" onclick={openCaddy}>{t('otkrivanje.preuzmiCaddy')}</Btn>
+										{#if gateway}<Btn onclick={() => (keepCaddy = p.container)}>{t('caddy.vlastitiZadrzi')}</Btn>{/if}
 									{/if}
 								</td>
 							</tr>
 						{/each}
 					</tbody>
 				</table>
+			{/if}
+			{#if gateway}
+				<button type="button" class="link" onclick={() => (keepCaddy = '')}>{t('caddy.vlastitiDrugi')}</button>
 			{/if}
 		</Panel>
 
@@ -380,6 +388,17 @@
 					{/if}
 					<Btn onclick={() => (caddyOpen = false)}>{t('potvrda.odustani')}</Btn>
 				</div>
+			</div>
+		</div>
+	</div>
+{/if}
+
+{#if keepCaddy !== null}
+	<div class="scrim">
+		<div class="sh dlg">
+			<div class="box" role="dialog" aria-modal="true" aria-labelledby="keep-title">
+				<h2 id="keep-title">{t('caddy.vlastitiZadrzi')}</h2>
+				<ExternalCaddy container={keepCaddy} mode="setup" onclose={() => (keepCaddy = null)} />
 			</div>
 		</div>
 	</div>

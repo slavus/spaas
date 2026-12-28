@@ -93,6 +93,7 @@
 	let confirmUpgrade = $state(false);
 
 	const httpRoutes = $derived((ov?.routes ?? []).filter((r) => !r.kind || r.kind === 'http'));
+	const external = $derived(ov?.externalCaddy === true);
 	const l4Routes = $derived((ov?.routes ?? []).filter((r) => r.kind === 'tcp' || r.kind === 'udp'));
 	/** L4 slušatelji servisa (app.yml l4), samo za pregled; uređuju se u Postavkama servisa */
 	const serviceL4 = $derived((ov?.l4 ?? []).filter((l) => !l.owner.startsWith('route:')));
@@ -624,7 +625,9 @@
 		{/if}
 
 		<Panel legend={t('l4.naslov')} sub={t('l4.opis')}>
-			{#if imageNoL4 && ov.caddyImage}
+			{#if external}
+				<div class="note info msg" role="note">{t('caddy.vlastitiL4')}</div>
+			{:else if imageNoL4 && ov.caddyImage}
 				<div class="note bad msg" role="alert" data-testid="caddy-outdated">
 					{t('l4.staraSlika', { trenutna: ov.caddyImage.current ?? '?', nova: ov.caddyImage.wanted })}
 					<div class="btns">
@@ -653,7 +656,7 @@
 			{#if ov.edgeFirewallPolicy === 'deferred'}
 				<div class="note msg" data-testid="l4-firewall-deferred">{t('l4.vatrozidOdgoden', { edge: ov.edgeNode ?? '' })}</div>
 			{/if}
-			<div class="note info msg">{t('l4.prekidUpozorenje')}</div>
+			{#if !external}<div class="note info msg">{t('l4.prekidUpozorenje')}</div>{/if}
 			{#if l4Routes.length === 0 && serviceL4.length === 0}
 				<p class="empty">{t('l4.prazno')}</p>
 			{:else}
@@ -715,7 +718,7 @@
 					</tbody>
 				</table>
 			{/if}
-			{#if manage}<div class="btns"><Btn variant="dark" disabled={busy || locked} onclick={newL4}>{t('l4.nova')}</Btn></div>{/if}
+			{#if manage && !external}<div class="btns"><Btn variant="dark" disabled={busy || locked} onclick={newL4}>{t('l4.nova')}</Btn></div>{/if}
 		</Panel>
 
 		{#if l4Form}

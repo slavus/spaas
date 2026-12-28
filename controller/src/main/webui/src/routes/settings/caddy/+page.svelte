@@ -8,8 +8,10 @@
 		type CaddyManual,
 		type CommitInfo,
 		type Drift,
+		type ExternalCaddyView,
 		type RouteSaved
 	} from '#lib/api.ts';
+	import ExternalCaddy from '#lib/caddy/ExternalCaddy.svelte';
 	import DriftBanner from '#lib/services/DriftBanner.svelte';
 	import { blockTitle, conversions, kindLabel, routeName, savedMessage } from '#lib/caddy.ts';
 	import { short, when } from '#lib/format.ts';
@@ -21,6 +23,8 @@
 
 	/** Postavke → Caddy: ručni dio Caddyfilea po blokovima, conf datoteke, generirani dio i povijest. */
 	let data = $state<CaddyManual | null>(null);
+	/** korisnikov Caddy (`caddy.mode: external`): ručnog dijela tada nema */
+	let external = $state<ExternalCaddyView | null>(null);
 	let history = $state<CommitInfo[]>([]);
 	/** drift Caddyfilea na edgeu (ručna izmjena na edgeu); null kad ga nema */
 	let drift = $state<Drift | null>(null);
@@ -54,8 +58,10 @@
 
 	async function load() {
 		try {
+			const x = await api.externalCaddy();
+			external = x.enabled ? x : null;
 			const [m, h, d] = await Promise.all([
-				api.caddyManual(),
+				external ? null : api.caddyManual(),
 				api.caddyHistory(),
 				// drift je dodatak stranici: njegova greška ne skriva ručni dio
 				api.drift().catch(() => [] as Drift[])
@@ -222,9 +228,13 @@
 {/snippet}
 
 <div class="cad">
-	<h3 class="s">{t('caddy.naslov')}</h3>
-	<p class="note info intro" role="note">{t('caddy.opis')}</p>
-	<p class="mu small">{t('caddy.postupno')}</p>
+	{#if external}
+		<h3 class="s">{t('caddy.vlastitiNaslov')}</h3>
+	{:else}
+		<h3 class="s">{t('caddy.naslov')}</h3>
+		<p class="note info intro" role="note">{t('caddy.opis')}</p>
+		<p class="mu small">{t('caddy.postupno')}</p>
+	{/if}
 
 	{#if drift}
 		{#key drift.detectedAt + drift.diff}
@@ -245,6 +255,10 @@
 		<div class="note msg" role="status"><ul>{#each warnings as w, i (i)}<li>{w}</li>{/each}</ul></div>
 	{/if}
 	{#if error}<div class="note bad msg pre" role="alert">{error}</div>{/if}
+
+	{#if external}
+		<ExternalCaddy container={external.container ?? ''} mode="settings" view={external} />
+	{/if}
 
 	{#if data}
 		{#if data.parseError}

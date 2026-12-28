@@ -724,6 +724,8 @@ export interface RoutesOverview {
 	edgeFirewallPolicy?: 'deny' | 'allow' | 'deferred' | null;
 	/** servis → zašto njegovi L4 zapisi (ili dio njih) nisu u Caddyfileu */
 	l4Excluded?: Record<string, string>;
+	/** gateway koristi korisnikov Caddy: bez L4 ruta i nadogradnje imagea */
+	externalCaddy?: boolean;
 }
 
 export interface RouteRequest {
@@ -820,6 +822,21 @@ export interface CaddyManual {
 	generatedPreview: string;
 	confFiles: string[];
 	lineOffset: number;
+}
+
+/** Korisnikov Caddy uz spaas (`caddy.mode: external`); `sites` i `global` su spaasove datoteke iz gita */
+export interface ExternalCaddyView {
+	enabled: boolean;
+	container: string | null;
+	sites: string | null;
+	global: string | null;
+}
+
+/** uvjeti (`snippet`: redak koji korisnik dodaje) i zapreke u klasteru (`subject`: servis, ruta ili domena) */
+export interface ExternalCaddyCheck {
+	conditions: { id: string; ok: boolean; snippet: string | null }[];
+	blockers: { code: string; subject: string | null }[];
+	ready: boolean;
 }
 
 export interface CaddyConvertRequest {
@@ -2118,6 +2135,13 @@ export const api = {
 	rollbackPlan: (id: string) => request<RollbackPlan>('GET', `/api/history/${enc(id)}/rollback`),
 	rollback: (id: string, confirmName: string) =>
 		request<{ jobId: string }>('POST', `/api/history/${enc(id)}/rollback`, { confirmName }),
+	externalCaddy: () => request<ExternalCaddyView>('GET', '/api/caddy/external'),
+	/** čita gateway i nakratko zapisuje probnu stranicu u spaasovu datoteku; ništa se ne učitava */
+	checkExternalCaddy: (container: string) =>
+		request<ExternalCaddyCheck>('POST', '/api/caddy/external/check', { container }),
+	enableExternalCaddy: (container: string) =>
+		request<{ jobId: string }>('POST', '/api/caddy/external/enable', { container }),
+	disableExternalCaddy: () => request<{ jobId: string }>('POST', '/api/caddy/external/disable'),
 	caddyManual: () => request<CaddyManual>('GET', '/api/caddy/manual'),
 	saveCaddyManual: (text: string, expectedHead: string) =>
 		request<RouteSaved>('PUT', '/api/caddy/manual', { text, expectedHead }),
