@@ -1,0 +1,2 @@
+title: 'Taking over an existing Caddy no longer writes the environment variables of the old Caddy container to the job output. If you took over a Caddy with version 0.1.0 and its Caddyfile uses variables, replace those tokens.'
+type: security
