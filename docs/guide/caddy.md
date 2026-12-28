@@ -99,8 +99,8 @@ On a server that already runs Caddy in a container you have two choices, both in
 | | **Keep my Caddy** | **Take over Caddy** |
 |---|---|---|
 | Container, image, Caddyfile | Stay yours; spaas never changes them | Replaced with spaas Caddy and the `spaas-caddy` image |
-| Interruption | None | All sites are unavailable for a short time |
-| What you do | Add one `import` line, once | Nothing for a simple Caddyfile |
+| Interruption | None, unless you have to change your compose file for the conditions below | All sites are unavailable for a short time |
+| What you do | Add one `import` line and connect the container to the gateway network, once | Nothing for a simple Caddyfile |
 | Certificates | Your Caddy, with your settings | spaas, with the DNS provider from its settings |
 | L4 routes, certificate delivery to services, Caddy metrics, Swarm | Not supported | Supported |
 
@@ -129,8 +129,8 @@ Conditions, which the dialog checks and shows with the lines to add:
 
 **Check again** creates the two files, so you can add the line before you turn the mode on. For the check, spaas puts a
 test site into `sites.caddy` for a moment without loading it. The mode cannot be turned on while the cluster has L4
-routes, services that receive certificates, a manual part in the spaas Caddyfile, or a domain that your Caddyfile
-already has.
+routes, services that receive certificates, a manual part in the spaas Caddyfile, a Swarm network, or a domain that your
+Caddyfile already has. It also cannot be turned on for a Caddy that spaas manages or that you adopted as a service.
 
 Good to know:
 
@@ -140,6 +140,8 @@ Good to know:
 - Your site wins: when you add a site for a domain that spaas serves, spaas leaves its route out and tells you.
 - If your Caddyfile has a `*.<base domain>` site, Caddy uses its wildcard certificate for the spaas domains under it and
   does not request one per domain (measured with Caddy 2.11.9 and `tls internal`).
+- `spaas/proxy.secret` is a secret. If you keep the configuration directory in git or copy it elsewhere, leave out
+  `spaas/`.
 - spaas does not store your Caddyfile, and its contents do not appear in git, logs or job output.
 - **Convert** refuses a project that a site in your Caddyfile still points to. Remove that site first, then convert
   with the domain. An upstream with a variable (`{env.X}`) cannot be checked; the plan names those sites.

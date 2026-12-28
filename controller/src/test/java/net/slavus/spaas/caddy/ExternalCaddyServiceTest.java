@@ -182,6 +182,22 @@ class ExternalCaddyServiceTest {
         assertTrue(failing().contains("admin"), failing().toString());
     }
 
+    /** Redak za uvoz koji već postoji ne traži se ponovno: dvostruki uvoz bi srušio provjeru. */
+    @Test
+    void importIsCheckedIndependentlyOfAdmin() {
+        user.adminUp = false;
+        assertEquals(List.of("admin"), failing());
+    }
+
+    @Test
+    void networkSnippetAlsoJoinsTheService() {
+        user.networks = List.of("druga");
+        String snippet = service.check(FakeUserCaddy.NAME).conditions().stream().filter(c -> c.id().equals("network"))
+                .findFirst().orElseThrow().snippet();
+        assertTrue(snippet.startsWith("services:\n") && snippet.contains("      - edge\n")
+                && snippet.contains("networks:\n  edge:\n    external: true"), snippet);
+    }
+
     @Test
     void networkOnlyAtRuntimeFails() {
         user.ex.seed(USER_COMPOSE, bytes("services:\n  caddy: {}\n"));

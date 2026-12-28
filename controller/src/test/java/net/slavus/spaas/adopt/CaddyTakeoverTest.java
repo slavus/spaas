@@ -506,6 +506,8 @@ class CaddyTakeoverTest {
         assertTrue(envText.contains("DNS_API_TOKEN=x") && envText.contains("CF_API_TOKEN=cf-secret-1")
                 && envText.contains("SITE_NAME=moj"), envText);
         assertTrue(s.log().contains("MISSING_VAR"), s.log());
+        assertFalse(s.toString().contains("cf-secret-1"), "okolina starog Caddyja je u poslu");
+        assertFalse(s.toString().contains("PATH=/usr/bin"), "okolina starog Caddyja je u poslu");
         // vrijednosti nikad u git
         JGitStore remote = remote();
         for (String path : List.of("caddy/Caddyfile", "caddy/conf/extra.caddy", "cluster.yml")) {
@@ -767,6 +769,22 @@ class CaddyTakeoverTest {
         assertEquals("proxy", p.old().project());
         assertEquals("spaas-caddy", p.dir());
         assertEquals(List.of("web"), p.networks());
+    }
+
+    /** Caddy {@code {$X}} zamjenjuje prije parsiranja, pa ga greška može citirati. */
+    @Test
+    void validationErrorDoesNotRevealEnvValues() {
+        node.write("/opt/old/conf/Caddyfile", "a.example.com {\n\theader X {$TAJNA}\n}\n"
+                .getBytes(StandardCharsets.UTF_8), "0644");
+        node.when("{{json .Config.Env}}", new ExecResult(0, "[\"TAJNA=vrlo-tajno-77\"]\n", ""));
+        node.when("run --rm --no-deps", new ExecResult(1, "", "Error: unexpected token 'vrlo-tajno-77'"));
+        CaddyTakeover t = takeover();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("failed", s.status(), s.log());
+        assertTrue(s.toString().contains("unexpected token"), s.toString());
+        assertFalse(s.toString().contains("vrlo-tajno-77"), "vrijednost varijable je u poslu");
     }
 
     /** Vlastiti {@code *.<osnovna>} ili modul koji spaas Caddy nema: ispad svih stranica bi bio uzaludan. */

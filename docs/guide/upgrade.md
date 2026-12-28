@@ -112,12 +112,15 @@ files after the migration (for example a service it saved) stay as they are and 
 A revert that fails for another reason (push rejected, network) is retried at every start and every 10 minutes while
 the repository is in the newer format.
 
-### Your own Caddy after a rollback
+### Your own Caddy and older versions
 
-A controller older than the one that added [Keep my Caddy](caddy.md#keep-your-own-caddy) ignores `caddy.mode: external`
-in `cluster.yml` and does not apply routes to your Caddy. Before you go back to such a version, turn the mode off in
-**Settings** → **Caddy**. After an automatic rollback the routes that are already in your Caddy keep working, but do not
-change domains or routes until you upgrade again.
+A controller older than the one that added [Keep my Caddy](caddy.md#keep-your-own-caddy) cannot read `cluster.yml` with
+`caddy.mode: external`: it reports invalid YAML and does not manage the cluster. Services and the routes already in your
+Caddy keep running. Before you install such a version, turn the mode off in **Settings** → **Caddy**.
+
+If the older version already runs, or you cannot remove the domains that **Turn off** requires, delete the keys `mode`
+and `container` under `caddy:` in `cluster.yml`, commit and push. The older version then does not update the routes in
+your Caddy.
 
 ## Backups
 

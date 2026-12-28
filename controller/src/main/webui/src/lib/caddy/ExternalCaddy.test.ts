@@ -10,6 +10,7 @@ vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/settings/c
 const { default: ExternalCaddy } = await import('./ExternalCaddy.svelte');
 const { default: CaddyPage } = await import('../../routes/settings/caddy/+page.svelte');
 const { default: RoutesPage } = await import('../../routes/routes/+page.svelte');
+const { default: NodeDiscovery } = await import('../nodes/NodeDiscovery.svelte');
 const { session } = await import('#lib/session.svelte.ts');
 
 const IDS = ['running', 'conf-directory', 'network', 'admin', 'import-sites'];
@@ -52,6 +53,7 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	goto.mockClear();
 	session.me = null;
+	session.status = null;
 });
 
 describe('external Caddy', () => {
@@ -126,6 +128,69 @@ describe('external Caddy', () => {
 		expect(calls.some((c) => c.url.endsWith('/disable'))).toBe(false);
 		await fireEvent.click(screen.getAllByRole('button', { name: t('caddy.vlastitiIskljuci') }).at(-1)!);
 		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/j2'));
+	});
+
+	it('viewAsDoesNotRunTheCheck', async () => {
+		session.me = { username: 'ana', viewAs: 'marko', permissions: [], cluster: ['cluster.settings'] } as never;
+		const calls = stub({ 'GET /api/caddy/external': VIEW, 'GET /api/drift': [] });
+		render(CaddyPage);
+		await screen.findByText(t('caddy.vlastitiSkriveno'));
+		expect(calls.some((c) => c.method === 'POST')).toBe(false);
+	});
+
+	/** Otkrivanje na gatewayu s Caddyjem `caddy:2` (prepoznat) ili bez ijednog prepoznatog proxyja. */
+	function discovery(enabled: boolean, proxies: string[], cluster = ['node.manage', 'cluster.settings']) {
+		session.me = { username: 'ana', permissions: cluster, cluster } as never;
+		session.status = { gatewayNode: 'edge', edgeNode: 'edge' } as never;
+		const calls = stub({
+			'GET /api/nodes/edge/discovery': {
+				os: 'Debian',
+				dockerVersion: '29',
+				projects: [],
+				standalone: [],
+				volumes: [],
+				proxies: proxies.map((container) => ({
+					container,
+					project: null,
+					image: 'caddy:2',
+					configHostPath: '/srv/conf',
+					networks: []
+				})),
+				sshd: {},
+				authorizedKeys: 1,
+				diskFreeBytes: -1,
+				firewall: 'none',
+				risks: [],
+				warnings: []
+			},
+			'GET /api/caddy/external': { ...VIEW, enabled },
+			'POST /api/caddy/external/check': check()
+		});
+		render(NodeDiscovery, { node: 'edge' });
+		return calls;
+	}
+	const button = (key: string) => screen.queryAllByRole('button', { name: t(key) });
+
+	it('discoveryOffersKeepingCaddy', async () => {
+		discovery(false, ['moj-caddy']);
+		await waitFor(() => expect(button('caddy.vlastitiZadrzi')).toHaveLength(1));
+		await fireEvent.click(button('caddy.vlastitiZadrzi')[0]);
+		expect(((await screen.findByLabelText(t('caddy.vlastitiKontejner'))) as HTMLInputElement).value).toBe('moj-caddy');
+	});
+
+	it('keptCaddyWithCustomImageCanBeTakenOver', async () => {
+		discovery(true, []);
+		await waitFor(() => expect(button('otkrivanje.preuzmiCaddy')).toHaveLength(1));
+		expect(button('caddy.vlastitiZadrzi')).toHaveLength(0);
+		expect(button('caddy.vlastitiDrugi')).toHaveLength(0);
+	});
+
+	it('keepingCaddyNeedsClusterSettings', async () => {
+		const calls = discovery(false, ['moj-caddy'], ['node.manage']);
+		await waitFor(() => expect(button('otkrivanje.preuzmiCaddy')).toHaveLength(1));
+		expect(button('caddy.vlastitiZadrzi')).toHaveLength(0);
+		expect(button('caddy.vlastitiDrugi')).toHaveLength(0);
+		expect(calls.some((c) => c.url === '/api/caddy/external')).toBe(false);
 	});
 
 	it('upgradeHiddenInExternalMode', async () => {

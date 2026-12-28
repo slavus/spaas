@@ -2,7 +2,9 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { api, type ExternalCaddyCheck, type ExternalCaddyView } from '#lib/api.ts';
+	import { viewingAs } from '#lib/access.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Code from '#lib/ui/Code.svelte';
@@ -38,7 +40,8 @@
 
 	$effect(() => {
 		untrack(() => {
-			if (target) check();
+			// provjera je POST: u načinu „prikaži kao“ poslužitelj je odbija
+			if (target && !viewingAs(session.me)) check();
 		});
 	});
 

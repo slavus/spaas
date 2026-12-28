@@ -145,32 +145,36 @@ public class ExternalCaddyService {
         boolean imports = false;
         Set<String> user = new TreeSet<>();
         if (running && conf) {
+            // poruke ExternalCaddyException ne citiraju konfiguraciju
             try {
                 // nedostajuće datoteke prve: bez njih pada i ispravan Caddyfile koji ih već uvozi
                 boolean on = c.externalCaddy() && container.equals(c.caddyTarget().container());
                 byte[] sites = ensureFiles(ex, f, on);
-                admin = savedIsRunning(ex, f);
-                if (admin) {
-                    Set<String> hosts;
-                    if (on) {
-                        hosts = ExternalCaddy.adapt(ex, f).hosts();
-                        // stranica GUI-ja je uvijek među spaasovima (ili je ima sam korisnik)
-                        imports = hosts.contains(("spaas." + c.baseDomain()).toLowerCase(java.util.Locale.ROOT));
-                    } else {
-                        hosts = probe(ex, f, sites);
-                        imports = hosts.remove(PROBE_HOST);
-                    }
-                    user.addAll(hosts);
-                    user.removeAll(CaddyfileRenderer.siteDomains(sites));
+                try {
+                    admin = savedIsRunning(ex, f);
+                } catch (RuntimeException e) {
+                    LOG.infof("Provjera vlastitog Caddyja: %s", e.getMessage());
                 }
+                // neovisno o admin API-ju: redak koji već postoji se ne traži ponovno
+                Set<String> hosts;
+                if (on) {
+                    hosts = ExternalCaddy.adapt(ex, f).hosts();
+                    // stranica GUI-ja je uvijek među spaasovima (ili je ima sam korisnik)
+                    imports = hosts.contains(("spaas." + c.baseDomain()).toLowerCase(java.util.Locale.ROOT));
+                } else {
+                    hosts = probe(ex, f, sites);
+                    imports = hosts.remove(PROBE_HOST);
+                }
+                user.addAll(hosts);
+                user.removeAll(CaddyfileRenderer.siteDomains(sites));
             } catch (RuntimeException e) {
-                // poruke ExternalCaddyException ne citiraju konfiguraciju
                 LOG.infof("Provjera vlastitog Caddyja: %s", e.getMessage());
             }
         }
         List<Condition> conditions = List.of(new Condition("running", running, null),
                 new Condition("conf-directory", conf, "- ./conf:/etc/caddy"),
-                new Condition("network", onNetwork, "networks:\n  " + network + ":\n    external: true"),
+                new Condition("network", onNetwork, "services:\n  caddy: # your Caddy service\n    networks: # keep the networks it already has\n      - default\n      - "
+                        + network + "\nnetworks:\n  " + network + ":\n    external: true"),
                 new Condition("admin", admin, null),
                 new Condition("import-sites", imports, "import spaas/sites.caddy"));
         List<Blocker> blockers = c.externalCaddy() ? List.of() : blockers(ex, state, edge, f, user);

@@ -525,6 +525,8 @@ public class CaddyTakeover {
         /** Datoteke koje je preuzimanje zapisalo na node i njihov prijašnji sadržaj (prazno: nije postojala). */
         private final Map<String, Optional<byte[]>> previous = new LinkedHashMap<>();
         private final String manual;
+        /** Vrijednosti varijabli Caddyja: u ispisu naredbi (npr. greška Caddyja) se skrivaju. */
+        private final Set<String> secrets = new java.util.HashSet<>();
         /** Domene iz spaasa koje moraju raditi i na novom Caddyju. */
         private List<DomainCheck> spaasChecks = List.of();
         private String oldHead;
@@ -858,7 +860,8 @@ public class CaddyTakeover {
             env.entries().forEach(e -> present.add(e.key()));
             Map<String, String> oldEnv = new LinkedHashMap<>();
             if (!p.envNames().isEmpty()) {
-                ExecResult r = exec("docker inspect -f '{{json .Config.Env}}' " + quote(p.old().container()), TIMEOUT);
+                // bez zapisa u posao: ispis je cijela okolina starog Caddyja
+                ExecResult r = ex.exec("docker inspect -f '{{json .Config.Env}}' " + quote(p.old().container()), TIMEOUT);
                 if (r.ok()) {
                     try {
                         for (tools.jackson.databind.JsonNode n : JSON.readTree(r.stdout())) {
@@ -867,10 +870,12 @@ public class CaddyTakeover {
                             if (eq > 0) oldEnv.put(kv.substring(0, eq), kv.substring(eq + 1));
                         }
                     } catch (RuntimeException e) {
-                        job.log("upozorenje: okolina starog Caddyja nije pročitana: " + e.getMessage());
+                        job.log("upozorenje: okolina starog Caddyja nije pročitana");
                     }
                 }
             }
+            secrets.addAll(oldEnv.values());
+            env.entries().forEach(e -> secrets.add(e.value()));
             boolean changed = existing.isEmpty();
             for (String name : p.envNames()) {
                 if (present.contains(name)) continue;
@@ -1003,7 +1008,7 @@ public class CaddyTakeover {
         private void must(JobStep s, String cmd, Duration timeout) {
             ExecResult r = exec(cmd, timeout);
             if (!r.ok()) {
-                s.fail(cmd + ": " + output(r));
+                s.fail(CaddyApplier.redact(cmd + ": " + output(r), secrets));
                 throw new StepFailed();
             }
         }
@@ -1012,7 +1017,7 @@ public class CaddyTakeover {
             try {
                 ExecResult r = exec(cmd, TIMEOUT);
                 if (!r.ok()) {
-                    errors.add(cmd + ": " + output(r));
+                    errors.add(CaddyApplier.redact(cmd + ": " + output(r), secrets));
                 }
                 return r.ok();
             } catch (RuntimeException e) {
@@ -1026,7 +1031,7 @@ public class CaddyTakeover {
             ExecResult r = ex.exec(cmd, timeout);
             String out = (r.stdout() + r.stderr()).strip();
             if (!out.isEmpty()) {
-                job.log(out);
+                job.log(CaddyApplier.redact(out, secrets));
             }
             return r;
         }

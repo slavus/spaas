@@ -7,8 +7,10 @@
 		type CaddyPlan,
 		type ComposeProject,
 		type DiscoveryReport,
+		type ExternalCaddyView,
 		type Proxy
 	} from '../api';
+	import { canCluster } from '../access';
 	import { deriveServiceName, groupRisks } from '../adopt';
 	import { short } from '../format';
 	import { t } from '../i18n/t';
@@ -51,12 +53,25 @@
 	/** dijalog „Zadrži moj Caddy“: ime kontejnera (prazno: korisnik ga upisuje), null kad je zatvoren */
 	let keepCaddy = $state<string | null>(null);
 	const gateway = $derived((session.status?.gatewayNode ?? session.status?.edgeNode) === name);
+	/** način vlastitog Caddyja; null bez prava na postavke klastera ili dok nije učitan */
+	let external = $state<ExternalCaddyView | null>(null);
+	const kept = $derived(external?.enabled === true);
+	const canKeep = $derived(external !== null && !kept);
 
 	const groups = $derived(report ? groupRisks(report.risks) : []);
 	const riskLed = { danger: 'err', warn: 'warn', info: 'off' } as const;
 
 	$effect(() => {
 		load(name);
+	});
+
+	$effect(() => {
+		if (!gateway || !canCluster(session.me, 'cluster.settings')) return;
+		// dodatak otkrivanju: greška samo skriva ponudu
+		api.externalCaddy().then(
+			(x) => (external = x),
+			() => (external = null)
+		);
 	});
 
 	async function load(n: string) {
@@ -267,9 +282,9 @@
 								<td class="mu">{p.configHostPath ?? '—'}</td>
 								<td class="mu">{p.networks.join(', ')}</td>
 								<td class="r">
-									{#if isCaddy(p)}
+									{#if isCaddy(p) && !kept}
 										<Btn variant="primary" onclick={openCaddy}>{t('otkrivanje.preuzmiCaddy')}</Btn>
-										{#if gateway}<Btn onclick={() => (keepCaddy = p.container)}>{t('caddy.vlastitiZadrzi')}</Btn>{/if}
+										{#if canKeep}<Btn onclick={() => (keepCaddy = p.container)}>{t('caddy.vlastitiZadrzi')}</Btn>{/if}
 									{/if}
 								</td>
 							</tr>
@@ -277,7 +292,11 @@
 					</tbody>
 				</table>
 			{/if}
-			{#if gateway}
+			{#if kept}
+				<!-- kontejner određuje cluster.yml: vlastiti image se u tablici ne mora prepoznati -->
+				<p>{t('caddy.vlastitiNaslov')}: <code>{external?.container}</code></p>
+				<div class="btns"><Btn variant="primary" onclick={openCaddy}>{t('otkrivanje.preuzmiCaddy')}</Btn></div>
+			{:else if canKeep}
 				<button type="button" class="link" onclick={() => (keepCaddy = '')}>{t('caddy.vlastitiDrugi')}</button>
 			{/if}
 		</Panel>
