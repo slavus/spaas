@@ -85,7 +85,10 @@ template).
   services `/apps/<name>`, so the service names `spaas` and `caddy` are reserved); older installs keep `/opt/spaas`,
   `/services` and network `edge` (`.env` without `SPAAS_NETWORK` and `SPAAS_SELF_COMPOSE_DIR`). `GET /api/status`
   has `gatewayNode` (and the older `edgeNode`), `basePath` and `gatewayNetwork`.
-- Pinned dependency versions only (no ranges), at least two weeks old.
+- Pinned dependency versions only (no ranges), at least two weeks old. Exception: base images and upstream tool
+  binaries in `images/` and `controller/src/main/docker/` (alpine, caddy builder and plugins, temurin, UBI micro,
+  Mandrel, restic, supercronic) take the latest release, pinned by exact version tag (no digest); downloaded binaries
+  are checksum-verified.
 - Site copy: no marketing phrases; `site/scripts/copy-lint.mjs` lists the banned words.
 - Tests first: write the failing test, see it fail, then implement.
 

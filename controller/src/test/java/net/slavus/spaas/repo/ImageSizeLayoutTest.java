@@ -31,7 +31,7 @@ class ImageSizeLayoutTest {
     @Test
     void caddyFinalStageIsAlpineWithBuiltBinary() throws Exception {
         String stage = finalStage(REPO.resolve("images/caddy/Dockerfile"));
-        assertTrue(Pattern.compile("^FROM alpine:[0-9.]+@sha256:[0-9a-f]{64}\\n").matcher(stage).find(), stage);
+        assertTrue(Pattern.compile("^FROM alpine:\\d+\\.\\d+\\.\\d+\\n").matcher(stage).find(), stage);
         assertTrue(stage.contains("COPY --from=builder /usr/bin/caddy /usr/bin/caddy"), stage);
         assertTrue(stage.contains("HEALTHCHECK"), stage);
         String df = Files.readString(REPO.resolve("images/caddy/Dockerfile"));
@@ -53,7 +53,7 @@ class ImageSizeLayoutTest {
                 "jlink stage from a temurin JDK on alpine");
         assertTrue(Pattern.compile("(?m)^\\s*jlink ").matcher(df).find() || df.contains("RUN jlink"), "jlink call");
         String stage = finalStage(dockerfile);
-        assertTrue(Pattern.compile("^FROM alpine:[0-9.]+@sha256:[0-9a-f]{64}\\n").matcher(stage).find(), stage);
+        assertTrue(Pattern.compile("^FROM alpine:\\d+\\.\\d+\\.\\d+\\n").matcher(stage).find(), stage);
         assertTrue(stage.contains("COPY --from=jlink /jre /opt/java"), stage);
         assertFalse(df.contains("ubi9/openjdk"), "no UBI OpenJDK base");
         // backup/ScriptSyntax runs `bash -n` in the controller process; alpine has no bash by default

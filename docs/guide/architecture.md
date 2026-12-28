@@ -88,8 +88,8 @@ When it adds a server (and when it installs backups) the controller pulls
 build context `images/node` to the server and builds the image there under the same name. The image is pulled or
 built only when the tag is missing on the server, so every change in `images/node` needs a new tag
 (`SpaasImages.NODE_TAG`, `deploy/node/compose.yml`) and a new `SpaasImages.NODE_CONTEXT_SHA256` (checked by
-`SpaasImagesTest`). Versions are pinned in `images/node/Dockerfile` (Alpine by digest, supercronic by sha256 for
-`amd64` and `arm64`). Backup scripts also start a helper container from the same image (`sqlite3 .backup`) with
+`SpaasImagesTest`). Versions are pinned in `images/node/Dockerfile` (Alpine by its exact version tag, supercronic by
+sha256 for `amd64` and `arm64`). Backup scripts also start a helper container from the same image (`sqlite3 .backup`) with
 `--pull never`, so the image must exist locally on every server.
 
 The controller writes `/etc/spaas/node/compose.yml` and `/etc/spaas/node/.env` (`SPAAS_BASE`, `SPAAS_NODE_IMAGE`,

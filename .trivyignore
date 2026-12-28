@@ -1,5 +1,7 @@
 # Trivy exceptions for ci.yml (repository scan) and release.yml (image scan). Both fail on CRITICAL and HIGH findings
-# that have a fix (ignore-unfixed). Prefer fixing (bump the base image or the dependency) over an entry here.
+# that have a fix (ignore-unfixed); the image scan only on OS packages, findings in the upstream binaries (restic,
+# supercronic, caddy) go to code scanning without failing the release and need no entry here. Prefer fixing (bump the
+# base image or the dependency) over an entry here.
 #
 # Format: one finding ID per line with an expiry, `<ID> exp:YYYY-MM-DD`; after that date Trivy reports it again.
 # Every entry needs a comment right above it: why it is acceptable, and what would remove it. At most a year ahead
@@ -11,15 +13,3 @@
 # are test fixtures (sshd, systemd). The controller images (Dockerfile.native, Dockerfile.jvm) already run as a
 # non-root user. Revisit when the node image can drop root (rootless Docker socket proxy).
 DS-0002 exp:2027-06-30
-
-# CVE-2026-124747 busybox (wget FTP resume heap overflow) in spaas-caddy and the JVM image (alpine 3.25.0). The fixed
-# busybox (1.38.0-r12, now r13) was built 2026-12-17, less than the two weeks a pinned dependency must age; the images
-# do not use wget for FTP (only the Caddy healthcheck calls wget, over HTTP to 127.0.0.1). Remove when an alpine image
-# or package with the fix is two weeks old: bump the alpine digest (or add the package upgrade) and a new CADDY_TAG.
-CVE-2026-124747 exp:2027-01-31
-
-# CVE-2026-146838 glibc (iconv buffer overflow) in the native controller image (UBI 9 micro 2.0-2026-12-13, glibc
-# 2.34-290.el9_9.2). The fix (el9_9.3) is only in the micro image of 2026-12-20, less than two weeks old. The
-# controller converts charsets in Java code, not through glibc iconv, and the image has no shell tools that take
-# untrusted input. Remove with the next micro image digest that has el9_9.3 and is two weeks old.
-CVE-2026-146838 exp:2027-01-31

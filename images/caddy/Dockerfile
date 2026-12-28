@@ -8,9 +8,9 @@
 #   old DNS Console to Cloud. The token is therefore a project Cloud API token (Read & Write), not the old DNS token.
 #   The plugin needs Caddy >= 2.11.2.
 #
-# L4 module, checked 2026-11-10:
-#   https://github.com/mholt/caddy-l4 (tag v0.1.2 of 2026-07-16, commit 42db5690; go.mod needs caddy v2.11.4,
-#   so it is built on 2.11.9). Modules layer4, layer4.handlers.{proxy,tls}, layer4.matchers.tls; Caddyfile: global
+# L4 module, checked 2026-12-28:
+#   https://github.com/mholt/caddy-l4 (tag v0.1.3 of 2026-11-12; go.mod needs caddy v2.11.7, so it is built on
+#   2.11.9). Modules layer4, layer4.handlers.{proxy,tls}, layer4.matchers.tls; Caddyfile: global
 #   option `layer4 { tcp/:636 { @m tls sni a.b.hr  route @m { tls  proxy tcp/10.0.0.5:389 } } udp/:53 { ... } }`
 #   (docs/servers.md, docs/matchers/tls.md, docs/examples/dns-over-tls.md).
 #
@@ -23,31 +23,31 @@
 #     secret_access_key {env.AWS_SECRET_ACCESS_KEY} region {env.AWS_REGION} }`
 #   The blocks are rendered by DnsProviders (controller); the values are only in the .env of Caddy on the gateway.
 #
-# Security bumps (spaas-caddy 0.6.2, Trivy 2026-12-27): caddy v2.11.9 is still the latest release, so the Go modules
-# with fixed CVEs are raised with `--replace` (a replace directive in the generated go.mod): klauspost/compress v1.20.5
-# (2026-11-19; CVE-2026-116591 fixed in 1.20.2) and golang.org/x/net v0.64.0 (2026-12-08; CVE-2026-78661,
-# CVE-2026-97044). Drop a replace once a caddy release requires that version or newer. The builder is pinned by digest
-# (multi-arch index of caddy:2.11.9-builder, rebuilt 2026-12-13); its Go must be >= 1.27.5 (Go stdlib CVEs).
-FROM caddy:2.11.9-builder@sha256:409a9e515de42fb07fda78ac23b0c37f75d6a039858c399cad3de5c1c97eeeeb AS builder
+# Caddy and the plugins are built as published: the official builder image of the latest caddy release (2.11.9,
+# checked 2026-12-28; the tag is rebuilt upstream for Go and alpine fixes) and the latest release of each plugin, with
+# the module versions they require, without `--replace` overrides. CVEs in the Go runtime or Go modules of the binary
+# are taken with the next caddy (or plugin) release; Trivy reports them in code scanning but they do not fail the
+# release (docs/guide/release.md, Vulnerability scans).
+FROM caddy:2.11.9-builder AS builder
 
 RUN xcaddy build \
     --with github.com/caddy-dns/hetzner/v2@v2.0.1 \
     --with github.com/caddy-dns/cloudflare@v0.2.4 \
     --with github.com/caddy-dns/route53@v1.6.3 \
-    --with github.com/mholt/caddy-l4@v0.1.2 \
-    --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.5 \
-    --replace golang.org/x/net=golang.org/x/net@v0.64.0
+    --with github.com/mholt/caddy-l4@v0.1.3
 
 # Final stage from plain alpine, not caddy:2.11.9: the official image already carries the stock 51 MB caddy binary in
 # its layers, so overwriting it shipped two binaries (124 MB image; now 68 MB, image study 2026-11-15). Below is what
 # the official image sets up (caddy-docker 2.11 alpine Dockerfile) minus the sample Caddyfile/index.html (the gateway
 # mounts its own conf/ on /etc/caddy). The builder already sets cap_net_bind_service (XCADDY_SETCAP=1) and COPY keeps
 # it; xcaddy's default go build flags already strip the binary (-s -w), keep them.
-# alpine 3.25.0 (multi-arch index digest, released 2026-12-04): 3.24.4 had busybox and openssl CVEs. The caddy binary is
-# static (CGO off), so the final stage does not have to match the builder's alpine release.
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+# alpine 3.25.1, the latest alpine release (checked 2026-12-28). The caddy binary is static (CGO off), so the final
+# stage does not have to match the builder's alpine release.
+FROM alpine:3.25.1
 
+# apk upgrade: OS package fixes published after the alpine image was built (the release scan fails on them)
 RUN apk add --no-cache ca-certificates libcap mailcap \
+    && apk upgrade --no-cache \
     && mkdir -p /config/caddy /data/caddy /etc/caddy /usr/share/caddy \
     && chmod 1777 /config/caddy /data/caddy
 

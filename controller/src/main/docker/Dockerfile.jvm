@@ -12,9 +12,9 @@
 # spaas.restic-binary); to ima samo native image.
 ###
 # JDK for jlink only; the image runs a jlink runtime on plain alpine (image study 2026-11-15: 541 MB -> ~150 MB,
-# gzip 247 -> ~130 MB; the UBI OpenJDK runtime base alone was 457 MB). Both pinned by digest (multi-arch index,
-# 2026-11-15); bump them together (same alpine release, temurin JDK 25 on alpine is musl, so is the runtime).
-FROM eclipse-temurin:25.0.5.1_2-jdk-alpine@sha256:22edbb1021420ae6e248519d1af07577742314d67d4c60fcbb2e285b7e47fa78 AS jlink
+# gzip 247 -> ~130 MB; the UBI OpenJDK runtime base alone was 457 MB). Both pinned by their exact version tag,
+# the latest releases (checked 2026-12-28); bump them together (temurin JDK 25 on alpine is musl, so is the runtime).
+FROM eclipse-temurin:25.0.5.1_2-jdk-alpine-3.24 AS jlink
 # Modules: `jdeps -s --multi-release 25` over target/quarkus-app (lib/boot, lib/main, quarkus, app) gives java.base,
 # logging, sql, naming, management, transaction.xa, desktop (java.beans), xml, security.jgss, security.sasl, rmi,
 # net.http, compiler (java.rmi is required at boot: NoClassDefFoundError java/rmi/RemoteException without it).
@@ -26,15 +26,16 @@ java.desktop,java.xml,java.security.jgss,java.security.sasl,java.rmi,java.net.ht
 jdk.naming.dns,jdk.zipfs,jdk.charsets,jdk.localedata,jdk.management,jdk.net \
       --strip-debug --no-man-pages --no-header-files --compress=zip-6 --output /jre
 
-# alpine 3.25.0 (as images/caddy; released 2026-12-04, 3.24.4 had busybox and openssl CVEs). The temurin JDK above is
-# built on alpine 3.24; both releases have musl 1.2.6, which is all the jlink runtime needs.
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+# alpine 3.25.1 (as images/caddy). The temurin JDK above is built on alpine 3.24 (no 3.25 variant yet); both releases
+# have musl 1.2.6, which is all the jlink runtime needs.
+FROM alpine:3.25.1
 COPY --from=jlink /jre /opt/java
 ENV JAVA_HOME=/opt/java PATH=/opt/java/bin:$PATH LANGUAGE='en_US:en'
 
 # bash: ScriptSyntax runs `bash -n` on every generated backup script before it goes to a node (UBI and the native
-# micro image have it, alpine does not)
+# micro image have it, alpine does not); apk upgrade: OS package fixes published after the alpine image was built
 RUN apk add --no-cache bash \
+    && apk upgrade --no-cache \
     && mkdir -p /work /data/state /data/keys \
     && chown 1001:root /work /data/state /data/keys \
     && chmod g+rwX /work \

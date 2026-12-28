@@ -38,7 +38,7 @@ class CaddyImageUpgradeTest {
         assertEquals(Job.OK, s.status(), s.log());
         String dir = net.slavus.spaas.deploy.ImageEnsure.buildDir(SpaasImages.caddy());
         assertTrue(ex.read(dir + "/Dockerfile").map(b -> new String(b, StandardCharsets.UTF_8))
-                .orElseThrow().contains("github.com/mholt/caddy-l4@v0.1.2"));
+                .orElseThrow().contains("github.com/mholt/caddy-l4@v0.1.3"));
         assertTrue(ex.commands().contains("docker build --label 'net.slavus.spaas.context-sha256="
                 + SpaasImages.CADDY_CONTEXT_SHA256 + "' -t '" + SpaasImages.caddy() + "' '" + dir + "'"),
                 ex.commands().toString());

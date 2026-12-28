@@ -69,7 +69,7 @@ class ControllerBackupE2EIT {
     static final String SUBNET = "10.251.77.0/24";
     private static final String REST_IMAGE = "restic/rest-server:0.13.0";
     private static final String RESTIC_IMAGE =
-            "restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a";
+            "restic/restic:0.20.0";
     private static final String ADMIN_USER = "spaas-admin";
     private static final String ADMIN_PASSWORD = "rest-admin-tajna-4e7a19c2";
     private static final String USER = "ana";

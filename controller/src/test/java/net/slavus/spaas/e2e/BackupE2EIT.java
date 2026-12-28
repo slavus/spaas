@@ -93,9 +93,9 @@ class BackupE2EIT {
     private static final Duration JOB_TIMEOUT = Duration.ofMinutes(10);
     private static final Duration T = Duration.ofMinutes(5);
     private static final String REST_IMAGE = "restic/rest-server:0.13.0";
-    /** Ista verzija kao u imageu kontrolera (Dockerfile.native), zakucana digestom. */
+    /** Ista verzija kao u imageu kontrolera (Dockerfile.native), zakucana tagom verzije. */
     private static final String CONTROLLER_RESTIC_IMAGE =
-            "restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a";
+            "restic/restic:0.20.0";
     private static final String CRONTAB = "/etc/spaas/backup/crontab";
     private static final Pattern SNAP_TS = Pattern.compile("\\d{8}T\\d{6}Z");
     private static final ObjectMapper JSON = Mappers.json();

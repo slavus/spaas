@@ -65,7 +65,7 @@ class WorkflowsTest {
         }
     }
 
-    /** Trivy: CRITICAL i HIGH koji imaju popravak ruše job; izuzeci samo u .trivyignore. */
+    /** Trivy vrata: CRITICAL i HIGH koji imaju popravak ruše job; izuzeci samo u .trivyignore. */
     static void assertTrivyGate(JsonNode with, String where) {
         assertEquals("CRITICAL,HIGH", with.path("severity").asText(), where);
         assertEquals("true", with.path("ignore-unfixed").asText(), where);
@@ -84,6 +84,9 @@ class WorkflowsTest {
         assertTrue(with.path("scanners").asText().contains("vuln") && with.path("scanners").asText().contains("misconfig"),
                 "ranjivosti i konfiguracija (Dockerfile, compose): " + with);
         assertTrivyGate(with, "ci.yml");
+        // ovisnosti repoa (npm, Maven) su naše: i njihove ranjivosti ruše PR (podiže ih Dependabot)
+        assertTrue(with.path("vuln-type").isMissingNode() || with.path("vuln-type").asText().contains("library"),
+                "ci.yml: ranjivosti biblioteka ruše PR: " + with);
         assertEquals("{\"contents\":\"read\"}", ci.path("permissions").toString());
     }
 
@@ -129,20 +132,37 @@ class WorkflowsTest {
                         e.getKey() + ": security-events samo za scan");
             }
         });
-        List<String> images = new ArrayList<>();
-        for (JsonNode s : steps(scan)) {
-            if (s.path("uses").asText().startsWith(TRIVY)) {
-                JsonNode with = s.path("with");
-                assertEquals("image", with.path("scan-type").asText());
-                assertEquals("sarif", with.path("format").asText());
-                assertEquals("true", with.path("limit-severities-for-sarif").asText());
-                assertTrivyGate(with, s.path("name").asText());
-                images.add(with.path("image-ref").asText());
+        // po imageu dva Trivy koraka: izvještaj (OS paketi i biblioteke/binariji u SARIF, ne ruši job) i vrata
+        // (samo OS paketi: CRITICAL i HIGH s popravkom ruše izdanje; popravljaju se podizanjem baznog imagea)
+        List<String> gates = new ArrayList<>();
+        List<String> reports = new ArrayList<>();
+        List<JsonNode> trivy = steps(scan).stream().filter(s -> s.path("uses").asText().startsWith(TRIVY)).toList();
+        for (int i = 0; i < trivy.size(); i++) {
+            JsonNode s = trivy.get(i);
+            JsonNode with = s.path("with");
+            String name = s.path("name").asText();
+            assertEquals("image", with.path("scan-type").asText(), name);
+            if (i > 0) {
+                assertTrue(s.path("if").asText().contains("always()"), name + ": i kad prethodni sken padne");
+            }
+            if ("sarif".equals(with.path("format").asText())) {
+                assertEquals("true", with.path("limit-severities-for-sarif").asText(), name);
+                assertEquals("CRITICAL,HIGH", with.path("severity").asText(), name);
+                assertEquals("true", with.path("ignore-unfixed").asText(), name);
+                assertEquals(".trivyignore", with.path("trivyignores").asText(), name);
+                assertEquals("os,library", with.path("vuln-type").asText(), name + ": izvještaj ima i binarije");
+                assertEquals("0", with.path("exit-code").asText(), name + ": izvještaj ne ruši izdanje");
+                reports.add(with.path("image-ref").asText());
+            } else {
+                assertEquals("os", with.path("vuln-type").asText(), name + ": vrata samo za OS pakete");
+                assertTrivyGate(with, name);
+                gates.add(with.path("image-ref").asText());
             }
         }
-        assertEquals(3, images.size(), images.toString());
+        assertEquals(3, gates.size(), gates.toString());
+        assertEquals(gates.stream().sorted().toList(), reports.stream().sorted().toList(), "isti imageovi");
         for (String img : new String[] {"spaas-controller@", "spaas-node@", "spaas-caddy@"}) {
-            assertTrue(images.stream().anyMatch(i -> i.contains(img)), img + " u " + images);
+            assertTrue(gates.stream().anyMatch(i -> i.contains(img)), img + " u " + gates);
         }
         JsonNode upload = step(scan, "github/codeql-action/upload-sarif@");
         assertTrue(upload.path("if").asText().contains("always()"), "SARIF i kad sken padne");

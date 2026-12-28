@@ -28,15 +28,15 @@ in `deploy/`) and a new `*_CONTEXT_SHA256`; `SpaasImagesTest` checks this.
 
 ### Image sizes
 
-Measured on amd64 (2026-11-15; the controller and `spaas-node` rows 2026-12-27). "Size" is the uncompressed image, "pull" roughly what a registry pull transfers
+Measured on amd64 (2026-12-28). "Size" is the uncompressed image, "pull" roughly what a registry pull transfers
 (gzip).
 
 | Image | Size | Pull | What makes it up |
 |---|---|---|---|
-| `spaas-controller` (native) | 176 MB (was 196 MB) | 66 MB (was 76 MB) | binary built with `-Os` 113 MB, restic (built from source) 37 MB, UBI 9 micro base 25 MB |
-| controller JVM image (`Dockerfile.jvm`, E2E and development only) | 151 MB (was 541 MB) | about 130 MB (was 247 MB) | jlink runtime on alpine, `lib/` 56 MB |
-| `spaas-caddy` 0.6.2 | 68 MB (was 124 MB) | 27 MB (was 49 MB) | Caddy with plugins 59 MB on alpine |
-| `spaas-node` 0.6.1 | 160 MB | 61 MB | docker compose 59 MB, docker CLI 28 MB, restic 27 MB, supercronic (built from source) 11 MB |
+| `spaas-controller` (native) | 178 MB (was 196 MB) | 69 MB (was 76 MB) | binary built with `-Os` 113 MB, restic (release binary) 31 MB, UBI 9 micro base 25 MB |
+| controller JVM image (`Dockerfile.jvm`, E2E and development only) | 154 MB (was 541 MB) | about 118 MB (was 247 MB) | jlink runtime on alpine, `lib/` 56 MB |
+| `spaas-caddy` 0.6.2 | 69 MB (was 124 MB) | 27 MB (was 49 MB) | Caddy with plugins 59 MB on alpine |
+| `spaas-node` 0.6.1 | 176 MB | 70 MB | restic 54 MB, docker compose 33 MB, docker CLI 33 MB, supercronic (release binary) 15 MB |
 
 UPX compression of the native binary is deliberately not used: it saves only about 5 MB of pull, but adds about half
 a second to startup and 45 to 65 MB of resident memory (the unpacked binary is not shared page cache).
@@ -84,17 +84,34 @@ release (not a pre-release) without `changelog/v<version>/version-summary.md`.
 ### Vulnerability scans (Trivy)
 
 - *Pull requests* (`ci` workflow): Trivy scans the repository: dependencies in `pom.xml` and `package-lock.json`,
-  Dockerfiles and compose files, and secrets.
+  Dockerfiles and compose files, and secrets. CRITICAL and HIGH findings that have a fixed version (`ignore-unfixed`)
+  fail the check, vulnerable dependencies included: they are ours to upgrade (Dependabot proposes the versions).
 - *Releases* (`scan` job): Trivy scans each built image (`spaas-controller`, and `spaas-node` and `spaas-caddy` when
-  their tags are new) for both architectures, by digest, before any tag is published. The results go to the
-  repository's *Security → Code scanning* page as SARIF, also when the scan fails.
+  their tags are new) for both architectures, by digest, before any tag is published, in two steps:
+  - the *report* covers OS packages and language packages and binaries (restic, supercronic, Caddy with its plugins,
+    the docker CLI and compose) and goes to the repository's *Security → Code scanning* page as SARIF. It never fails
+    the release;
+  - the *gate* covers only the OS packages of the base image (and secrets) and fails the release on CRITICAL and HIGH
+    findings that have a fixed version.
 
-Both fail on CRITICAL and HIGH findings that have a fixed version (`ignore-unfixed`); findings without a fix are not
-reported. Fix a finding by upgrading the dependency or the base image (for `spaas-node` and `spaas-caddy` that means
-a new tag, see [Images](#images)). When that is not possible yet, add the ID to `.trivyignore` with a comment that
+Base images (alpine, the caddy builder, eclipse-temurin, UBI 9 micro, Mandrel) and the third-party tools in the
+images (restic, supercronic, Caddy and its plugins) take the latest upstream release, without the two-week wait that
+applies to other dependencies, and are pinned by their most specific version tag (`alpine:3.25.1`,
+`ubi9-quarkus-micro-image:2.0-2026-12-27`), not by digest; `BaseImagePinTest` checks this. A rebuild of the same tag
+upstream (OS package fixes) is picked up by the next image build. Check for newer releases before every release.
+
+The images carry third-party tools as their projects publish them: restic and supercronic are the release binaries
+(checked against the published checksums), Caddy is built by the official `caddy:<version>-builder` image with the
+plugin versions as released. spaas does not rebuild them with a newer Go or replace their modules. A CVE in one of
+them shows up in code scanning and is taken with the next upstream release (raise the version and its checksums, and
+for `spaas-node` and `spaas-caddy` the tag, see [Images](#images)).
+
+An OS package finding fails the release. Fix it by upgrading the base image to a newer tag or, when no newer base
+image exists, the package in the Dockerfile (`apk upgrade`); for `spaas-node` and `spaas-caddy` that means a new
+tag. When that is not possible yet, add the ID to `.trivyignore` with a comment that
 says why it is acceptable and what would remove it, and an expiry date (`CVE-2026-12345 exp:2027-03-31`, at most a
 year ahead); after that date the finding fails the build again. `WorkflowsTest` checks the format. To see what CI
-will report, run the same Trivy version locally:
+will report, run the same Trivy version locally (the repository scan, then the gate and the full report of an image):
 
 ```sh
 docker run --rm -v "$PWD":/src:ro -v "$HOME/.m2":/root/.m2:ro aquasec/trivy:0.77.0 fs \
@@ -102,6 +119,10 @@ docker run --rm -v "$PWD":/src:ro -v "$HOME/.m2":/root/.m2:ro aquasec/trivy:0.77
   --skip-dirs /src/controller/target --skip-dirs /src/site/node_modules \
   --skip-dirs /src/controller/src/main/webui/node_modules /src
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD":/src:ro aquasec/trivy:0.77.0 image \
+  --pkg-types os --exit-code 1 \
+  --severity CRITICAL,HIGH --ignore-unfixed --ignorefile /src/.trivyignore ghcr.io/slavus/spaas-node:0.6.1
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD":/src:ro aquasec/trivy:0.77.0 image \
+  --pkg-types os,library \
   --severity CRITICAL,HIGH --ignore-unfixed --ignorefile /src/.trivyignore ghcr.io/slavus/spaas-node:0.6.1
 ```
 

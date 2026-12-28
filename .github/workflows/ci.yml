@@ -56,8 +56,10 @@ jobs:
       - run: npm run check
 
   # Dependencies (pom.xml, package-lock.json), Dockerfiles and compose files, secrets. Fails on CRITICAL and HIGH
-  # findings that have a fix; exceptions only in .trivyignore (with reason and expiry). The restored Maven cache lets
-  # Trivy resolve pom.xml locally instead of querying Maven Central.
+  # findings that have a fix; exceptions only in .trivyignore (with reason and expiry). Unlike the image scan in
+  # release.yml, vulnerable libraries fail here too: the npm and Maven dependencies are ours to bump (Dependabot),
+  # while the upstream binaries in the images (restic, supercronic, caddy) wait for their next release. The restored
+  # Maven cache lets Trivy resolve pom.xml locally instead of querying Maven Central.
   trivy:
     runs-on: ubuntu-latest
     steps:

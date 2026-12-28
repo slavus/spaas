@@ -30,7 +30,7 @@ public final class SpaasImages {
      * hash.
      */
     public static final String NODE_CONTEXT_SHA256 =
-            "07ed0f58ed1efaeba6587d80259fb28bb321d2b2c7321f69de16bf43f1fe9319";
+            "94e4141d30a4868451ac230f05b222861a47bc113fd06bf759ed5cf8f240f545";
 
     /**
      * Tag Caddyja na edgeu s DNS pluginovima i L4 modulom ({@code images/caddy}). Stariji edge ima lokalno ime
@@ -40,7 +40,7 @@ public final class SpaasImages {
 
     /** sha256 build konteksta {@code images/caddy} za koji vrijedi {@link #CADDY_TAG} (provjerava ga SpaasImagesTest). */
     public static final String CADDY_CONTEXT_SHA256 =
-            "6da3fc71db769951202be84a872348805ed9ecc0b25fd82b5509725ed66da01f";
+            "daeeb3db3fb959eb24bb490ff5b1a912a0571d180acb905c554a28dc311d6f2d";
 
     /** Labela imagea spaas-node / spaas-caddy: sha build konteksta ({@code *_CONTEXT_SHA256}) iz kojeg je izgrađen. */
     public static final String CONTEXT_LABEL = "net.slavus.spaas.context-sha256";

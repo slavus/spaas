@@ -253,9 +253,11 @@ jobs:
           path: digests/
           retention-days: 1
 
-  # Trivy sken svakog izgrađenog imagea (po digestu, prije multi-arch indeksa i taga): pada na CRITICAL i HIGH koji
-  # imaju popravak; izuzeci samo u .trivyignore (razlog i datum isteka). SARIF ide u GitHub code scanning (i kad sken
-  # padne). Imageovi su do merge posla dostupni samo po digestu, bez taga.
+  # Trivy sken svakog izgrađenog imagea (po digestu, prije multi-arch indeksa i taga), dva koraka po imageu:
+  #   izvještaj: OS paketi i biblioteke/binariji (restic, supercronic, caddy, docker CLI...), CRITICAL i HIGH s
+  #     popravkom, u SARIF za GitHub code scanning; ne ruši izdanje (binarije uzimamo s idućim izdanjem upstreama)
+  #   vrata: samo OS paketi baznog imagea; CRITICAL i HIGH s popravkom ruše izdanje (popravak: podići bazni image)
+  # Izuzeci samo u .trivyignore (razlog i datum isteka). Imageovi su do merge posla dostupni samo po digestu, bez taga.
   scan:
     needs: [meta, build]
     strategy:
@@ -291,47 +293,86 @@ jobs:
           for img in controller node caddy; do
             if [ -f "digests/$img" ]; then echo "$img=$(cat "digests/$img")" >> "$GITHUB_OUTPUT"; fi
           done
-      - name: Trivy spaas-controller
+      - name: Trivy spaas-controller (report)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.77.0
           scan-type: image
           image-ref: ${{ env.PREFIX }}/spaas-controller@${{ steps.digests.outputs.controller }}
+          vuln-type: os,library
           severity: CRITICAL,HIGH
           ignore-unfixed: true
-          exit-code: "1"
+          exit-code: "0"
           trivyignores: .trivyignore
           format: sarif
           limit-severities-for-sarif: true
           output: trivy-controller.sarif
-      - name: Trivy spaas-node
+      - name: Trivy spaas-controller (OS packages gate)
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ${{ env.PREFIX }}/spaas-controller@${{ steps.digests.outputs.controller }}
+          vuln-type: os
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+      - name: Trivy spaas-node (report)
         if: always() && steps.digests.outputs.node != ''
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.77.0
           scan-type: image
           image-ref: ${{ env.PREFIX }}/spaas-node@${{ steps.digests.outputs.node }}
+          vuln-type: os,library
           severity: CRITICAL,HIGH
           ignore-unfixed: true
-          exit-code: "1"
+          exit-code: "0"
           trivyignores: .trivyignore
           format: sarif
           limit-severities-for-sarif: true
           output: trivy-node.sarif
-      - name: Trivy spaas-caddy
+      - name: Trivy spaas-node (OS packages gate)
+        if: always() && steps.digests.outputs.node != ''
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ${{ env.PREFIX }}/spaas-node@${{ steps.digests.outputs.node }}
+          vuln-type: os
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+      - name: Trivy spaas-caddy (report)
         if: always() && steps.digests.outputs.caddy != ''
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.77.0
           scan-type: image
           image-ref: ${{ env.PREFIX }}/spaas-caddy@${{ steps.digests.outputs.caddy }}
+          vuln-type: os,library
           severity: CRITICAL,HIGH
           ignore-unfixed: true
-          exit-code: "1"
+          exit-code: "0"
           trivyignores: .trivyignore
           format: sarif
           limit-severities-for-sarif: true
           output: trivy-caddy.sarif
+      - name: Trivy spaas-caddy (OS packages gate)
+        if: always() && steps.digests.outputs.caddy != ''
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ${{ env.PREFIX }}/spaas-caddy@${{ steps.digests.outputs.caddy }}
+          vuln-type: os
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
       # jedan upload po imageu: code scanning ne spaja više SARIF-a istog alata i kategorije
       - name: SARIF spaas-controller
         if: always() && hashFiles('trivy-controller.sarif') != ''

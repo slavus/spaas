@@ -14,12 +14,11 @@
 #
 # /data/state: SQLite, git radna kopija i restic cache; /data/keys: age ključ, SSH ključ, known_hosts (0600).
 ###
-# Bazni imageovi su pinani digestom (multi-arch indeks) koji je prošao NativeImageSmokeIT (2026-12-27; Mandrel jdk-25
-# of 2026-12-13).
-# Pri podizanju: novi digest (docker buildx imagetools inspect <image>:<tag>), isti u quarkus.native.builder-image
-# (application.properties), pa native build i NativeImageSmokeIT; najmanje jednom u tromjesečju zbog sigurnosnih
-# zakrpa UBI-ja i Mandrela.
-FROM quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25@sha256:321e89a847d419f671c2ccab0ec572262ef48858cfb72174f18d2e0bc01e1a20 AS build
+# Bazni imageovi su pinani najtočnijim tagom verzije (bez digesta), zadnjim izdanjem: Mandrel 25.0.5.1-Final s
+# datumom builda, UBI 9 micro 2.0 s datumom builda (provjereno 2026-12-28, prošao NativeImageSmokeIT).
+# Pri podizanju: novi tag (quay.io, tagovi s datumom), isti u quarkus.native.builder-image (application.properties),
+# pa native build i NativeImageSmokeIT; uz svako izdanje spaasa, zbog sigurnosnih zakrpa UBI-ja i Mandrela.
+FROM quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:25.0.5.1-Final-java25-2026-12-27 AS build
 ARG SPAAS_VERSION=0.0.0-dev
 # heap native-image procesa (Quarkus: quarkus.native.native-image-xmx); stroj s malo memorije treba gornju granicu
 ARG NATIVE_XMX=5g
@@ -43,42 +42,37 @@ RUN --mount=type=cache,id=spaas-m2,target=/home/quarkus/.m2,uid=1001,gid=1001 \
     && rm -rf target src/main/webui/node_modules src/main/webui/node src/main/webui/build
 
 # restic: održavanje S3/rest repozitorija (check, forget --prune) ide u procesu kontrolera, da administratorske
-# vjerodajnice backupa nikad ne dođu na node (backup/ResticProcess, spaas.restic-binary); oko 31 MB.
-# Built from source since 2026-12-27 (Trivy): the v0.20.0 release binaries are built with Go 1.27.4 and
-# golang.org/x/net v0.62.0, which have CVEs fixed in Go 1.27.5 and x/net v0.64.0 (2026-12-08). Source: the release
-# tarball, sha256 from the release's SHA256SUMS (matches the sha256 computed over the download); x/net raised with
-# `go get`, the rest of go.sum unchanged; build flags as restic's helpers/build-release-binaries (CGO off, -s -w,
-# disable_grpc_modules; without selfupdate, the container never updates itself). Toolchain: golang:1.27.5-alpine3.24
-# (multi-arch index digest, image of 2026-12-11), the same as supercronic in images/node (BaseImagePinTest). Go back
-# to the release binary once one is built with a Go and x/net without known CVEs.
-# Nodeovi (spaas/node, alpine 3.20) imaju restic 0.16.4; oba koriste format repozitorija v2 i iste lockove, a
+# vjerodajnice backupa nikad ne dođu na node (backup/ResticProcess, spaas.restic-binary). Statički Go binary iz
+# GitHub releasea restic/restic, pinano 2026-12-28: v0.20.0 (2026-11-19), sha256 po arhitekturi iz SHA256SUMS releasea
+# (poklapa se sa sha256 izračunatim nad preuzetim .bz2); oko 31 MB. Binary se ne gradi ovdje: CVE-ovi u Go-u ili
+# Go modulima restica (Trivy ih prijavljuje u code scanning, izdanje ne ruše) rješavaju se idućim izdanjem restica.
+# Nodeovi (spaas/node, alpine 3.25) imaju restic 0.20.0 iz alpinea; oba koriste format repozitorija v2 i iste lockove, a
 # RESTIC_REST_USERNAME/PASSWORD postoje od 0.16. BackupE2EIT održavanje izvodi baš s 0.20.0 (restic/restic:0.20.0).
-# Micro image nema CA certifikate, a restic (Go) ih traži za https cilj: bundle (ca-certificates) iz alpinea ove faze.
-# CA bundle je zamrznut s ovim imageom: pri svakom podizanju digesta osvježi ga, a barem jednom godišnje podigni pin,
-# da novi i opozvani korijenski certifikati stignu u image.
-FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS restic
+# Micro image nema CA certifikate, a restic (Go) ih traži za https cilj: bundle (ca-certificates) iz istog alpinea kao
+# spaas/node, svježi pri svakom buildu (apk add), pa novi i opozvani korijenski certifikati stižu s idućim izdanjem.
+FROM alpine:3.25.1 AS restic
+ARG TARGETARCH
 ARG RESTIC_VERSION=0.20.0
-ARG RESTIC_SRC_SHA256=7def5bbe05e62640f7b030b865b6f304701fd876f7836f5a6a603b56e1f4e30a
-ARG XNET_VERSION=v0.64.0
+ARG RESTIC_SHA256_AMD64=0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7
+ARG RESTIC_SHA256_ARM64=1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef
 RUN set -eu; \
-    apk add --no-cache ca-certificates; \
-    wget -q -O /tmp/restic.tar.gz \
-        "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic-${RESTIC_VERSION}.tar.gz"; \
-    echo "${RESTIC_SRC_SHA256}  /tmp/restic.tar.gz" | sha256sum -c -; \
-    mkdir /src; \
-    tar -xzf /tmp/restic.tar.gz -C /src --strip-components=1; \
-    cd /src; \
-    export CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath; \
-    go get "golang.org/x/net@${XNET_VERSION}"; \
-    go build -ldflags "-s -w" -tags disable_grpc_modules -o /usr/local/bin/restic ./cmd/restic; \
-    /usr/local/bin/restic version; \
-    cd /; \
-    rm -rf /src /tmp/restic.tar.gz /root/go/pkg /go/pkg /root/.cache/go-build
+    apk add --no-cache curl ca-certificates; \
+    case "${TARGETARCH:-$(uname -m)}" in \
+        amd64|x86_64)  arch=amd64; sha="$RESTIC_SHA256_AMD64" ;; \
+        arm64|aarch64) arch=arm64; sha="$RESTIC_SHA256_ARM64" ;; \
+        *) echo "nepodržana arhitektura: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/restic.bz2 \
+        "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${arch}.bz2"; \
+    echo "${sha}  /tmp/restic.bz2" | sha256sum -c -; \
+    bunzip2 -c /tmp/restic.bz2 > /usr/local/bin/restic; \
+    chmod 0755 /usr/local/bin/restic; \
+    rm -f /tmp/restic.bz2
 
 # UBI9 varijanta micro imagea: Mandrel builder (UBI9) linka protiv glibc 2.34, a quarkus-micro-image:2.0 je UBI8
 # (glibc 2.28) i binarni ne krene ("GLIBC_2.34 not found").
-# micro image 2.0-2026-12-13 (multi-arch index digest): glibc 2.34-290.el9_9.2 (CVE-2026-136270)
-FROM quay.io/quarkus/ubi9-quarkus-micro-image:2.0@sha256:1c719f166a37f33b92025b0120e668481a73a544938903cae29f5d96bbf8b33b
+# micro image 2.0-2026-12-27, the latest weekly build (checked 2026-12-28)
+FROM quay.io/quarkus/ubi9-quarkus-micro-image:2.0-2026-12-27
 ARG SPAAS_VERSION=0.0.0-dev
 # format repoa koji ovaj kontroler podržava (RepoFormat.CURRENT, brani DockerfileLabelTest): nadogradnja spaasa po
 # labeli zna hoće li novi kontroler migrirati repo i smije li se natrag na stariji image
