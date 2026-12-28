@@ -271,6 +271,8 @@ jobs:
       PREFIX: ${{ needs.meta.outputs.prefix }}
       # Trivy čita image izravno iz registryja (bez docker pulla), s tokenom posla
       TRIVY_IMAGE_SRC: remote
+      # the scan runs on amd64; without the platform Trivy looks for linux/amd64 in the arm64 index and fails
+      TRIVY_PLATFORM: linux/${{ matrix.arch }}
       TRIVY_USERNAME: ${{ github.actor }}
       TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
     steps:
