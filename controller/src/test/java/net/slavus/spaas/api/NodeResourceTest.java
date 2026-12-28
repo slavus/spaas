@@ -22,6 +22,8 @@ import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.HostKeyMismatchException;
 import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.testsupport.GitLog;
+import net.slavus.spaas.testsupport.Jobs;
 import net.slavus.spaas.testsupport.RecordingExecutor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -78,8 +80,9 @@ class NodeResourceTest {
         RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
         Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
 
-        String commit = api().body(node("worker-1")).post("/api/nodes")
-                .then().statusCode(200).extract().path("commit");
+        var added = api().body(node("worker-1")).post("/api/nodes").then().statusCode(200).extract();
+        String commit = added.path("commit");
+        Jobs.await(jobService, added.path("jobId"));
 
         assertEquals(commit, git.head());
         assertEquals(1, ex.commands().size());
@@ -263,9 +266,13 @@ class NodeResourceTest {
     void basePathChangesOnlyWithoutManagedServices() {
         RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
         Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
-        api().body(node("w-base")).post("/api/nodes").then().statusCode(200);
+        // svaki 200 pokreće instalaciju backupa na nodeu (posao), a ona servisu bez restic lozinke lozinku commita:
+        // posao koji još radi kad se dolje doda managed-x pomaknuo bi HEAD usred provjere
+        Jobs.await(jobService, api().body(node("w-base")).post("/api/nodes").then().statusCode(200)
+                .extract().path("jobId"));
 
-        api().body(Map.of("basePath", "/srv/apps/")).patch("/api/nodes/w-base").then().statusCode(200);
+        Jobs.await(jobService, api().body(Map.of("basePath", "/srv/apps/")).patch("/api/nodes/w-base").then()
+                .statusCode(200).extract().path("jobId"));
         String yml = new String(git.read("nodes/w-base.yml").orElseThrow(), StandardCharsets.UTF_8);
         assertTrue(yml.contains("basePath: /srv/apps\n"), yml);
         api().body(Map.of("basePath", "apps")).patch("/api/nodes/w-base").then().statusCode(422);
@@ -276,14 +283,15 @@ class NodeResourceTest {
             commitService("legacy-x", new net.slavus.spaas.repo.ServiceSpec.Adoption(
                     net.slavus.spaas.repo.ServiceSpec.Adoption.State.UNMANAGED, "/opt/x", "x", java.util.List.of("compose.yml"),
                     java.util.List.of()));
-            api().body(Map.of("basePath", "/apps")).patch("/api/nodes/w-base").then().statusCode(200);
+            Jobs.await(jobService, api().body(Map.of("basePath", "/apps")).patch("/api/nodes/w-base").then()
+                    .statusCode(200).extract().path("jobId"));
 
             commitService("managed-x", null);
             String before = git.head();
             api().body(Map.of("basePath", "/srv")).patch("/api/nodes/w-base").then().statusCode(422)
                     .body("violations[0].code", equalTo("NODE_HAS_SERVICES"))
                     .body("violations[0].message", containsString("managed-x"));
-            assertEquals(before, git.head());
+            assertEquals(before, git.head(), "odbijena promjena ne commita: " + GitLog.recent(git));
         } finally {
             net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(),
                     java.util.Set.of("services/legacy-x/app.yml", "services/managed-x/app.yml", "nodes/w-base.yml"),
@@ -295,7 +303,8 @@ class NodeResourceTest {
     void removeNodeDeletesYmlPeerAndBackupCredentials() {
         RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
         Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
-        api().body(node("w-del")).post("/api/nodes").then().statusCode(200);
+        Jobs.await(jobService, api().body(node("w-del")).post("/api/nodes").then().statusCode(200)
+                .extract().path("jobId"));
         net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(
                 "wireguard/peers/w-del.pub", ("B".repeat(43) + "=\n").getBytes(StandardCharsets.UTF_8),
                 "secrets/backup/w-del.age", new byte[] {1, 2, 3}), java.util.Set.of(), "test", "test"));
@@ -369,7 +378,8 @@ class NodeResourceTest {
     void removeNodeReportsFailedEdgeSync() throws Exception {
         RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
         Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
-        api().body(node("w-warn")).post("/api/nodes").then().statusCode(200);
+        Jobs.await(jobService, api().body(node("w-warn")).post("/api/nodes").then().statusCode(200)
+                .extract().path("jobId"));
         // edge ima WireGuard (ključ u gitu), ali sinkronizacija na edgeu ne uspije
         net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(
                 "wireguard/peers/edge.pub", ("E".repeat(43) + "=\n").getBytes(StandardCharsets.UTF_8)),
