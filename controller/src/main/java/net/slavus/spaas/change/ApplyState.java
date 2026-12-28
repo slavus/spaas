@@ -42,7 +42,32 @@ public class ApplyState {
         out.remove(CADDY);
         out.remove(EDGE_FIREWALL);
         out.remove(EDGE_FIREWALL_WAIT);
-        out.removeIf(r -> r.startsWith(DEFERRED));
+        out.removeIf(r -> r.startsWith(DEFERRED) || r.startsWith(CADDY_CLEANUP));
+        return out;
+    }
+
+    /** Prefiks retka: rute iz nedovršenog uključivanja treba ukloniti s korisnikova Caddyja (kontejner iza prefiksa). */
+    static final String CADDY_CLEANUP = "__caddy_cleanup__";
+
+    /**
+     * Uključivanje korisnikova Caddyja {@code container} je počelo pisati rute, a commit još nije prošao; preživljava
+     * restart kontrolera, pa se rute uklone i kad je posao prekinut.
+     */
+    public void addCaddyCleanup(String container) {
+        insertPending(CADDY_CLEANUP + container);
+    }
+
+    public void removeCaddyCleanup(String container) {
+        removePending(CADDY_CLEANUP + container);
+    }
+
+    /** Kontejneri s rutama iz nedovršenog uključivanja. */
+    public Set<String> caddyCleanups() {
+        Set<String> out = new TreeSet<>();
+        query("SELECT service FROM pending_apply", rs -> {
+            String s = rs.getString(1);
+            if (s.startsWith(CADDY_CLEANUP)) out.add(s.substring(CADDY_CLEANUP.length()));
+        });
         return out;
     }
 

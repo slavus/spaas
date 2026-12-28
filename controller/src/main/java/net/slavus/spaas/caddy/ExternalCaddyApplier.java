@@ -23,6 +23,10 @@ final class ExternalCaddyApplier {
     private ExternalCaddyApplier() {}
 
     static DeployResult apply(NodeExecutor ex, String root, CaddyTarget target, byte[] sites) {
+        if (EdgeCaddyState.retired(target.container())
+                && !java.util.Arrays.equals(sites, CaddyfileRenderer.emptyExternal())) {
+            return new DeployResult(true, "vlastiti Caddy je isključen; rute se ne primjenjuju\n", "");
+        }
         StringBuilder log = new StringBuilder();
         Set<String> omitted = new TreeSet<>();
         try {

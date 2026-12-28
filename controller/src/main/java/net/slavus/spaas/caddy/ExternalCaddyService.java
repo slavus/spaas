@@ -1,5 +1,6 @@
 package net.slavus.spaas.caddy;
 
+import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
@@ -8,6 +9,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -123,7 +125,8 @@ public class ExternalCaddyService {
         });
     }
 
-    private record Inspected(Check check, Set<String> userDomains) {}
+    /** {@code project}: compose projekt kontejnera, null kad ga nema. */
+    private record Inspected(Check check, Set<String> userDomains, String project) {}
 
     private Inspected inspect(NodeExecutor ex, ClusterState state, NodeConfig edge, String container) {
         ClusterConfig c = state.cluster();
@@ -144,13 +147,15 @@ public class ExternalCaddyService {
         if (running && conf) {
             try {
                 // nedostajuće datoteke prve: bez njih pada i ispravan Caddyfile koji ih već uvozi
-                byte[] sites = ensureFiles(ex, f, c.externalCaddy());
+                boolean on = c.externalCaddy() && container.equals(c.caddyTarget().container());
+                byte[] sites = ensureFiles(ex, f, on);
                 admin = savedIsRunning(ex, f);
                 if (admin) {
                     Set<String> hosts;
-                    if (c.externalCaddy()) {
+                    if (on) {
                         hosts = ExternalCaddy.adapt(ex, f).hosts();
-                        imports = CaddyfileRenderer.siteDomains(sites).stream().allMatch(hosts::contains);
+                        // stranica GUI-ja je uvijek među spaasovima (ili je ima sam korisnik)
+                        imports = hosts.contains(("spaas." + c.baseDomain()).toLowerCase(java.util.Locale.ROOT));
                     } else {
                         hosts = probe(ex, f, sites);
                         imports = hosts.remove(PROBE_HOST);
@@ -170,31 +175,40 @@ public class ExternalCaddyService {
                 new Condition("import-sites", imports, "import spaas/sites.caddy"));
         List<Blocker> blockers = c.externalCaddy() ? List.of() : blockers(ex, state, edge, f, user);
         return new Inspected(new Check(conditions, blockers,
-                blockers.isEmpty() && conditions.stream().allMatch(Condition::ok)), user);
+                blockers.isEmpty() && conditions.stream().allMatch(Condition::ok)), user, f == null ? null : f.project());
     }
 
     /** Je li mreža gatewaya i u composeu: mreža dodana samo naredbom nestaje kad korisnik ponovno stvori kontejner. */
     private static boolean inCompose(NodeExecutor ex, ExternalCaddy.Facts f, String network) {
-        if (f.composeFiles().isEmpty()) return true;
+        boolean readable = false;
         for (String file : f.composeFiles()) {
             try {
-                if (ex.read(file).map(ComposeFile::parse).filter(x -> x.declaresNetwork(network)).isPresent()) return true;
+                Optional<byte[]> compose = ex.read(file);
+                if (compose.isEmpty()) continue;
+                readable = true;
+                if (ComposeFile.parse(compose.get()).declaresNetwork(network)) return true;
             } catch (RuntimeException e) {
                 LOG.debugf("Compose korisnikova Caddyja nije pročitan: %s", file);
             }
         }
-        return false;
+        // bez composea na gatewayu (samostalan kontejner, alat koji ga drži drugdje) vrijedi stanje kontejnera
+        return !readable;
     }
 
     /** Stvara prazne datoteke koje nedostaju; vraća sadržaj {@code sites.caddy}. */
-    private static byte[] ensureFiles(NodeExecutor ex, ExternalCaddy.Facts f, boolean enabled) {
+    private byte[] ensureFiles(NodeExecutor ex, ExternalCaddy.Facts f, boolean enabled) {
         byte[] empty = CaddyfileRenderer.emptyExternal();
         byte[] sites = SpaasDir.read(ex, f.confHostDir(), ExternalCaddyApplier.SITES).orElse(null);
-        // probna stranica prekinute provjere
-        boolean probe = !enabled && sites != null && CaddyfileRenderer.siteDomains(sites).contains(PROBE_HOST);
-        if (sites == null || probe) {
+        if (sites == null) {
             SpaasDir.write(ex, f.confHostDir(), ExternalCaddyApplier.SITES, empty, "0644", null);
             sites = empty;
+            if (enabled) applyState.setCaddyPending(true); // netko je obrisao datoteku: rute se vraćaju
+        }
+        // probna stranica provjere koju je prekinula veza
+        String text = new String(sites, StandardCharsets.UTF_8);
+        if (text.contains(PROBE)) {
+            sites = text.replace(PROBE, "").getBytes(StandardCharsets.UTF_8);
+            SpaasDir.write(ex, f.confHostDir(), ExternalCaddyApplier.SITES, sites, "0644", null);
         }
         if (SpaasDir.read(ex, f.confHostDir(), ExternalCaddyApplier.GLOBAL).isEmpty()) {
             SpaasDir.write(ex, f.confHostDir(), ExternalCaddyApplier.GLOBAL, empty, "0644", null);
@@ -228,17 +242,19 @@ public class ExternalCaddyService {
                 || managedRunning(ex, edge.basePath() + "/" + c.caddyDir() + "/compose.yml")) {
             add(out, new Blocker("CADDY_MANAGED", null));
         }
-        if (f != null && f.project() != null) {
-            for (ServiceSpec s : state.services().values()) {
-                boolean same = s.adoption() != null && f.project().equals(s.adoption().project())
-                        || f.project().equals(s.name());
-                if (edge.name().equals(s.node()) && same) out.add(new Blocker("CADDY_IS_SERVICE", s.name()));
-            }
-        }
+        if (f != null) out.addAll(serviceBlockers(state, edge.name(), f.project()));
         for (String d : new TreeSet<>(ExternalCaddyDomains.wanted(state))) {
             if (user.contains(d)) out.add(new Blocker(ChangeChecks.USER_DOMAIN, d));
         }
         return List.copyOf(out);
+    }
+
+    /** Servisi na gatewayu koji su compose projekt korisnikova Caddyja. */
+    private static List<Blocker> serviceBlockers(ClusterState state, String edge, String project) {
+        if (project == null) return List.of();
+        return state.services().values().stream().filter(s -> edge.equals(s.node()) && (project.equals(s.name())
+                || s.adoption() != null && project.equals(s.adoption().project())))
+                .map(s -> new Blocker("CADDY_IS_SERVICE", s.name())).toList();
     }
 
     private static boolean managedRunning(NodeExecutor ex, String compose) {
@@ -339,26 +355,28 @@ public class ExternalCaddyService {
             next = state.withCluster(RepoYaml.read(clusterYml(container), ClusterConfig.class));
             EdgeCaddyState.setUserDomains(i.userDomains());
             EdgeCaddyChange.Rendered r = edgeCaddy.render(next, null, new HashMap<>());
+            EdgeCaddyState.unretire(container);
+            applyState.addCaddyCleanup(container);
             DeployResult d = apply(ex, edge, next, r.caddyfile());
             job.log(d.log());
             if (!d.ok()) throw new IllegalStateException(d.error());
             s.ok(d.error());
 
             s = job.step("Commit");
-            s.ok(commitEnable(container, r, d, user));
-            audit.record(user, AUDIT_ON, container);
+            s.ok(commitEnable(container, i.project(), r, d, user));
+            afterCommit(() -> audit.record(user, AUDIT_ON, container));
         } catch (RuntimeException e) {
             s.fail(message(e));
-            if (next != null) undo(job, edgeName, next);
-            EdgeCaddyState.forgetExternal();
+            if (next == null || undo(job, edgeName, next, container)) EdgeCaddyState.forgetExternal();
         }
     }
 
-    private String commitEnable(String container, EdgeCaddyChange.Rendered applied, DeployResult d, String user) {
+    private String commitEnable(String container, String project, EdgeCaddyChange.Rendered applied, DeployResult d, String user) {
         return RepoLock.run(() -> {
             String head = edgeCaddy.sync(user);
             ClusterState state = ClusterState.load(git);
-            List<Blocker> late = repoBlockers(state);
+            List<Blocker> late = new ArrayList<>(repoBlockers(state));
+            late.addAll(serviceBlockers(state, state.cluster().edgeNode(), project));
             if (state.cluster().externalCaddy() || !late.isEmpty()) {
                 throw new IllegalStateException("Repozitorij se u međuvremenu promijenio"
                         + (late.isEmpty() ? "" : ": " + violation(late.getFirst()).message()) + "; ponovi uključivanje");
@@ -375,10 +393,13 @@ public class ExternalCaddyService {
             state.caddyConfFiles().keySet().forEach(p -> deletes.add(RepoPaths.caddyConfDir() + "/" + p));
             String commit = CommitPush.run(CommitSource.JOB, git, head, writes, deletes,
                     "caddy: vlastiti Caddy (" + container + ")", user);
-            applyState.caddyApplied(ChangeChecks.routeOwners(applied.routable(), applied.routes()));
-            applyState.setCaddyAppliedSha(d.applied());
-            // promjena koja je stigla između primjene i commita: primjenjuje je watcher
-            applyState.setCaddyPending(!java.util.Arrays.equals(r.caddyfile(), applied.caddyfile()));
+            afterCommit(() -> {
+                applyState.removeCaddyCleanup(container);
+                // promjena koja je stigla između primjene i commita: primjenjuje je watcher
+                applyState.setCaddyPending(!java.util.Arrays.equals(r.caddyfile(), applied.caddyfile()));
+                applyState.caddyApplied(ChangeChecks.routeOwners(applied.routable(), applied.routes()));
+                applyState.setCaddyAppliedSha(d.applied());
+            });
             return commit;
         });
     }
@@ -394,16 +415,79 @@ public class ExternalCaddyService {
         return RepoYaml.write(root);
     }
 
-    /** Prazne datoteke i reload: korisnikov Caddy opet radi samo sa svojim stranicama. */
-    private void undo(Job job, String edgeName, ClusterState next) {
+    /** Commit je već na remoteu: greška zapisa u bazu ne smije pokrenuti povratak. */
+    private static void afterCommit(Runnable r) {
+        try {
+            r.run();
+        } catch (RuntimeException e) {
+            LOG.warn("Stanje vlastitog Caddyja nakon commita nije zapisano", e);
+        }
+    }
+
+    /**
+     * Prazne datoteke i reload: korisnikov Caddy opet radi samo sa svojim stranicama. Kad ne uspije (false), ponavlja
+     * {@link #recover}.
+     */
+    private boolean undo(Job job, String edgeName, ClusterState next, String container) {
         JobStep s = job.step("Povratak");
         try (NodeExecutor ex = executors.forNode(edgeName)) {
-            DeployResult d = apply(ex, edge(next), next, CaddyfileRenderer.emptyExternal());
-            if (d.ok()) s.ok("spaasove datoteke su prazne, git nije promijenjen");
-            else s.fail(d.error());
+            DeployResult d = empty(ex, edge(next), next, container);
+            if (d.ok()) {
+                applyState.removeCaddyCleanup(container);
+                s.ok("spaasove datoteke su prazne, git nije promijenjen");
+                return true;
+            }
+            s.fail(d.error() + "; ponavlja se automatski");
         } catch (RuntimeException e) {
-            s.fail(message(e));
+            s.fail(message(e) + "; ponavlja se automatski");
         }
+        return false;
+    }
+
+    /**
+     * Rute iz uključivanja koje nije došlo do commita (restart kontrolera, nedostupan gateway) uklanjaju se s
+     * korisnikova Caddyja; ponavlja se dok ne uspije. Bez takvog zapisa ne radi ništa.
+     */
+    @Scheduled(every = "60s", delayed = "45s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    void recover() {
+        for (String container : applyState.caddyCleanups()) {
+            String node = null;
+            try {
+                String name = edge(RepoLock.run(() -> ClusterState.load(git))).name();
+                if (!nodeOps.tryClaim(name, "uklanjanje ruta s vlastitog Caddyja")) return; // i uključivanje u tijeku
+                node = name;
+                nodeOps.asOwner(name, () -> cleanUp(container));
+            } catch (RuntimeException e) {
+                LOG.warnf("Rute s Caddyja %s nisu uklonjene: %s", container, message(e));
+            } finally {
+                if (node != null) nodeOps.release(node);
+            }
+        }
+    }
+
+    private void cleanUp(String container) {
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        ClusterConfig c = state.cluster();
+        if (c.externalCaddy() && container.equals(c.caddyTarget().container())) {
+            applyState.removeCaddyCleanup(container); // commit je ipak prošao
+            applyState.setCaddyPending(true);
+            return;
+        }
+        NodeConfig edge = edge(state);
+        try (NodeExecutor ex = executors.forNode(edge.name())) {
+            if (!ExternalCaddy.missing(ex, container)) {
+                DeployResult d = empty(ex, edge, state, container);
+                if (!d.ok()) throw new IllegalStateException(d.error());
+            }
+        }
+        applyState.removeCaddyCleanup(container);
+        if (!c.externalCaddy()) EdgeCaddyState.forgetExternal();
+    }
+
+    /** Prazni spaasove datoteke u kontejneru {@code container}; mreža gatewaya za to nije potrebna. */
+    private DeployResult empty(NodeExecutor ex, NodeConfig edge, ClusterState state, String container) {
+        return caddy.apply(ex, edge.name(), edge.basePath(), new CaddyTarget(state.cluster().caddyDir(), container,
+                null), CaddyfileRenderer.emptyExternal(), Map.of(), true);
     }
 
     private DeployResult apply(NodeExecutor ex, NodeConfig edge, ClusterState state, byte[] sites) {
@@ -438,23 +522,33 @@ public class ExternalCaddyService {
 
     private void runDisable(Job job, String edgeName, String user) {
         JobStep s = job.step("Uklanjanje ruta s tvojeg Caddyja");
-        boolean emptied = false;
+        String container = null;
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             ClusterState state = RepoLock.run(() -> ClusterState.load(git));
             requireOffPossible(state);
-            DeployResult d = apply(ex, edge(state), state, CaddyfileRenderer.emptyExternal());
-            job.log(d.log());
-            if (!d.ok()) throw new IllegalStateException(d.error());
-            emptied = true;
-            s.ok("spaasove datoteke su prazne");
+            container = state.cluster().caddyTarget().container();
+            // od sada nijedna druga primjena (watcher, uklanjanje servisa) ne vraća rute
+            EdgeCaddyState.retire(container);
+            if (ExternalCaddy.missing(ex, container)) {
+                s.ok("kontejner " + container + " više ne postoji");
+            } else {
+                DeployResult d = empty(ex, edge(state), state, container);
+                job.log(d.log());
+                if (!d.ok()) throw new IllegalStateException(d.error());
+                s.ok("spaasove datoteke su prazne");
+            }
             s = job.step("Commit");
             s.ok(commitDisable(user));
             EdgeCaddyState.forgetExternal();
-            audit.record(user, AUDIT_OFF, state.cluster().caddyTarget().container());
+            String off = container;
+            afterCommit(() -> audit.record(user, AUDIT_OFF, off));
         } catch (RuntimeException e) {
             s.fail(message(e));
-            // način je i dalje uključen: watcher vraća rute
-            if (emptied) applyState.setCaddyPending(true);
+            if (container != null) {
+                // način je i dalje uključen, a ne zna se dokle je primjena došla: watcher vraća rute
+                EdgeCaddyState.unretire(container);
+                applyState.setCaddyPending(true);
+            }
         }
     }
 
@@ -478,9 +572,11 @@ public class ExternalCaddyService {
             }
             String commit = CommitPush.run(CommitSource.JOB, git, head, writes, deletes,
                     "caddy: vlastiti Caddy isključen", user);
-            applyState.caddyApplied(Map.of());
-            applyState.setCaddyAppliedSha(null);
-            applyState.setCaddyPending(false);
+            afterCommit(() -> {
+                applyState.setCaddyPending(false);
+                applyState.caddyApplied(Map.of());
+                applyState.setCaddyAppliedSha(null);
+            });
             return commit;
         });
     }

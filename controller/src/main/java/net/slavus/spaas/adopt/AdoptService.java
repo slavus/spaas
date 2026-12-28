@@ -139,7 +139,9 @@ public class AdoptService {
 
         String commit = RepoLock.run(() -> {
             git.fetchAndFastForward();
-            if (ClusterState.load(git).services().containsKey(svc) || git.read(RepoPaths.appYml(svc)).isPresent()) {
+            ClusterState now = ClusterState.load(git);
+            requireNotUserCaddy(now.cluster(), node, info);
+            if (now.services().containsKey(svc) || git.read(RepoPaths.appYml(svc)).isPresent()) {
                 throw violation("SERVICE_EXISTS", "Servis već postoji: " + svc + ". Odaberi drugo ime.");
             }
             // šifriranje pod RepoLockom nakon dohvata: rotacija ključa ili novi recovery ključ u međuvremenu ne smiju
@@ -155,7 +157,6 @@ public class AdoptService {
         return new ImportResult(commit, List.copyOf(notes));
     }
 
-    /** Napomena o šifriranoj izvornoj datoteci; samo imena ključeva, nikad vrijednosti. */
     /** Projekt korisnikova Caddyja ({@code caddy.mode: external}) ostaje izvan spaasa: servis bi ga smio rekreirati. */
     public static void requireNotUserCaddy(net.slavus.spaas.repo.ClusterConfig c, String node, ComposeProjectInfo p) {
         if (c.externalCaddy() && node.equals(c.edgeNode())
@@ -165,6 +166,7 @@ public class AdoptService {
         }
     }
 
+    /** Napomena o šifriranoj izvornoj datoteci; samo imena ključeva, nikad vrijednosti. */
     public static String secretNote(String rel, Set<String> keys) {
         return "Datoteka " + rel + " sadrži doslovne tajne (" + String.join(", ", keys) + ") pa je u gitu"
                 + " šifrirana (source/" + rel + ".age).";

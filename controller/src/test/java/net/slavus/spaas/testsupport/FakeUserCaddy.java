@@ -32,6 +32,8 @@ public final class FakeUserCaddy {
     public volatile Runnable beforeAdapt = () -> {};
     /** Izvodi se prije svakog {@code caddy validate}. */
     public volatile Runnable beforeValidate = () -> {};
+    /** Izvodi se nakon svakog uspješnog {@code caddy reload}. */
+    public volatile Runnable afterReload = () -> {};
     /** Zapis u {@code spaas/} baca (prekinuta veza). */
     public volatile boolean dropWrites;
     /** Stranice korisnikova Caddyfilea na disku. */
@@ -59,6 +61,7 @@ public final class FakeUserCaddy {
     public FakeUserCaddy(RecordingExecutor ex) {
         this.ex = ex;
         ex.when(c -> c.startsWith("docker inspect --type container"), this::inspect);
+        ex.when(c -> c.startsWith("docker ps -a "), () -> ok(exists ? NAME + "\n" : ""));
         ex.when(c -> c.startsWith("stat -c %u /proc/"), () -> ok("1000\n"));
         ex.whenStdin(c -> SPAAS_DIR.matcher(c).find(), this::spaasDir);
         ex.when(c -> c.contains(" caddy adapt "), () -> {
@@ -74,6 +77,7 @@ public final class FakeUserCaddy {
             if (!r.ok()) return r;
             if (reloadFails) return error("sending configuration to instance: " + SECRET);
             loaded = r.stdout();
+            afterReload.run();
             return ok("");
         });
         ex.when(c -> c.contains("127.0.0.1:2019/config/"), () -> adminUp ? ok(running()) : error("refused " + SECRET));
@@ -113,13 +117,18 @@ public final class FakeUserCaddy {
         return f == null ? List.of() : CaddyfileRenderer.siteDomains(f);
     }
 
+    /** Konfiguracija s diska, kao da ju je korisnik upravo učitao. */
+    public String adapted() {
+        return check(true).stdout();
+    }
+
     private String running() {
         return loaded == null ? "{}" : loaded;
     }
 
     private ExecResult inspect() {
         if (!exists) return error("No such container");
-        return ok("{\"image\":\"moj/caddy:1\",\"running\":" + running + ",\"pid\":" + (running ? 77 : 0) + ",\"mounts\":"
+        return ok("{\"name\":\"/" + NAME + "\",\"image\":\"moj/caddy:1\",\"running\":" + running + ",\"pid\":" + (running ? 77 : 0) + ",\"mounts\":"
                 + mounts + ",\"networks\":{" + networks.stream().map(n -> "\"" + n + "\":{}")
                         .collect(Collectors.joining(",")) + "},\"networkMode\":\"" + networkMode + "\",\"labels\":"
                 + labels + "}");

@@ -356,4 +356,128 @@ class ExternalCaddyServiceTest {
         assertEquals("CADDY_IS_SERVICE", e.violations().get(0).code());
         AdoptService.requireNotUserCaddy(on.cluster(), "radnik", p);
     }
+
+    /** Veza pukne usred probe, pa ni vraćanje ne uspije: sljedeća provjera makne ostatak i prolazi. */
+    @Test
+    void leftoverProbeIsRemovedByTheNextCheck() {
+        service.check(FakeUserCaddy.NAME);
+        int[] calls = {0};
+        user.beforeAdapt = () -> {
+            if (++calls[0] == 2) {
+                user.dropWrites = true;
+                throw new IllegalStateException("veza prekinuta");
+            }
+        };
+        assertFalse(service.check(FakeUserCaddy.NAME).ready());
+        assertEquals(List.of("http://spaas-probe.invalid"), user.spaasDomains());
+        user.beforeAdapt = () -> {};
+        user.dropWrites = false;
+        assertTrue(service.check(FakeUserCaddy.NAME).ready());
+        assertEquals(List.of(), user.spaasDomains());
+    }
+
+    /** Druga primjena (watcher, uklanjanje servisa) usred isključivanja ili nakon njega ne vraća rute. */
+    @Test
+    void lateApplyDoesNotRefillADisabledCaddy() {
+        assertEquals(Job.OK, enable().status());
+        ClusterState on = ClusterState.load(store);
+        byte[] sites = user.file("sites.caddy");
+        Runnable late = () -> new CaddyApplier().apply(user.ex, "edge", on.nodes().get("edge").basePath(),
+                on.cluster().caddyTarget(), sites, Map.of(), true);
+        // usred posla: nakon što su datoteke ispražnjene, a prije commita
+        user.afterReload = () -> {
+            user.afterReload = () -> {};
+            Thread t = Thread.ofVirtual().start(late);
+            lateApply = t;
+        };
+        assertEquals(Job.OK, Jobs.await(jobs, service.disable("ana")).snapshot().status());
+        join(lateApply);
+        assertEquals(List.of(), user.spaasDomains());
+        late.run();
+        assertEquals(List.of(), user.spaasDomains());
+        // ponovno uključivanje opet smije pisati
+        assertEquals(Job.OK, enable().status());
+        assertEquals(List.of("spaas.test.local"), user.spaasDomains());
+    }
+
+    /** Kontroler je stao (ili gateway nije dostupan) između primjene i commita: rute se poslije uklanjaju. */
+    @Test
+    void interruptedEnableIsCleanedUpLater() {
+        user.beforeValidate = () -> {
+            user.beforeValidate = () -> {};
+            // commit neće uspjeti, a ni povratak: gateway nestaje nakon ove primjene
+            user.afterReload = () -> user.dropWrites = true;
+            pushL4();
+        };
+        assertEquals(Job.FAILED, enable().status());
+        assertEquals(List.of("spaas.test.local"), user.spaasDomains());
+        assertTrue(EdgeCaddyState.attention().containsKey("caddy-external"), "neuspjeli povratak ostaje u pažnji");
+
+        service.recover();
+        assertEquals(List.of("spaas.test.local"), user.spaasDomains(), "gateway još nije dostupan");
+        user.dropWrites = false;
+        EdgeCaddyState.reset(); // novi proces kontrolera
+        service.recover();
+        assertEquals(List.of(), user.spaasDomains());
+        assertFalse(user.loaded.contains("test.local"));
+        assertFalse(EdgeCaddyState.attention().containsKey("caddy-external"));
+        int before = user.ex.commands().size();
+        service.recover();
+        assertEquals(before, user.ex.commands().size(), "nakon čišćenja nema više posla");
+    }
+
+    @Test
+    void failedDisableIsRetried() {
+        assertEquals(Job.OK, enable().status());
+        user.userError = "/etc/caddy/Caddyfile:7";
+        assertEquals(Job.FAILED, Jobs.await(jobs, service.disable("ana")).snapshot().status());
+        assertTrue(applyState.caddyPending());
+    }
+
+    /** Kontejnera više nema: isključivanje ne traži nemoguće. */
+    @Test
+    void disableWorksWhenTheContainerIsGone() {
+        assertEquals(Job.OK, enable().status());
+        user.exists = false;
+        Job.Snapshot s = Jobs.await(jobs, service.disable("ana")).snapshot();
+        assertEquals(Job.OK, s.status(), s.steps().toString());
+        assertFalse(ClusterState.load(store).cluster().externalCaddy());
+    }
+
+    @Test
+    void containerIdIsNotAName() {
+        ExternalCaddyException e = assertThrows(ExternalCaddyException.class,
+                () -> ExternalCaddy.inspect(user.ex, "0123456789ab"));
+        assertNotNull(e.getMessage());
+        assertTrue(!service.check("0123456789ab").ready());
+    }
+
+    /** Uz uključen način import se i dalje provjerava, i kad su datoteke prazne. */
+    @Test
+    void missingImportIsReportedWhileEnabled() {
+        assertEquals(Job.OK, enable().status());
+        user.ex.seed(FakeUserCaddy.CONF + "/spaas/sites.caddy", CaddyfileRenderer.emptyExternal());
+        user.imports = false;
+        user.loaded = user.adapted();
+        assertEquals(List.of("import-sites"), failing());
+    }
+
+    volatile Thread lateApply;
+
+    private static void join(Thread t) {
+        try {
+            t.join();
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private void pushL4() {
+        try {
+            push(Map.of("routes/ldap.yml", "name: ldap\nkind: tcp\nlisten: 636\nupstream: 198.51.100.7:636\n"
+                    + "via: direct\n"));
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
 }

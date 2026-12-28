@@ -31,7 +31,7 @@ public final class ExternalCaddy {
     private static final String CONF = "/etc/caddy";
     private static final String CONFIG_ARGS = " --config " + CONF + "/Caddyfile --adapter caddyfile";
     /** Samo potrebna polja: cijeli {@code docker inspect} sadrži i okolinu kontejnera. */
-    private static final String FORMAT = "{\"image\":{{json .Config.Image}},\"running\":{{json .State.Running}},"
+    private static final String FORMAT = "{\"name\":{{json .Name}},\"image\":{{json .Config.Image}},\"running\":{{json .State.Running}},"
             + "\"pid\":{{json .State.Pid}},\"mounts\":{{json .Mounts}},"
             + "\"networks\":{{json .NetworkSettings.Networks}},\"networkMode\":{{json .HostConfig.NetworkMode}},"
             + "\"labels\":{{json .Config.Labels}}}";
@@ -62,6 +62,9 @@ public final class ExternalCaddy {
         ExecResult r = ex.exec("docker inspect --type container -f " + quote(FORMAT) + " " + quote(container), TIMEOUT);
         if (!r.ok()) throw new ExternalCaddyException(Step.INSPECT);
         JsonNode n = json(r.stdout(), Step.INSPECT);
+        // ID kontejnera se mijenja pri svakoj rekreaciji, pa se prihvaća samo ime
+        String name = n.path("name").asString("");
+        if (!name.isEmpty() && !name.equals("/" + container)) throw new ExternalCaddyException(Step.INSPECT);
         String conf = null;
         for (JsonNode m : n.path("mounts")) {
             if ("bind".equals(m.path("Type").asString("")) && CONF.equals(m.path("Destination").asString(""))) {
@@ -84,6 +87,12 @@ public final class ExternalCaddy {
                 conf != null, List.copyOf(networks), "host".equals(n.path("networkMode").asString("")),
                 project.isEmpty() ? null : project,
                 files.isEmpty() ? List.of() : List.of(files.split(",")), uid);
+    }
+
+    /** Je li sigurno da kontejner ne postoji (Docker odgovara, a nema ga na popisu). */
+    static boolean missing(NodeExecutor ex, String container) {
+        ExecResult r = ex.exec("docker ps -a --format '{{.Names}}'", TIMEOUT);
+        return r.ok() && r.stdout().lines().map(String::strip).noneMatch(container::equals);
     }
 
     /** Konfiguracija iz Caddyfilea na disku (sa svim importima), kakvu bi Caddy učitao. */

@@ -1,3 +1,4 @@
+# GET putanje bez parametara putanje (NativeSmokeGetsTest ih uspoređuje s resursima; NativeImageSmokeIT ih poziva kao admin)
 /api/attention
 /api/attention/handshakes
 /api/attention/nodes

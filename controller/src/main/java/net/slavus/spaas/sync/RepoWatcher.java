@@ -666,12 +666,14 @@ public class RepoWatcher {
         Set<String> drained = new TreeSet<>();
         Set<String> appYmlChanged = new TreeSet<>();
         boolean caddyFile = false;
+        boolean clusterYml = false;
         for (var change : git.drainRemoteChangesWithBase().entrySet()) {
             String p = change.getKey();
             if (envUnchanged(p, change.getValue())) {
                 // ponovno šifriranje (recovery ključ, rotacija): drugi šifrat, isti .env; servis se ne primjenjuje
                 continue;
             }
+            if (p.equals(RepoPaths.clusterYml())) clusterYml = true;
             if (p.equals(RepoPaths.rbacYml())) {
                 deferOrMark(paused, ApplyState.Deferred.RBAC, rbacDirty);
             } else if (p.startsWith(net.slavus.spaas.provision.UserSshKeys.DIR + "/")) {
@@ -694,8 +696,21 @@ public class RepoWatcher {
                 }
             }
         }
+        if (clusterYml) {
+            net.slavus.spaas.caddy.EdgeCaddyState.clearRetired();
+            caddyFile |= externalCaddy();
+        }
         applyState.addPending(drained, caddyFile);
         return appYmlChanged;
+    }
+
+    /** Ručno promijenjen {@code caddy.container} (ili uključen način): rute idu na taj kontejner. */
+    private boolean externalCaddy() {
+        try {
+            return ClusterState.load(git).cluster().externalCaddy();
+        } catch (RuntimeException e) {
+            return false; // neispravan cluster.yml javlja krug primjene
+        }
     }
 
     private void deferOrMark(boolean paused, ApplyState.Deferred kind, AtomicBoolean dirty) {

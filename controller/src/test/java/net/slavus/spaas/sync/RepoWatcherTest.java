@@ -346,6 +346,20 @@ class RepoWatcherTest {
         assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
     }
 
+    /** Ručno promijenjen {@code caddy.container}: rute moraju na novi kontejner, i nakon ranijeg isključivanja. */
+    @Test
+    void externalContainerChangeMarksCaddyPending() throws Exception {
+        RepoWatcher w = settledWatcher();
+        assertFalse(applyState.caddyPending());
+        String cluster = new String(store.read("cluster.yml").orElseThrow(), StandardCharsets.UTF_8);
+        remoteCommit(Map.of("cluster.yml", utf8(cluster.stripTrailing() + "\ncaddy:\n  takenOver: false\n"
+                + "  mode: external\n  container: novi-caddy\n")));
+
+        w.sync();
+
+        assertTrue(applyState.caddyPending(), String.valueOf(w.lastError()));
+    }
+
     @Test
     void caddyConfChangeMarksCaddyPending() throws Exception {
         RepoWatcher w = settledWatcher();

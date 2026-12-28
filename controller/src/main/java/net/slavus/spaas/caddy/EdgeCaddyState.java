@@ -184,6 +184,27 @@ public final class EdgeCaddyState {
         return out;
     }
 
+    /** Kontejneri s kojih je način {@code external} isključen (ili se isključuje): rute se na njih više ne pišu. */
+    private static final Set<String> RETIRED = ConcurrentHashMap.newKeySet();
+
+    /** Primjena koja je krenula prije isključivanja ne smije vratiti rute na korisnikov Caddy. */
+    static void retire(String container) {
+        RETIRED.add(container);
+    }
+
+    static void unretire(String container) {
+        RETIRED.remove(container);
+    }
+
+    static boolean retired(String container) {
+        return RETIRED.contains(container);
+    }
+
+    /** {@code cluster.yml} je promijenjen izvan kontrolera (način je možda opet uključen): vrijedi git. */
+    public static void clearRetired() {
+        RETIRED.clear();
+    }
+
     /** Način {@code external} je isključen: ništa o korisnikovu Caddyju više ne vrijedi. */
     static synchronized void forgetExternal() {
         userDomains = null;
@@ -252,6 +273,7 @@ public final class EdgeCaddyState {
         NO_L4.clear();
         APPLIED.clear();
         forgetExternal();
+        RETIRED.clear();
         clock = Instant::now;
     }
 }
