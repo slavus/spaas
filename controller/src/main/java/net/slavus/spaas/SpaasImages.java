@@ -22,7 +22,7 @@ public final class SpaasImages {
     public static final String CONTROLLER_REPO = "spaas-controller";
 
     /** Tag imagea na nodeu (scheduler, skripte backupa, kolektor metrika, pomoćni sqlite3). */
-    public static final String NODE_TAG = "0.6.0";
+    public static final String NODE_TAG = "0.6.1";
 
     /**
      * sha256 build konteksta {@code images/node} za koji vrijedi {@link #NODE_TAG} (provjerava ga SpaasImagesTest).
@@ -30,17 +30,17 @@ public final class SpaasImages {
      * hash.
      */
     public static final String NODE_CONTEXT_SHA256 =
-            "3152a164e0a5fd91d34dc1e21c6e6eb92ae010497433a28e1f7937aed113053e";
+            "07ed0f58ed1efaeba6587d80259fb28bb321d2b2c7321f69de16bf43f1fe9319";
 
     /**
      * Tag Caddyja na edgeu s DNS pluginovima i L4 modulom ({@code images/caddy}). Stariji edge ima lokalno ime
      * {@code spaas/caddy[:tag]}; nadogradnja Caddyja ({@code caddy.CaddyImageUpgrade}) ga prebacuje na {@link #caddy()}.
      */
-    public static final String CADDY_TAG = "0.6.1";
+    public static final String CADDY_TAG = "0.6.2";
 
     /** sha256 build konteksta {@code images/caddy} za koji vrijedi {@link #CADDY_TAG} (provjerava ga SpaasImagesTest). */
     public static final String CADDY_CONTEXT_SHA256 =
-            "7c748091ff648ef9abff9d43d5eebf8fe8d9ba60a7520f9406fc7eb25ba68ae1";
+            "6da3fc71db769951202be84a872348805ed9ecc0b25fd82b5509725ed66da01f";
 
     /** Labela imagea spaas-node / spaas-caddy: sha build konteksta ({@code *_CONTEXT_SHA256}) iz kojeg je izgrađen. */
     public static final String CONTEXT_LABEL = "net.slavus.spaas.context-sha256";

@@ -1,0 +1,2 @@
+title: 'Image security fixes: `spaas-caddy` 0.6.2 (alpine 3.25.0, Caddy built with klauspost/compress 1.20.5 and golang.org/x/net 0.64.0), `spaas-node` 0.6.1 (musl update, supercronic 0.2.52 built with Go 1.27.5), and a controller image with a newer UBI 9 micro base and restic 0.20.0 built with Go 1.27.5 and golang.org/x/net 0.64.0.'
+type: security

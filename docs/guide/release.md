@@ -5,8 +5,8 @@
 | Image | Tag | Content |
 |---|---|---|
 | `ghcr.io/slavus/spaas-controller` | release version (`0.9.0`), `latest` | Controller (native image), with `deploy/` inside for install and self-upgrade |
-| `ghcr.io/slavus/spaas-node` | `SpaasImages.NODE_TAG` (`0.6.0`) | Backup scheduler, restic, metrics collector, self-upgrade helper |
-| `ghcr.io/slavus/spaas-caddy` | `SpaasImages.CADDY_TAG` (`0.6.1`) | Caddy with DNS plugins (Hetzner, Cloudflare, Route 53) and the L4 module |
+| `ghcr.io/slavus/spaas-node` | `SpaasImages.NODE_TAG` (`0.6.1`) | Backup scheduler, restic, metrics collector, self-upgrade helper |
+| `ghcr.io/slavus/spaas-caddy` | `SpaasImages.CADDY_TAG` (`0.6.2`) | Caddy with DNS plugins (Hetzner, Cloudflare, Route 53) and the L4 module |
 
 All are built for amd64 and arm64. The registry prefix is `spaas.images.prefix` (environment `SPAAS_IMAGES_PREFIX` in
 `/apps/spaas/.env`; default `ghcr.io/slavus`), so a fork or a mirror can use its own registry.
@@ -28,15 +28,15 @@ in `deploy/`) and a new `*_CONTEXT_SHA256`; `SpaasImagesTest` checks this.
 
 ### Image sizes
 
-Measured on amd64 (2026-11-15). "Size" is the uncompressed image, "pull" roughly what a registry pull transfers
+Measured on amd64 (2026-11-15; the controller and `spaas-node` rows 2026-12-27). "Size" is the uncompressed image, "pull" roughly what a registry pull transfers
 (gzip).
 
 | Image | Size | Pull | What makes it up |
 |---|---|---|---|
-| `spaas-controller` (native) | 164 MB (was 196 MB) | 65 MB (was 76 MB) | binary built with `-Os` 108 MB, restic 31 MB, UBI 9 micro base 25 MB |
+| `spaas-controller` (native) | 176 MB (was 196 MB) | 66 MB (was 76 MB) | binary built with `-Os` 113 MB, restic (built from source) 37 MB, UBI 9 micro base 25 MB |
 | controller JVM image (`Dockerfile.jvm`, E2E and development only) | 151 MB (was 541 MB) | about 130 MB (was 247 MB) | jlink runtime on alpine, `lib/` 56 MB |
-| `spaas-caddy` 0.6.1 | 68 MB (was 124 MB) | 27 MB (was 49 MB) | Caddy with plugins 59 MB on alpine |
-| `spaas-node` 0.6.0 | 168 MB | 67 MB | docker compose 59 MB, docker CLI 28 MB, restic 27 MB, supercronic 15 MB |
+| `spaas-caddy` 0.6.2 | 68 MB (was 124 MB) | 27 MB (was 49 MB) | Caddy with plugins 59 MB on alpine |
+| `spaas-node` 0.6.1 | 160 MB | 61 MB | docker compose 59 MB, docker CLI 28 MB, restic 27 MB, supercronic (built from source) 11 MB |
 
 UPX compression of the native binary is deliberately not used: it saves only about 5 MB of pull, but adds about half
 a second to startup and 45 to 65 MB of resident memory (the unpacked binary is not shared page cache).
@@ -101,8 +101,8 @@ docker run --rm -v "$PWD":/src:ro -v "$HOME/.m2":/root/.m2:ro aquasec/trivy:0.77
   --scanners vuln,secret,misconfig --severity CRITICAL,HIGH --ignore-unfixed --ignorefile /src/.trivyignore \
   --skip-dirs /src/controller/target --skip-dirs /src/site/node_modules \
   --skip-dirs /src/controller/src/main/webui/node_modules /src
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image \
-  --severity CRITICAL,HIGH --ignore-unfixed ghcr.io/slavus/spaas-node:0.6.0
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD":/src:ro aquasec/trivy:0.77.0 image \
+  --severity CRITICAL,HIGH --ignore-unfixed --ignorefile /src/.trivyignore ghcr.io/slavus/spaas-node:0.6.1
 ```
 
 The Trivy version (`version:` of `aquasecurity/trivy-action`) and the JReleaser version (`version:` of

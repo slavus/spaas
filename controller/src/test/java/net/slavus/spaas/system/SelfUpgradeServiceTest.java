@@ -280,7 +280,8 @@ class SelfUpgradeServiceTest {
                 .findFirst().orElseThrow();
         assertEquals("docker run -d --rm --name spaas-self-upgrade --network edge"
                 + " -v /var/run/docker.sock:/var/run/docker.sock -v /opt/spaas:/opt/spaas"
-                + " ghcr.io/slavus/spaas-node:0.6.0 spaas-self-upgrade /opt/spaas " + id + " " + TO + " " + TO_ID,
+                + " ghcr.io/slavus/spaas-node:" + net.slavus.spaas.SpaasImages.NODE_TAG
+                + " spaas-self-upgrade /opt/spaas " + id + " " + TO + " " + TO_ID,
                 helper);
         assertTrue(edge.commands().stream().anyMatch(c -> c.equals("timeout 300 docker pull -q " + TO)),
                 edge.commands().toString());

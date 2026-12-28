@@ -26,8 +26,9 @@ java.desktop,java.xml,java.security.jgss,java.security.sasl,java.rmi,java.net.ht
 jdk.naming.dns,jdk.zipfs,jdk.charsets,jdk.localedata,jdk.management,jdk.net \
       --strip-debug --no-man-pages --no-header-files --compress=zip-6 --output /jre
 
-# alpine 3.24.4 (same release as the temurin alpine images above and images/caddy)
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+# alpine 3.25.0 (as images/caddy; released 2026-12-04, 3.24.4 had busybox and openssl CVEs). The temurin JDK above is
+# built on alpine 3.24; both releases have musl 1.2.6, which is all the jlink runtime needs.
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 COPY --from=jlink /jre /opt/java
 ENV JAVA_HOME=/opt/java PATH=/opt/java/bin:$PATH LANGUAGE='en_US:en'
 

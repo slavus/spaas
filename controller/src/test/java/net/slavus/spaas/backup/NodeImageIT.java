@@ -47,7 +47,7 @@ class NodeImageIT {
 
     @Test
     void tagJeIsprAvan() throws Exception {
-        assertEquals("ghcr.io/slavus/spaas-node:0.6.0", SpaasImages.node());
+        assertEquals("ghcr.io/slavus/spaas-node:0.6.1", SpaasImages.node());
         assertEquals(0, docker(30, "image", "inspect", SpaasImages.node()).code);
     }
 
