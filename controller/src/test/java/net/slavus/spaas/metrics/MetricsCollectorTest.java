@@ -1261,7 +1261,7 @@ class MetricsCollectorTest {
         collector.ingest("n1", reader(sample(NOW + 55)), MetricsCollector.SOURCE_AGENT);
         for (int s = 65; s < 660; s += 5) {
             clock.now = Instant.ofEpochSecond(NOW + s);
-            if (s % 60 == 0) collector.ingest("n1", reader(sample(NOW + s - 1)), MetricsCollector.SOURCE_AGENT);
+            if (s % 15 == 0) collector.ingest("n1", reader(sample(NOW + s - 1)), MetricsCollector.SOURCE_AGENT);
             assertFalse(collector.tick().contains("n1"), "s=" + s);
         }
         clock.now = Instant.ofEpochSecond(NOW + 660);
@@ -1272,5 +1272,94 @@ class MetricsCollectorTest {
         assertFalse(collector.tick().contains("n1"));
         clock.now = Instant.ofEpochSecond(NOW + 785);
         assertTrue(collector.tick().contains("n1"));
+    }
+
+    /**
+     * Push se vraća nakon zastoja dok je SSH upravo pročitao (prekid dulji od 2 min, SSH na normalnom intervalu):
+     * uzorci između zadnjeg SSH čitanja i nastavka pusha ostali su na nodeu, pa se node čita u prvom ticku, a ne tek
+     * nakon {@code spaas.agent.ssh-fallback}.
+     */
+    @Test
+    void pushResumingAfterLongOutageReadsBacklogPromptly() {
+        agentNode("n1");
+        out("n1", readOutput(NOW, 0, 0, ""));
+        out("edge", readOutput(NOW, 0, 0, ""));
+        collector.readNode("n1");
+        for (int s = 0; s <= 60; s += 15) {
+            clock.now = Instant.ofEpochSecond(NOW + s);
+            collector.ingest("n1", reader(sample(NOW + s)), MetricsCollector.SOURCE_AGENT);
+            assertFalse(collector.tick().contains("n1"), "s=" + s);
+        }
+        // push stoji: nakon 2 min bez pusha SSH čita na normalnom intervalu
+        clock.now = Instant.ofEpochSecond(NOW + 185);
+        assertTrue(collector.tick().contains("n1"));
+        // push se nastavlja 5 s nakon SSH čitanja: uzorci 185–190 s ostali su na nodeu
+        clock.now = Instant.ofEpochSecond(NOW + 190);
+        collector.ingest("n1", reader(sample(NOW + 190)), MetricsCollector.SOURCE_AGENT);
+        assertTrue(collector.tick().contains("n1"), "zaostatak nakon zastoja pusha čeka SSH rezervu");
+        // zaostatak pročitan: dalje opet samo push
+        clock.now = Instant.ofEpochSecond(NOW + 205);
+        collector.ingest("n1", reader(sample(NOW + 205)), MetricsCollector.SOURCE_AGENT);
+        assertFalse(collector.tick().contains("n1"));
+    }
+
+    /**
+     * Kratak zastoj pusha (kraći od 2 min, SSH se ne pokreće): kad push nastavi s rupom u vremenima uzoraka većom od
+     * 1,5 intervala uzorkovanja, node se čita odmah; neuspjelo SSH čitanje ponavlja se na intervalu čitanja.
+     */
+    @Test
+    void pushGapReadsBacklogPromptly() {
+        agentNode("n1");
+        out("n1", readOutput(NOW, 0, 0, ""));
+        out("edge", readOutput(NOW, 0, 0, ""));
+        collector.readNode("n1");
+        for (int s = 0; s <= 60; s += 15) {
+            clock.now = Instant.ofEpochSecond(NOW + s);
+            collector.ingest("n1", reader(sample(NOW + s)), MetricsCollector.SOURCE_AGENT);
+            assertFalse(collector.tick().contains("n1"), "s=" + s);
+        }
+        // tri izgubljena pusha (75, 90, 105), push se vraća na 120 s; SSH prvi put ne uspije
+        clock.now = Instant.ofEpochSecond(NOW + 120);
+        collector.ingest("n1", reader(sample(NOW + 120)), MetricsCollector.SOURCE_AGENT);
+        sshDown.put("n1", new IllegalStateException("veza odbijena"));
+        assertTrue(collector.tick().contains("n1"));
+        clock.now = Instant.ofEpochSecond(NOW + 135);
+        collector.ingest("n1", reader(sample(NOW + 135)), MetricsCollector.SOURCE_AGENT);
+        assertFalse(collector.tick().contains("n1"), "ponovni pokušaj tek na intervalu čitanja");
+        sshDown.remove("n1");
+        clock.now = Instant.ofEpochSecond(NOW + 180);
+        collector.ingest("n1", reader(sample(NOW + 180)), MetricsCollector.SOURCE_AGENT);
+        assertTrue(collector.tick().contains("n1"));
+        clock.now = Instant.ofEpochSecond(NOW + 195);
+        collector.ingest("n1", reader(sample(NOW + 195)), MetricsCollector.SOURCE_AGENT);
+        assertFalse(collector.tick().contains("n1"));
+    }
+
+    /**
+     * Zaostatak pročitan SSH-om nakon pusha koji je stigao preko rupe stariji je od zadnjeg uzorka u memoriji: prvi
+     * uzorak zaostatka računa brzine prema uzorku prije rupe, pa točka nije izgubljena (prije: razmak prema novijem
+     * uzorku bio je negativan i točka je trajno nedostajala).
+     */
+    @Test
+    void backlogAfterPushGapKeepsEveryPoint() throws Exception {
+        agentNode("n1");
+        out("n1", readOutput(NOW, 0, 0, sample(NOW - 10) + sample(NOW - 5)));
+        collector.readNode("n1");
+        assertEquals(NOW - 5, store.cursor("n1").getAsLong());
+        // push zastane (NOW … NOW+25 ostaju na nodeu), pa se vrati s NOW+30
+        clock.now = Instant.ofEpochSecond(NOW + 30);
+        collector.ingest("n1", reader(sample(NOW + 30)), MetricsCollector.SOURCE_AGENT);
+        // SSH čita zaostatak (poslani NOW+30 agent je na nodeu već obrisao)
+        StringBuilder backlog = new StringBuilder();
+        for (long t = NOW; t <= NOW + 25; t += 5) backlog.append(sample(t));
+        out("n1", readOutput(NOW + 30, NOW - 5, 0, backlog.toString()));
+        assertTrue(collector.tick().contains("n1"));
+        for (long t = NOW - 5; t <= NOW + 30; t += 5) {
+            assertEquals(1, count("SELECT count(*) FROM node_raw WHERE ts = " + t), "točka " + (t - NOW));
+        }
+        // sljedeći push nastavlja niz bez rupe
+        clock.now = Instant.ofEpochSecond(NOW + 35);
+        collector.ingest("n1", reader(sample(NOW + 35)), MetricsCollector.SOURCE_AGENT);
+        assertEquals(1, count("SELECT count(*) FROM node_raw WHERE ts = " + (NOW + 35)));
     }
 }

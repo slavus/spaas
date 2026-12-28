@@ -1,0 +1,2 @@
+title: 'Agent mode: when pushes resume after an outage, the controller reads the samples left on the node over SSH right away instead of up to 10 minutes later, and the first of those samples no longer loses its chart point.'
+type: fixed

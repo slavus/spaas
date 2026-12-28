@@ -47,7 +47,9 @@ internet (it only answers 401/404). Restrict it with your firewall, or set `SPAA
 
 While pushes arrive (the last one younger than 2 minutes), the controller still reads the node over SSH every
 10 minutes to pick up samples whose push failed (`spaas.agent.ssh-fallback`). When pushes stop, the node is read every
-60 seconds as in SSH mode. A sample is deleted on the node only after a successful push or SSH read, so a gateway outage
+60 seconds as in SSH mode. When pushes resume with missing samples (a gap of more than 1.5 sample intervals,
+`spaas.metrics.sample-interval`), the node is read over SSH at once, so the samples it kept during the outage show up
+within seconds. A sample is deleted on the node only after a successful push or SSH read, so a gateway outage
 loses nothing.
 
 The node list shows the mode, and the fourth LED on the node chassis shows whether pushes arrive.

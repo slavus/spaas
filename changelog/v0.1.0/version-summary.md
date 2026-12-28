@@ -27,6 +27,10 @@
 - New installations use `/apps` and the Docker network `spaas-network`; older installations keep `/opt/spaas`, `/services` and the network `edge`. 
 - Release notes come from the changelog in `changelog/` (also on the website under Changelog), and every release image is scanned with Trivy before it is published. 
 
+### Fixed (1 change)
+
+- Agent mode: when pushes resume after an outage, the controller reads the samples left on the node over SSH right away instead of up to 10 minutes later, and the first of those samples no longer loses its chart point. 
+
 ### Security (1 change)
 
 - Image security fixes: `spaas-caddy` 0.6.2 (alpine 3.25.0, Caddy built with klauspost/compress 1.20.5 and golang.org/x/net 0.64.0), `spaas-node` 0.6.1 (musl update, supercronic 0.2.52 built with Go 1.27.5), and a controller image with a newer UBI 9 micro base and restic 0.20.0 built with Go 1.27.5 and golang.org/x/net 0.64.0. 
