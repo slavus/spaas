@@ -1589,8 +1589,8 @@ class ConversionServiceTest {
     void convertRefusedWhileUserRoutePointsAtProject() throws Exception {
         var user = userCaddy();
         // container_name, ime koje daje compose, adresa hosta s objavljenim portom
-        for (String dial : List.of("myapp-web:80", "myapp-db-1:5432", "tcp/myapp_db_1:5432", "localhost:8080",
-                "host.docker.internal:8080", "127.0.0.1:8080")) {
+        for (String dial : List.of("myapp-web:80", "myapp-db-1:5432", "tcp/myapp_db_1:5432",
+                "host.docker.internal:8080", "172.17.0.1:8080")) {
             user.extra = userRoute(dial);
             ValidationException e = assertThrows(ValidationException.class, this::plan, dial);
             assertEquals("USER_ROUTE_TO_SERVICE", e.violations().get(0).code(), dial);
@@ -1611,10 +1611,58 @@ class ConversionServiceTest {
     @Test
     void unrelatedUserRoutesDoNotBlockConvert() throws Exception {
         var user = userCaddy();
-        for (String dial : List.of("10.1.2.3:8080", "localhost:9999", "myapp-website:80", "unix//run/app.sock")) {
+        // localhost je sam kontejner Caddyja (mreža hosta nije podržana)
+        for (String dial : List.of("10.1.2.3:8080", "localhost:8080", "myapp-website:80", "unix//run/app.sock")) {
             user.extra = userRoute(dial);
             assertEquals("app", plan().service(), dial);
         }
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    /** Compose bez interpolacije ne zna stvarna imena, adrese ni portove: vrijedi ono što kaže Docker. */
+    @Test
+    void liveContainersDecideWhatIsAUserRoute() throws Exception {
+        node.when("label=com.docker.compose.project=", new ExecResult(0, """
+                {"name":"/iz-varijable","networks":{"edge":{"Aliases":["nadimak"],"IPAddress":"10.89.0.7",\
+                "Gateway":"10.89.0.1"},"myapp_default":{"Aliases":["skriven"],"IPAddress":"192.168.32.2",\
+                "Gateway":"192.168.32.1"}},"ports":{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"9000"}],"81/tcp":null},\
+                "bindings":{"82/tcp":[{"HostIp":"","HostPort":"9002"}]}}
+                """, ""));
+        node.when("docker network ls -q", new ExecResult(0, "172.17.0.1 \n10.200.3.1 \n192.168.32.1 \n", ""));
+        var user = userCaddy();
+        for (String dial : List.of("iz-varijable:80", "nadimak:80", "10.89.0.7:80", "192.168.32.2:80",
+                "192.168.32.1:9000", "10.200.3.1:9002")) {
+            user.extra = userRoute(dial);
+            assertEquals("USER_ROUTE_TO_SERVICE", assertThrows(ValidationException.class, this::plan, dial)
+                    .violations().get(0).code(), dial);
+        }
+        for (String dial : List.of("skriven:80", "10.200.3.1:9999", "10.89.0.9:80")) {
+            user.extra = userRoute(dial);
+            assertEquals("app", plan().service(), dial);
+        }
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    /** Domena koju korisnikov Caddyfile još ima: ruta bi se izostavila, a provjera bi prošla na njegovoj stranici. */
+    @Test
+    void domainStillInUserCaddyRefusesConvert() throws Exception {
+        var user = userCaddy();
+        user.sites.add("app.test.local");
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+
+        assertEquals("DOMAIN_IN_USER_CADDY", e.violations().get(0).code());
+        assertTrue(composeWrites().isEmpty());
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    @Test
+    void unresolvedUserUpstreamIsNoted() throws Exception {
+        var user = userCaddy();
+        user.extra = userRoute("{env.CILJ}:80");
+
+        assertTrue(plan().notes().stream().anyMatch(n -> n.contains("app.example.hr") && n.contains("varijabl")),
+                plan().notes().toString());
         net.slavus.spaas.caddy.EdgeCaddyState.reset();
     }
 

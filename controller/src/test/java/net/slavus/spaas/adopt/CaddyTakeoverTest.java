@@ -290,7 +290,7 @@ class CaddyTakeoverTest {
         List<String> cmds = node.commands();
         int stop = indexOf(cmds, "docker compose -p old stop proxy");
         int up = indexOf(cmds, "docker compose -f /services/caddy/compose.yml up -d");
-        int validate = indexOf(cmds, "caddy validate --config /etc/caddy/Caddyfile");
+        int validate = indexOf(cmds, "exec -T caddy caddy validate --config /etc/caddy/Caddyfile");
         int curl = indexOf(cmds, "curl -sk -o /dev/null -w '%{http_code}' --resolve a.example.com:443:127.0.0.1"
                 + " https://a.example.com/");
         assertTrue(stop >= 0 && up > stop && validate > up && curl > validate, cmds.toString());
@@ -591,7 +591,7 @@ class CaddyTakeoverTest {
 
     @Test
     void standaloneOldCaddyIsRestartedWithDockerStart() {
-        node.when("caddy validate", new ExecResult(1, "", "Error: adapting config"));
+        node.when("exec -T caddy caddy validate", new ExecResult(1, "", "Error: adapting config"));
         DiscoveryReport r = report();
         ProxyInfo proxy = new ProxyInfo("caddy-old", null, "caddy:2.8", "/opt/old/conf/Caddyfile", List.of("bridge"));
         DiscoveryReport standalone = new DiscoveryReport(r.os(), r.dockerVersion(), List.of(), List.of(),
@@ -767,6 +767,91 @@ class CaddyTakeoverTest {
         assertEquals("proxy", p.old().project());
         assertEquals("spaas-caddy", p.dir());
         assertEquals(List.of("web"), p.networks());
+    }
+
+    /** Vlastiti {@code *.<osnovna>} ili modul koji spaas Caddy nema: ispad svih stranica bi bio uzaludan. */
+    @Test
+    void invalidNewConfigNeverStopsTheOldCaddy() throws Exception {
+        node.when("run --rm --no-deps", new ExecResult(1, "", "Error: ambiguous site definition: *.test.local"));
+        external();
+        CaddyTakeover t = takeover();
+        String before = store.head();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("failed", s.status(), s.log());
+        assertTrue(s.toString().contains("ambiguous site definition: *.test.local"), s.toString());
+        assertEquals(-1, indexOf(node.commands(), " stop "), node.commands().toString());
+        assertEquals(-1, indexOf(node.commands(), " down"), node.commands().toString());
+        assertTrue(indexOf(node.commands(), "rm -f " + BASE + "/caddy/compose.yml") > 0, node.commands().toString());
+        assertEquals(before, remote().head());
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    /** Rute spaasa koje su radile na korisnikovu Caddyju moraju raditi i na novom, inače povratak. */
+    @Test
+    void spaasDomainsAreProbedAfterTakeover() throws Exception {
+        // odgovara dok radi stari Caddy, a nakon njegova zaustavljanja više ne
+        var probes = new java.util.concurrent.atomic.AtomicInteger();
+        node.when(c -> c.contains("--resolve spaas.test.local"),
+                () -> new ExecResult(0, probes.getAndIncrement() == 0 ? "200" : "000", ""));
+        external();
+        sites("spaas.test.local {\n\trespond gui\n}\n\nspava.test.local {\n\trespond x\n}\n");
+        CaddyTakeover t = takeover();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("rolled-back", s.status(), s.log());
+        assertTrue(s.toString().contains("spaas.test.local: 000"), s.toString());
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    /** Servis koji ni prije nije odgovarao ne ruši preuzimanje. */
+    @Test
+    void brokenServiceDoesNotBlockTakeover() throws Exception {
+        node.when("--resolve spava.test.local", new ExecResult(0, "502", ""));
+        external();
+        sites("spava.test.local {\n\trespond x\n}\n");
+        CaddyTakeover t = takeover();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("ok", s.status(), s.log());
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    /** Uz DNS-01 wildcard spaasa bez tokena nema certifikata: odbija se prije zaustavljanja. */
+    @Test
+    void missingDnsTokenNeverStopsTheOldCaddy() throws Exception {
+        external();
+        try (Git g = Git.open(tmp.resolve("ext").toFile())) {
+            Files.writeString(tmp.resolve("ext/cluster.yml"),
+                    EXTERNAL_CLUSTER.replace("tlsMode: internal", "tlsMode: dns\ndnsProvider: route53"));
+            PersonIdent r = new PersonIdent("r", "r@x");
+            g.commit().setAll(true).setMessage("dns").setAuthor(r).setCommitter(r).call();
+            g.push().call();
+        }
+        store.fetchAndFastForward();
+        CaddyTakeover t = takeover();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("failed", s.status(), s.log());
+        assertTrue(s.toString().contains("AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION"), s.toString());
+        assertEquals(-1, indexOf(node.commands(), " stop "), node.commands().toString());
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    /** Sadržaj {@code caddy/external/sites.caddy} u gitu (iza zaglavlja). */
+    private void sites(String text) throws Exception {
+        try (Git g = Git.open(tmp.resolve("ext").toFile())) {
+            Files.writeString(tmp.resolve("ext/caddy/external/sites.caddy"),
+                    str(net.slavus.spaas.caddy.CaddyfileRenderer.emptyExternal()) + "\n" + text);
+            PersonIdent r = new PersonIdent("r", "r@x");
+            g.commit().setAll(true).setMessage("rute").setAuthor(r).setCommitter(r).call();
+            g.push().call();
+        }
+        store.fetchAndFastForward();
     }
 
     @Test

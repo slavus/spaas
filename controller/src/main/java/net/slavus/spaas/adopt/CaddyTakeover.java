@@ -332,7 +332,7 @@ public class CaddyTakeover {
             bytes = ex.read(file).orElseThrow(() ->
                     violation("CADDY_CONFIG_UNREADABLE", "Stari Caddyfile " + file + " nije čitljiv na nodeu"));
             String text = new String(bytes, StandardCharsets.UTF_8);
-            parsed = Caddyfile.parse(external == null ? text : dropSpaasImports(text, "", oldDir));
+            parsed = Caddyfile.parse(dropSpaasImports(text, "", oldDir));
             for (String arg : parsed.fileImports()) {
                 String rel = importRelative(arg, oldDir);
                 if (rel == null) {
@@ -345,7 +345,7 @@ public class CaddyTakeover {
                     Optional<byte[]> content = ex.read(oldDir + "/" + rel);
                     if (content.isPresent()) {
                         int slash = rel.lastIndexOf('/');
-                        importFiles.put(rel, external == null ? content.get() : dropSpaasImports(
+                        importFiles.put(rel, dropSpaasImports(
                                 new String(content.get(), StandardCharsets.UTF_8),
                                 slash < 0 ? "" : rel.substring(0, slash + 1), oldDir)
                                 .getBytes(StandardCharsets.UTF_8));
@@ -525,6 +525,8 @@ public class CaddyTakeover {
         /** Datoteke koje je preuzimanje zapisalo na node i njihov prijašnji sadržaj (prazno: nije postojala). */
         private final Map<String, Optional<byte[]>> previous = new LinkedHashMap<>();
         private final String manual;
+        /** Domene iz spaasa koje moraju raditi i na novom Caddyju. */
+        private List<DomainCheck> spaasChecks = List.of();
         private String oldHead;
         private byte[] caddyfile;
         /** Restart politika starog Caddyja prije zaustavljanja (null: još nije zaustavljen). */
@@ -545,7 +547,7 @@ public class CaddyTakeover {
 
         void execute() {
             // image prije ičega: produkcijski Caddy se nikad ne zaustavlja zbog imagea koji nedostaje
-            if (!ensureImage() || !backup() || !prepareCaddyfile() || !writeFiles()) {
+            if (!ensureImage() || !backup() || !prepareCaddyfile() || !writeFiles() || !validateNew()) {
                 return;
             }
             if (!stopOld() || !startNew() || !checkDomains() || !commit()) {
@@ -557,7 +559,11 @@ public class CaddyTakeover {
                 if (state.cluster().externalCaddy()) {
                     net.slavus.spaas.caddy.EdgeCaddyState.forgetExternal();
                     // rute izostavljene ili spremljene za vrijeme preuzimanja: watcher ih uskladi
-                    if (applyState != null) applyState.setCaddyPending(true);
+                    if (applyState != null) {
+                        applyState.setCaddyPending(true);
+                        // stari Caddy je zaustavljen: nema se više s čega uklanjati
+                        applyState.caddyCleanups().forEach(applyState::removeCaddyCleanup);
+                    }
                 }
             }
         }
@@ -636,7 +642,7 @@ public class CaddyTakeover {
                 must(s, "docker network inspect " + gw + " >/dev/null 2>&1 || docker network create " + gw, TIMEOUT);
 
                 copyOldData(s, data);
-                writeEnv(root + "/.env");
+                requireDnsEnv(writeEnv(root + "/.env"));
                 for (var e : p.importFiles().entrySet()) {
                     put(conf + "/" + e.getKey(), e.getValue(), "0644");
                 }
@@ -659,6 +665,47 @@ public class CaddyTakeover {
                 restoreFiles();
                 return false;
             }
+        }
+
+        /**
+         * Nova konfiguracija u privremenom kontejneru (bez portova), dok stari Caddy još radi: sudar s korisnikovom
+         * wildcard stranicom ili modul koji spaas Caddy nema ne smije uzrokovati ispad.
+         */
+        private boolean validateNew() {
+            JobStep s = job.step("Provjera nove konfiguracije");
+            try {
+                must(s, composeCmd + " run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile"
+                        + " --adapter caddyfile", UP_TIMEOUT);
+                spaasChecks = servedBySpaas();
+                s.ok("valjana; stari Caddy još radi");
+                return true;
+            } catch (StepFailed e) {
+                restoreFiles();
+                return false;
+            } catch (RuntimeException e) {
+                s.fail(e.getMessage());
+                restoreFiles();
+                return false;
+            }
+        }
+
+        /**
+         * Domene iz spaasa koje korisnikov Caddy sada uspješno poslužuje: moraju raditi i nakon preuzimanja. Servis koji
+         * ni prije nije odgovarao ne ruši preuzimanje.
+         */
+        private List<DomainCheck> servedBySpaas() {
+            if (!state.cluster().externalCaddy()) return List.of();
+            byte[] sites = RepoLock.run(() -> git.read(RepoPaths.externalSites())).orElse(new byte[0]);
+            Set<String> own = p.checks().stream().filter(d -> d.port() == 443).map(DomainCheck::domain)
+                    .collect(java.util.stream.Collectors.toSet());
+            List<DomainCheck> out = new ArrayList<>();
+            for (String domain : CaddyfileRenderer.siteDomains(sites)) {
+                if (own.contains(domain)) continue;
+                String code = DomainProbe.probe(ex, domain, 443, 1, Duration.ZERO);
+                if (DomainProbe.accepted(code)) out.add(new DomainCheck(domain, 443));
+                else job.log("upozorenje: " + domain + " ni prije preuzimanja ne odgovara (" + code + ")");
+            }
+            return out;
         }
 
         private boolean stopOld() {
@@ -699,7 +746,9 @@ public class CaddyTakeover {
             return attempt(s, () -> {
                 List<String> results = new ArrayList<>();
                 boolean allOk = true;
-                for (DomainCheck d : p.checks()) {
+                List<DomainCheck> checks = new ArrayList<>(p.checks());
+                checks.addAll(spaasChecks);
+                for (DomainCheck d : checks) {
                     String code = checkDomain(d);
                     results.add(d.domain() + (d.port() == 443 ? "" : ":" + d.port()) + ": " + code);
                     allOk &= DomainProbe.accepted(code);
@@ -801,7 +850,7 @@ public class CaddyTakeover {
          * .env spaas Caddyja (0600, nikad u git): postojeće vrijednosti ostaju, a varijable koje stari Caddyfile
          * koristi kao {@code {env.X}} dodaju se iz okoline starog kontejnera ({@code docker inspect}).
          */
-        private void writeEnv(String path) {
+        private Set<String> writeEnv(String path) {
             Optional<byte[]> existing = ex.read(path);
             net.slavus.spaas.secrets.EnvFile env = existing.isEmpty() ? new net.slavus.spaas.secrets.EnvFile(List.of())
                     : net.slavus.spaas.secrets.EnvFile.parseLenient(existing.get()).env();
@@ -845,6 +894,24 @@ public class CaddyTakeover {
             if (!present.contains("DNS_API_TOKEN")) {
                 job.log("upozorenje: " + path + " nema DNS_API_TOKEN; wildcard certifikat preko DNS-01 neće"
                         + " raditi dok se ne doda (tls internal radi i bez njega)");
+            }
+            return present;
+        }
+
+        /**
+         * Uz korisnikov Caddy rute spaasa već rade sa svojim certifikatima; spaas Caddy ih uz {@code tlsMode: dns}
+         * dobiva samo DNS-01 izazovom, pa bi bez podataka providera sve ostale bez certifikata.
+         */
+        private void requireDnsEnv(Set<String> present) {
+            ClusterConfig c = state.cluster();
+            if (!c.externalCaddy() || c.tlsMode() != ClusterConfig.TlsMode.DNS) return;
+            List<String> missing = net.slavus.spaas.caddy.DnsProviders.find(c.dnsProvider())
+                    .map(net.slavus.spaas.caddy.DnsProviders.Provider::envKeys).orElse(List.of("DNS_API_TOKEN")).stream()
+                    .filter(k -> !present.contains(k)).toList();
+            if (!missing.isEmpty()) {
+                throw new IllegalStateException("Za wildcard certifikat (DNS provider " + c.dnsProvider()
+                        + ") nedostaje " + String.join(", ", missing) + "; upiši u " + root
+                        + "/.env na gatewayu pa ponovi preuzimanje. Drugi provider: dnsProvider u cluster.yml.");
             }
         }
 

@@ -227,9 +227,12 @@ public class ConversionService {
             }
         }
         if (external) {
-            refuseUserRoutes(state, node, a.project(), merged, n);
+            refuseUserRoutes(state, node, a.project(), merged, n, notes);
             // korisnik je možda upravo maknuo svoj blok za tu domenu
             net.slavus.spaas.caddy.ExternalCaddyDomains.refresh(git, executors, applyState);
+            // ruta bi se izostavila, a provjera domene prošla na korisnikovoj stranici
+            Violation taken = dom == null ? null : ChangeChecks.userDomain(dom);
+            if (taken != null) throw new ValidationException(List.of(taken));
         }
         ImportResult imp;
         try {
@@ -414,14 +417,20 @@ public class ConversionService {
      *
      * @throws ValidationException USER_ROUTE_TO_SERVICE, CADDY_NOT_READY
      */
-    private void refuseUserRoutes(ClusterState state, NodeConfig node, String project, byte[] merged, Normalized n) {
+    private void refuseUserRoutes(ClusterState state, NodeConfig node, String project, byte[] merged, Normalized n,
+            List<String> notes) {
         ClusterConfig c = state.cluster();
         List<Violation> routes;
-        try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
+        try (NodeExecutor ex = executors.forNode(c.edgeNode()); NodeExecutor own = executors.forNode(node.name())) {
             var facts = net.slavus.spaas.caddy.ExternalCaddy.inspect(ex, c.caddyTarget().container());
-            routes = UserCaddyRoutes.check(net.slavus.spaas.caddy.ExternalCaddy.adapt(ex, facts).config(),
-                    facts.networks(), readYaml(merged), project, node, node.name().equals(c.edgeNode()),
-                    publishedPorts(n));
+            var config = net.slavus.spaas.caddy.ExternalCaddy.adapt(ex, facts).config();
+            java.util.Set<String> unknown = UserCaddyRoutes.unresolved(config);
+            if (!unknown.isEmpty()) {
+                notes.add("Stranice " + String.join(", ", unknown) + " u tvojem Caddyju imaju varijablu u upstreamu, pa"
+                        + " spaas ne zna vode li na ovaj servis. Provjeri ih prije usklađivanja.");
+            }
+            routes = UserCaddyRoutes.check(config, facts.networks(), readYaml(merged), project, node, node.name().equals(c.edgeNode()),
+                    publishedPorts(n), UserCaddyRoutes.live(own, ex, project, facts.networks()));
         } catch (net.slavus.spaas.caddy.ExternalCaddyException e) {
             throw violation("CADDY_NOT_READY", "Rute tvojeg Caddyja nisu poznate, pa se servis ne usklađuje: "
                     + e.getMessage());
