@@ -71,10 +71,13 @@ import org.jboss.logging.Logger;
  * ({@code agent.AgentListener}), a to ide u {@link #ingest(String, BufferedReader, String)}, isti upis kao za SSH.
  * Push ne pomiče kursor SSH čitanja: uzorci koje agent nije uspio poslati ostaju na nodeu i čita ih SSH rezerva, koja
  * se dok push stiže (zadnji unutar 2 min) pokreće tek svakih {@code spaas.agent.ssh-fallback} (zadano 10 min), a bez
- * pusha kao za SSH node. Preklapanje pusha i SSH-a je bezopasno (upis je idempotentan); upis jednog noda je
- * serijaliziran.
+ * pusha kao za SSH node. Kad push nastavi s rupom u vremenima uzoraka većom od 1,5 intervala uzorkovanja
+ * ({@code spaas.metrics.sample-interval}), neposlani uzorci čekaju na nodeu: node se tada čita SSH-om odmah (i dok
+ * čitanje ne uspije), a ne tek nakon rezervnog intervala. Preklapanje pusha i SSH-a je bezopasno (upis je
+ * idempotentan); upis jednog noda je serijaliziran.
  *
- * <p>U heapu je samo prethodni uzorak po nodeu (za brzine; uzorak bez {@code @caddy} prekida niz domena), zadnje
+ * <p>U heapu je samo prethodni uzorak po nodeu (za brzine; nakon rupe u pushu i uzorak prije rupe, dok SSH ne pročita
+ * zaostatak; uzorak bez {@code @caddy} prekida niz domena), zadnje
  * očitanje ({@link LatestMetrics}) i stanje noda. Izlaz SSH-a dekodira se u toku (base64 → gzip → parser redak po
  * redak), a točke se upisuju u dijelovima.
  */
@@ -160,6 +163,18 @@ public class MetricsCollector implements NodeRemoved {
         /** Zadnji pokušaj SSH čitanja (epoch s) i broj uzoraka koji su tada ostali na nodeu. */
         volatile long lastSshRead;
         volatile int lastRest;
+        /** Najveće vrijeme primljenog uzorka, pushem ili SSH-om (sat noda), 0: još nijedan. */
+        volatile long lastTs;
+        /**
+         * Zadnji uzorak prije pusha koji je stigao preko rupe: prethodnik prvog uzorka zaostatka koji SSH čita kasnije
+         * (tada je {@link #prev} već noviji uzorak pusha); null: nema rupe.
+         */
+        volatile Sample beforeGap;
+        /**
+         * Push je nastavio s rupom (prijem tog pusha): neposlani uzorci čekaju na nodeu do uspješnog SSH čitanja koje je
+         * počelo nakon toga; null: nema rupe.
+         */
+        volatile Instant pushGap;
     }
 
     /** Snimka repoa za čitanja: edge, upravlja li spaas Caddyjem i compose projekt → servis po nodeu. */
@@ -184,6 +199,14 @@ public class MetricsCollector implements NodeRemoved {
     Runnable refreshTarget = () -> {};
     /** SSH rezerva agent noda dok push stiže, u sekundama ({@code spaas.agent.ssh-fallback}). */
     volatile long agentFallback = Duration.ofMinutes(10).toSeconds();
+
+    /** Interval uzorkovanja kolektora u sekundama ({@code spaas.metrics.sample-interval}); mjera rupe u pushu. */
+    volatile long sampleInterval = 15;
+
+    @Inject
+    void sampleInterval(@ConfigProperty(name = "spaas.metrics.sample-interval", defaultValue = "15") int seconds) {
+        this.sampleInterval = Math.max(5, seconds);
+    }
 
     @Inject
     void agentFallback(@ConfigProperty(name = "spaas.agent.ssh-fallback", defaultValue = "10m") Duration fallback) {
@@ -358,13 +381,13 @@ public class MetricsCollector implements NodeRemoved {
     }
 
     /**
-     * Agent node čiji push stiže (zadnji unutar {@link #AGENT_FRESH}) i na kojem nije ostao zaostatak čita se SSH-om tek
-     * {@link #agentFallback} s nakon zadnjeg SSH čitanja.
+     * Agent node čiji push stiže (zadnji unutar {@link #AGENT_FRESH}), na kojem nije ostao zaostatak i čiji push nije
+     * nastavio s rupom čita se SSH-om tek {@link #agentFallback} s nakon zadnjeg SSH čitanja.
      */
     private boolean pushCovers(Topology t, String node, NodeState st, long now) {
         Instant push = st.agentLastPush;
         return t.agents().contains(node) && push != null && now - push.getEpochSecond() < AGENT_FRESH.toSeconds()
-                && st.lastRest == 0 && now - st.lastSshRead < agentFallback;
+                && st.lastRest == 0 && st.pushGap == null && now - st.lastSshRead < agentFallback;
     }
 
     private NodeState state(String node, long now) {
@@ -539,13 +562,37 @@ public class MetricsCollector implements NodeRemoved {
         long now = started.getEpochSecond();
         NodeState st = state(node, now);
         synchronized (st) {
-            ReadResult r = ingest(node, st, started, now, samples, null, 0, 0, source);
+            long[] range = new long[] {Long.MAX_VALUE};
+            Sample before = st.prev;
+            long lastTs = st.lastTs;
+            ReadResult r = ingest(node, st, started, now, samples, null, 0, 0, source, range);
             if (r.error() == null && SOURCE_AGENT.equals(source)) {
                 st.agentLastPush = started;
                 st.collectorError = null;
+                pushRange(st, started, now, range[0], lastTs, before);
             }
             return r;
         }
+    }
+
+    /**
+     * Najstariji uzorak pusha {@code minTs} i zadnji uzorak primljen prije njega {@code last} (sat noda): rupa veća od 1,5 intervala uzorkovanja od zadnjeg
+     * primljenog uzorka znači da agent neke uzorke nije poslao (prekid veze, zaustavljen push), pa se node čita u
+     * sljedećem ticku umjesto nakon {@link #agentFallback}. {@code before} (uzorak prije ovog pusha) ostaje prethodnik
+     * prvog uzorka zaostatka.
+     */
+    private void pushRange(NodeState st, Instant started, long now, long minTs, long last, Sample before) {
+        if (minTs == Long.MAX_VALUE) return;
+        if (last > 0 && 2 * (minTs - last) > 3 * sampleInterval) {
+            if (st.pushGap == null) st.beforeGap = before;
+            st.pushGap = started;
+            st.nextDue = Math.min(st.nextDue, now);
+        }
+    }
+
+    private ReadResult ingest(String node, NodeState st, Instant started, long now, BufferedReader in, Long after,
+            long cursor, int rest, String source) {
+        return ingest(node, st, started, now, in, after, cursor, rest, source, null);
     }
 
     /**
@@ -553,7 +600,7 @@ public class MetricsCollector implements NodeRemoved {
      * tek nakon uspješnog upisa svih točaka. Zovi s bravom {@code st}.
      */
     private ReadResult ingest(String node, NodeState st, Instant started, long now, BufferedReader in, Long after,
-            long cursor, int rest, String source) {
+            long cursor, int rest, String source, long[] range) {
         Batch b = new Batch(node, now);
         // pomaknut sat noda: točke idu na sat kontrolera (inače bi bile u budućnosti ili prošlosti i vukle rollup
         // unatrag); odstupanje ostaje pažnja clock-skew
@@ -592,6 +639,14 @@ public class MetricsCollector implements NodeRemoved {
             return new ReadResult(0, rest, msg);
         }
         st.insertFailures = 0;
+        // uspješno SSH čitanje koje je počelo nakon rupe u pushu pokupilo je zaostatak (ostatak vodi lastRest)
+        Instant gap = st.pushGap;
+        if (after != null && gap != null && !gap.isAfter(started)) {
+            st.pushGap = null;
+            st.beforeGap = null;
+        }
+        if (b.maxTs > st.lastTs) st.lastTs = b.maxTs;
+        if (range != null) range[0] = b.minTs;
         // odbijene serije broje se tek kad je cijeli paket upisan (ponovljeni paket ih ne broji dvaput)
         if (b.dropped > 0) recordDropped(b.dropped);
         if (b.future > 0 && st.skew == null) {
@@ -637,6 +692,8 @@ public class MetricsCollector implements NodeRemoved {
         final List<CtrPoint> ctrPoints = new ArrayList<>();
         final List<HostPoint> hostPoints = new ArrayList<>();
         long maxTs = -1;
+        /** Najmanje vrijeme uzorka paketa (sat noda), {@code Long.MAX_VALUE}: nijedan. */
+        long minTs = Long.MAX_VALUE;
         int accepted;
         int future;
         long maxFuture;
@@ -744,6 +801,7 @@ public class MetricsCollector implements NodeRemoved {
     private void sample(Sample s, NodeState st, Batch b, Function<Sample.Ps, String> serviceOf) {
         // kursor je u satu noda; točke se pomiču na sat kontrolera
         b.maxTs = Math.max(b.maxTs, s.ts());
+        b.minTs = Math.min(b.minTs, s.ts());
         if (b.shift != 0) s = shifted(s, b.shift);
         if (!b.edge && s.caddy() != null) s = withoutCaddy(s);
         if (s.ts() > b.now + FUTURE_TOLERANCE) {
@@ -756,6 +814,11 @@ public class MetricsCollector implements NodeRemoved {
         }
         b.accepted++;
         Sample prev = st.prev;
+        Sample anchor = st.beforeGap;
+        if (prev != null && s.ts() < prev.ts() && anchor != null && anchor.ts() < s.ts()) {
+            // zaostatak nakon rupe u pushu: prethodnik je uzorak prije rupe, ne noviji uzorak pusha
+            prev = anchor;
+        }
         NodePoint np = Rates.node(b.node, prev, s).orElse(null);
         if (np != null) b.nodePoints.add(np);
         List<HostPoint> hp = Rates.hosts(prev, s);
