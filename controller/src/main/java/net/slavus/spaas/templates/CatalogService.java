@@ -77,6 +77,7 @@ import org.eclipse.jgit.transport.TransportHttp;
 import org.eclipse.jgit.transport.URIish;
 import org.eclipse.jgit.treewalk.TreeWalk;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 /**
  * Katalozi predložaka s interneta (izvori u {@code cluster.yml}, {@link CatalogSource}).
@@ -235,6 +236,8 @@ public class CatalogService {
         @Override
         public void showDuration(boolean enabled) {}
     }
+
+    private static final Logger LOG = Logger.getLogger(CatalogService.class);
 
     private final GitStore git;
     private final Audit audit;
@@ -633,9 +636,13 @@ public class CatalogService {
                     // svaki plitki dohvat
                     transport(g.fetch().setRemote(s.url()).setRefSpecs(spec).setDepth(1).setTagOpt(TagOpt.NO_TAGS)
                             .setRemoveDeletedRefs(false).setProgressMonitor(guard)).call();
-                } catch (GitAPIException | JGitInternalException e) {
+                } catch (GitAPIException | RuntimeException e) {
+                    // prekid čuvara JGit javlja ovisno o trenutku (pregovaranje, primanje paketa, indeksiranje)
+                    // različitim iznimkama; razlog je uvijek čuvarov
                     if (guard.reason() != null) {
-                        throw new FetchException("Dohvat kataloga je prekinut: " + guard.reason());
+                        FetchException fe = new FetchException("Dohvat kataloga je prekinut: " + guard.reason());
+                        fe.addSuppressed(e);
+                        throw fe;
                     }
                     throw e;
                 }
@@ -697,7 +704,19 @@ public class CatalogService {
             }
             return commit;
         } finally {
-            deleteTree(tmp);
+            deleteTreeQuietly(tmp);
+        }
+    }
+
+    /**
+     * Brisanje privremenog direktorija dohvata ne smije sakriti ishod dohvata (npr. grešku čuvara veličine); ostatak
+     * briše {@link #removeLeftovers} pri sljedećem pokretanju.
+     */
+    private static void deleteTreeQuietly(Path dir) {
+        try {
+            deleteTree(dir);
+        } catch (UncheckedIOException e) {
+            LOG.warnf("Privremeni direktorij dohvata kataloga %s nije obrisan: %s", dir, e.getMessage());
         }
     }
 

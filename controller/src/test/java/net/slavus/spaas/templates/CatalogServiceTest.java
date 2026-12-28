@@ -208,6 +208,14 @@ class CatalogServiceTest {
         return service.vendor("glavni", id, allowDraft, head, source("glavni").commit(), false, author);
     }
 
+    /** Greška postoji i sadrži sve dijelove; poruka neuspjeha je sama greška (ili da je nema). */
+    static void assertErrorContains(String error, String... parts) {
+        assertNotNull(error, "očekivana greška s " + List.of(parts) + ", a greške nema");
+        for (String part : parts) {
+            assertTrue(error.contains(part), "greška ne sadrži „" + part + "“: " + error);
+        }
+    }
+
     private List<String> auditActions() {
         return audit.stream().map(a -> a.split("\\|")[1]).toList();
     }
@@ -443,22 +451,22 @@ class CatalogServiceTest {
         small.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
         small.refresh("glavni", "admin");
         CatalogService.EntryView velik = small.list().getFirst().entries().get(1);
-        assertTrue(velik.error().contains("prevelik"), velik.error());
+        assertErrorContains(velik.error(), "prevelik");
 
         // previše unosa: cijeli index se odbija
         catalog.template("treci", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
         catalog.writeIndex(1);
         catalog.commit("v2");
         small.putSource(new CatalogSource("glavni", catalog.url(), "v2"), "admin");
-        String err = small.refresh("glavni", "admin").error();
-        assertTrue(err.contains("unosa"), err);
+        assertErrorContains(small.refresh("glavni", "admin").error(), "unosa");
 
-        // ukupna veličina repoa
+        // ukupna veličina repoa: granica je ispod i praznog repoa dohvata (konfiguracija i HEAD, oko 200 B), pa čuvar
+        // prekida već pri prvoj provjeri, neovisno o veličini paketa (kompresija, verzija JGita)
         CatalogService tiny = new CatalogService(git, recordingAudit(), jobs,tmp.resolve("state-tiny"),
-                new CatalogService.Limits(200, 2048, 10), true);
+                new CatalogService.Limits(100, 2048, 10), true);
         tiny.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        assertTrue(tiny.refresh("glavni", "admin").error().contains("prevelik"));
-        assertTrue(tiny.list().getFirst().entries().isEmpty());
+        assertErrorContains(tiny.refresh("glavni", "admin").error(), "prevelik");
+        assertTrue(tiny.list().getFirst().entries().isEmpty(), tiny.list().getFirst().toString());
 
         // symlink umjesto datoteke predloška
         Files.delete(catalog.dir.resolve("templates/demo/compose.yml"));
@@ -467,7 +475,7 @@ class CatalogServiceTest {
         catalog.commit("v3");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v3"), "admin");
         service.refresh("glavni", "admin");
-        assertTrue(entry("glavni", "demo").error().contains("obična datoteka"), entry("glavni", "demo").error());
+        assertErrorContains(entry("glavni", "demo").error(), "obična datoteka");
     }
 
     // --- vendoring ---
@@ -539,7 +547,7 @@ class CatalogServiceTest {
 
         // tag koji ne postoji
         service.putSource(new CatalogSource("glavni", catalog.url(), "v9"), "admin");
-        assertTrue(service.refresh("glavni", "admin").error().contains("v9"));
+        assertErrorContains(service.refresh("glavni", "admin").error(), "v9");
     }
 
     /**
@@ -687,9 +695,7 @@ class CatalogServiceTest {
         CatalogService small = new CatalogService(git, recordingAudit(), jobs, tmp.resolve("state-guard"),
                 new CatalogService.Limits(250_000, 256 * 1024, 10), true);
         small.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        String err = small.refresh("glavni", "admin").error();
-        assertNotNull(err);
-        assertTrue(err.contains("prekinut") && err.contains("prevelik"), err);
+        assertErrorContains(small.refresh("glavni", "admin").error(), "prekinut", "prevelik");
         try (var s = Files.list(tmp.resolve("state-guard").resolve("catalogs"))) {
             assertEquals(List.of(), s.toList(), "privremeni direktorij je obrisan, katalog nije zamijenjen");
         }
