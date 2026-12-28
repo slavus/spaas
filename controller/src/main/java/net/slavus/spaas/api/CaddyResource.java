@@ -13,6 +13,7 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.caddy.ExternalCaddyService;
 import net.slavus.spaas.caddy.ManualCaddyService;
 import net.slavus.spaas.rbac.Perm;
 import net.slavus.spaas.rbac.Requires;
@@ -28,6 +29,14 @@ public class CaddyResource {
 
     @Inject
     ManualCaddyService manual;
+
+    @Inject
+    ExternalCaddyService external;
+
+    /** {@code container}: ime Docker kontejnera korisnikova Caddyja na gatewayu. */
+    public record ContainerRequest(String container) {}
+
+    public record JobStarted(String jobId) {}
 
     public record TextRequest(String text, String expectedHead) {}
 
@@ -85,6 +94,36 @@ public class CaddyResource {
     public ExternalRouteService.Saved saveConf(ConfRequest req, @Context ContainerRequestContext ctx) {
         if (req == null) throw new IllegalArgumentException("Nedostaje tijelo zahtjeva");
         return manual.saveConf(req.path(), req.text(), req.expectedHead(), author(ctx));
+    }
+
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
+    @GET
+    @Path("/external")
+    public ExternalCaddyService.View external() {
+        return external.view();
+    }
+
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
+    @POST
+    @Path("/external/check")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public ExternalCaddyService.Check checkExternal(ContainerRequest req) {
+        return external.check(req == null ? null : req.container());
+    }
+
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
+    @POST
+    @Path("/external/enable")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public JobStarted enableExternal(ContainerRequest req, @Context ContainerRequestContext ctx) {
+        return new JobStarted(external.enable(req == null ? null : req.container(), author(ctx)));
+    }
+
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
+    @POST
+    @Path("/external/disable")
+    public JobStarted disableExternal(@Context ContainerRequestContext ctx) {
+        return new JobStarted(external.disable(author(ctx)));
     }
 
     private static String author(ContainerRequestContext ctx) {

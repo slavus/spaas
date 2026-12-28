@@ -90,6 +90,13 @@ public class ErrorMapper {
         return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", e.code(), "error", e.getMessage()));
     }
 
+    /** Radnja vrijedi samo za spaasov Caddy, a gateway koristi korisnikov: 409 {@code {code: CADDY_EXTERNAL, error}}. */
+    @ServerExceptionMapper
+    public Response caddyExternal(net.slavus.spaas.caddy.CaddyExternalException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(),
+                Map.of("code", net.slavus.spaas.caddy.CaddyExternalException.CODE, "error", e.getMessage()));
+    }
+
     /** Ručni Caddy blok se promijenio otkad ga je korisnik otvorio: 409 {@code {code: BLOCK_CHANGED, error}}. */
     @ServerExceptionMapper
     public Response blockChanged(net.slavus.spaas.caddy.BlockChangedException e) {

@@ -62,14 +62,16 @@ public class CaddyImageUpgrade {
         this.applyState = applyState;
     }
 
-    private record Edge(String name, String compose) {}
+    /** {@code external}: Caddy je korisnikov, pa se ne nadograđuje. */
+    private record Edge(String name, String compose, boolean external) {}
 
     private Edge edge() {
         return RepoLock.run(() -> {
             ClusterState s = ClusterState.load(git);
             NodeConfig n = s.nodes().get(s.cluster().edgeNode());
             if (n == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + s.cluster().edgeNode());
-            return new Edge(n.name(), n.basePath() + "/" + s.cluster().caddyDir() + "/compose.yml");
+            return new Edge(n.name(), n.basePath() + "/" + s.cluster().caddyDir() + "/compose.yml",
+                    s.cluster().externalCaddy());
         });
     }
 
@@ -80,6 +82,8 @@ public class CaddyImageUpgrade {
         String current = null;
         try {
             Edge e = edge();
+            // korisnikov image: nema se što nadograditi (bez keša, način se može isključiti)
+            if (e.external()) return new Status(null, SpaasImages.caddy(), true, false);
             try (NodeExecutor ex = executors.forNode(e.name())) {
                 current = ex.read(e.compose()).map(b -> CaddyCompose.image(new String(b, StandardCharsets.UTF_8)))
                         .orElse(null);
@@ -101,6 +105,10 @@ public class CaddyImageUpgrade {
     /** Pokreće posao nadogradnje; {@code 409 NODE_BUSY} dok na edgeu radi druga operacija. */
     public String start(String user) {
         Edge e = edge();
+        if (e.external()) {
+            throw new CaddyExternalException("Nadogradnja Caddyja nije dostupna: gateway koristi tvoj Caddy, a njegov"
+                    + " image spaas ne mijenja");
+        }
         ops.claim(e.name(), "nadogradnja Caddyja");
         try {
             return jobs.start("Nadogradnja Caddyja na " + e.name() + " (" + SpaasImages.caddy() + ")", user, job -> {

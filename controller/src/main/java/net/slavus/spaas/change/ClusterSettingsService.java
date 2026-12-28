@@ -394,6 +394,7 @@ public class ClusterSettingsService {
             String head = git.head();
             if (!Objects.equals(head, req.expectedHead())) throw new ConflictException(head);
             ClusterState s = ClusterState.load(git);
+            net.slavus.spaas.caddy.CaddyExternalException.requireManaged(s.cluster(), "Postavljanje DNS providera");
             NodeConfig n = s.nodes().get(s.cluster().edgeNode());
             if (n == null) throw new IllegalStateException("Gateway ne postoji u nodes/: " + s.cluster().edgeNode());
             // sirova vrijednost iz cluster.yml (bez zadanih), za vraćanje kad rekreacija ne uspije

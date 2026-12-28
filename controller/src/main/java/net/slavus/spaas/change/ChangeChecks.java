@@ -276,6 +276,11 @@ public final class ChangeChecks {
         return userDomain(spec.domain());
     }
 
+    /** Mogućnost koju spaas uz korisnikov Caddy (još) ne podržava. */
+    public static Violation externalUnsupported(String what) {
+        return new Violation("CADDY_EXTERNAL_UNSUPPORTED", null, what + ": nije podržano dok gateway koristi tvoj Caddy");
+    }
+
     /** Poruka kad je zadnja primjena na korisnikov Caddy izostavila baš {@code domain}; inače null. */
     public static String omitted(ClusterConfig c, String domain) {
         if (!c.externalCaddy() || domain == null

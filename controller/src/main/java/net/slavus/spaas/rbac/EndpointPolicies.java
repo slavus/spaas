@@ -100,9 +100,17 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.BackupResource#verify(java.lang.String,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_BACKUP));
+        put("net.slavus.spaas.api.CaddyResource#checkExternal(net.slavus.spaas.api.CaddyResource$ContainerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.CaddyResource#conf(java.lang.String)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.CaddyResource#convert(int,net.slavus.spaas.caddy.ManualCaddyService$ConvertRequest,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.CaddyResource#disableExternal(jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.CaddyResource#enableExternal(net.slavus.spaas.api.CaddyResource$ContainerRequest,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.CaddyResource#external()",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.CaddyResource#saveBlock(int,net.slavus.spaas.api.CaddyResource$BlockRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));

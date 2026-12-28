@@ -202,6 +202,7 @@ public class ExternalRouteService {
      */
     public static List<Violation> violations(ExternalRoute r, ClusterState state) {
         List<Violation> v = new ArrayList<>(r.violations());
+        if (r.isL4() && state.cluster().externalCaddy()) v.add(ChangeChecks.externalUnsupported("L4 rute"));
         ExternalRoute.Upstream u;
         try {
             u = r.parsed();

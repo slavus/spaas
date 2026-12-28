@@ -87,6 +87,7 @@ public class AdoptService {
             if (info == null) {
                 throw violation("PROJECT_NOT_FOUND", "Compose projekt " + project + " nije pronađen na nodeu " + node);
             }
+            requireNotUserCaddy(cluster.cluster(), node, info);
             if (info.workingDir() == null || info.workingDir().isBlank() || info.configFiles().isEmpty()) {
                 throw violation("COMPOSE_FILES_UNKNOWN",
                         "Za projekt " + project + " nije moguće utvrditi compose datoteke i radni direktorij");
@@ -155,6 +156,15 @@ public class AdoptService {
     }
 
     /** Napomena o šifriranoj izvornoj datoteci; samo imena ključeva, nikad vrijednosti. */
+    /** Projekt korisnikova Caddyja ({@code caddy.mode: external}) ostaje izvan spaasa: servis bi ga smio rekreirati. */
+    public static void requireNotUserCaddy(net.slavus.spaas.repo.ClusterConfig c, String node, ComposeProjectInfo p) {
+        if (c.externalCaddy() && node.equals(c.edgeNode())
+                && p.containers().stream().anyMatch(x -> x.name().equals(c.caddyTarget().container()))) {
+            throw violation("CADDY_IS_SERVICE", "Projekt " + p.name() + " je tvoj Caddy na gatewayu i ne preuzima se kao"
+                    + " servis");
+        }
+    }
+
     public static String secretNote(String rel, Set<String> keys) {
         return "Datoteka " + rel + " sadrži doslovne tajne (" + String.join(", ", keys) + ") pa je u gitu"
                 + " šifrirana (source/" + rel + ".age).";

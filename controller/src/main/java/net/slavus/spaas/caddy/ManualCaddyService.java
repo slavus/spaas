@@ -199,7 +199,11 @@ public class ManualCaddyService {
     public Saved saveConf(String path, String text, String expectedHead, String author) {
         if (text == null) throw new IllegalArgumentException("Nedostaje tekst datoteke");
         // ime prije brava: samo postojeće datoteke ispod caddy/conf/, bez izlaska iz direktorija
-        RepoLock.run(() -> confFile(ClusterState.load(git), path));
+        RepoLock.run(() -> {
+            ClusterState state = ClusterState.load(git);
+            CaddyExternalException.requireManaged(state.cluster(), "Uređivanje caddy/conf datoteka");
+            return confFile(state, path);
+        });
         return save(expectedHead, author, (state, manual) -> {
             String before = new String(confFile(state, path), StandardCharsets.UTF_8);
             return new Edit(manual, Map.of(path, matchEndings(normalize(text), before).getBytes(StandardCharsets.UTF_8)));
@@ -264,6 +268,7 @@ public class ManualCaddyService {
             String oldHead = edgeCaddy.sync(author);
             if (!Objects.equals(oldHead, expectedHead)) throw new ConflictException(oldHead);
             ClusterState state = ClusterState.load(git);
+            CaddyExternalException.requireManaged(state.cluster(), "Uređivanje ručnog dijela Caddyfilea");
             byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
             String oldManual = CaddyfileBlocks.manualPart(gitCaddyfile);
             Edit e = change.apply(state, oldManual);
@@ -394,6 +399,7 @@ public class ManualCaddyService {
             String head = git.head();
             if (!Objects.equals(head, req.expectedHead())) throw new ConflictException(head);
             ClusterState state = ClusterState.load(git);
+            CaddyExternalException.requireManaged(state.cluster(), "Pretvaranje ručnog bloka");
             String manual = CaddyfileBlocks.manualPart(git.read(RepoPaths.caddyfile()).orElse(null));
             Block b = block(manual, index);
             if (req.expectedBlock() == null || !blockSha256(b.text()).equals(req.expectedBlock())) {

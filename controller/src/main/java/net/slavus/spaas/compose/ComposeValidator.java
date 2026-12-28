@@ -95,6 +95,13 @@ public final class ComposeValidator {
         java.util.Set<String> l4Containers = new java.util.HashSet<>();
         spec.l4Entries().forEach(l -> l4Containers.add(l.container()));
         out.addAll(l4Violations(f, spec, c, node));
+        if (c.externalCaddy()) {
+            if (!spec.l4Entries().isEmpty()) out.add(net.slavus.spaas.change.ChangeChecks.externalUnsupported("L4 rute"));
+            if (!net.slavus.spaas.tls.TlsRequests.parse(f).isEmpty()) {
+                out.add(net.slavus.spaas.change.ChangeChecks.externalUnsupported("Isporuka certifikata ("
+                        + net.slavus.spaas.tls.TlsRequests.NAME + ")"));
+            }
+        }
         out.addAll(net.slavus.spaas.tls.TlsRequests.check(f, spec,
                 c.dnsProvider() != null && !c.dnsProvider().isBlank()));
 

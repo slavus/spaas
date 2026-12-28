@@ -190,6 +190,13 @@ public final class ComposeFile {
     }
 
     /** Ključ najviše razine postoji (npr. {@code include}). */
+    /** Ima li {@code networks:} na najvišoj razini mrežu {@code network}, po ključu (bez drugog imena) ili {@code name}. */
+    public boolean declaresNetwork(String network) {
+        if (!(root().get("networks") instanceof Map<?, ?> nets)) return false;
+        return nets.entrySet().stream().anyMatch(e -> network.equals(
+                e.getValue() instanceof Map<?, ?> n && n.get("name") != null ? n.get("name") : e.getKey()));
+    }
+
     public boolean hasTopLevel(String key) {
         return root.containsKey(key);
     }

@@ -167,6 +167,9 @@ public class NetworkSwitchService {
             if (!Objects.equals(git.head(), expectedHead)) throw new ConflictException(git.head());
             return ClusterState.load(git);
         });
+        if (to == Network.SWARM) {
+            net.slavus.spaas.caddy.CaddyExternalException.requireManaged(before.cluster(), "Prijelaz na Swarm");
+        }
         NetworkMigration active = before.cluster().networkMigration();
         // povratak na mrežu s koje je nedovršeni prijelaz krenuo (najčešće WireGuard iz pola prijelaza na Swarm)
         boolean revert = active != null && to.yamlValue().equals(active.from());

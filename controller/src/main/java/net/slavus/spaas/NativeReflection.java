@@ -204,6 +204,8 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.backup.ControllerBackupService.Status.class,
     net.slavus.spaas.backup.BackupStep.class,
     net.slavus.spaas.backup.DeletedServicePurge.View.class,
+    net.slavus.spaas.caddy.ExternalCaddyService.Blocker.class,
+    net.slavus.spaas.caddy.ExternalCaddyService.Condition.class,
     net.slavus.spaas.caddy.ManualCaddyService.BlockView.class,
     net.slavus.spaas.caddy.ManualCaddyService.Conversion.class,
     net.slavus.spaas.deploy.ContainerStatusCache.Running.class,
