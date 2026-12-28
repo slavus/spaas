@@ -93,6 +93,7 @@ public final class CaddyfileRenderer {
         }
         // servis s nepoznatim stanjem commita premještanja iscrtava se sa smještajem prije premještanja
         services = MovePins.apply(services);
+        if (c.externalCaddy()) return externalSites(c, services, routes, nodes);
         StringBuilder sb = new StringBuilder();
         sb.append("# spaas: generirano iz gita. Ne uređuj iznad linije \"").append(MARKER).append("\".\n");
         sb.append("{\n\temail ").append(c.acmeEmail()).append("\n");
@@ -136,32 +137,9 @@ public final class CaddyfileRenderer {
             sb.append(DnsProviders.tlsBlock(c.dnsProvider(), "\t"));
         }
         sb.append("\t@spaas host spaas.").append(c.baseDomain()).append("\n");
-        // webhook bez sesije: tijelo ograničeno već na Caddyju, kao u kontroleru (WebhookResource.MAX_BODY)
-        sb.append("\thandle @spaas {\n\t\trequest_body /api/webhook/* {\n\t\t\tmax_size 1MiB\n\t\t}\n");
-        // adresa klijenta za kontroler (throttle prijave, audit): Caddy prepisuje oba zaglavlja, a kontroler adresu
-        // prihvaća samo uz tajnu iz datoteke u kontejneru Caddyja (ProxySecret), ne iz gita
-        sb.append("\t\treverse_proxy spaas-controller-1:8080 {\n")
-                .append("\t\t\theader_up ").append(ProxySecret.CLIENT_IP_HEADER).append(" {remote_host}\n")
-                .append("\t\t\theader_up ").append(ProxySecret.SECRET_HEADER).append(" {file.")
-                .append(ProxySecret.CADDY_FILE).append("}\n")
-                .append("\t\t}\n\t}\n");
-        List<ServiceSpec> routed = services.stream()
-                .filter(ServiceSpec::isRouted)
-                .filter(s -> s.domain() != null)
-                // obrana od neispravnog app.yml (npr. push mimo kontrolera): takav servis ne ulazi u Caddyfile,
-                // umjesto da sruši generiranje za sve ili ubaci vlastite direktive
-                .filter(s -> renderable(s, nodes))
-                .sorted(Comparator.comparing(ServiceSpec::name))
-                .toList();
-        Set<String> taken = new HashSet<>();
-        taken.add(("spaas." + c.baseDomain()).toLowerCase(Locale.ROOT));
-        routed.forEach(s -> taken.add(s.domain().toLowerCase(Locale.ROOT)));
-        List<ExternalRoute> external = routes.stream()
-                .filter(r -> !r.isL4())
-                .filter(r -> r.violations().isEmpty())
-                .sorted(Comparator.comparing(ExternalRoute::name))
-                .filter(r -> taken.add(r.domain().toLowerCase(Locale.ROOT)))
-                .toList();
+        sb.append("\thandle @spaas {\n").append(controllerRoute(ProxySecret.CADDY_FILE, "\t\t")).append("\t}\n");
+        List<ServiceSpec> routed = routed(services, nodes);
+        List<ExternalRoute> external = httpRoutes(c, routed, routes);
         routed.stream().filter(s -> ComposeValidator.isWildcardDomain(s.domain(), c)).forEach(s -> {
             sb.append("\t@").append(s.name()).append(" host ").append(s.domain()).append("\n");
             sb.append("\thandle @").append(s.name()).append(" {\n");
@@ -176,26 +154,110 @@ public final class CaddyfileRenderer {
         sb.append("\thandle {\n\t\tabort\n\t}\n}\n\n");
         // vlastite domene i više razina ispod bazne (a.b.<bazna>): wildcard *.<bazna> ih ne pokriva, pa imaju svoj
         // blok; certifikat je automatski (HTTP-01/TLS-ALPN), a u internom načinu interni CA
-        routed.stream().filter(s -> !ComposeValidator.isWildcardDomain(s.domain(), c)).forEach(s -> {
-            sb.append(s.domain()).append(" {\n");
-            if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
-                sb.append("\ttls internal\n");
-            }
-            sb.append(route(s, c, nodes, "\t")).append("}\n\n");
-        });
-        external.stream().filter(r -> !ComposeValidator.isWildcardDomain(r.domain(), c)).forEach(r -> {
-            sb.append(r.domain()).append(" {\n");
-            if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
-                sb.append("\ttls internal\n");
-            }
-            sb.append(externalRoute(r, "\t")).append("}\n\n");
-        });
+        routed.stream().filter(s -> !ComposeValidator.isWildcardDomain(s.domain(), c))
+                .forEach(s -> sb.append(site(c, s.domain(), route(s, c, nodes, "\t"))).append('\n'));
+        external.stream().filter(r -> !ComposeValidator.isWildcardDomain(r.domain(), c))
+                .forEach(r -> sb.append(site(c, r.domain(), externalRoute(r, "\t"))).append('\n'));
         sb.append(MARKER).append("\n");
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.writeBytes(sb.toString().getBytes(StandardCharsets.UTF_8));
         out.writeBytes(manualPart(existing));
         return out.toByteArray();
+    }
+
+    /** Servisi s rutom, po imenu. */
+    private static List<ServiceSpec> routed(List<ServiceSpec> services, Map<String, NodeConfig> nodes) {
+        return services.stream()
+                .filter(ServiceSpec::isRouted)
+                .filter(s -> s.domain() != null)
+                // obrana od neispravnog app.yml (npr. push mimo kontrolera): takav servis ne ulazi u Caddyfile,
+                // umjesto da sruši generiranje za sve ili ubaci vlastite direktive
+                .filter(s -> renderable(s, nodes))
+                .sorted(Comparator.comparing(ServiceSpec::name))
+                .toList();
+    }
+
+    /** Ispravne vanjske HTTP rute čiju domenu nema GUI, servis ni ranija ruta, po imenu. */
+    private static List<ExternalRoute> httpRoutes(ClusterConfig c, List<ServiceSpec> routed,
+            List<ExternalRoute> routes) {
+        Set<String> taken = new HashSet<>();
+        taken.add(("spaas." + c.baseDomain()).toLowerCase(Locale.ROOT));
+        routed.forEach(s -> taken.add(s.domain().toLowerCase(Locale.ROOT)));
+        return routes.stream()
+                .filter(r -> !r.isL4())
+                .filter(r -> r.violations().isEmpty())
+                .sorted(Comparator.comparing(ExternalRoute::name))
+                .filter(r -> taken.add(r.domain().toLowerCase(Locale.ROOT)))
+                .toList();
+    }
+
+    /** Vlastiti blok stranice s već iscrtanim direktivama {@code body}. */
+    private static String site(ClusterConfig c, String domain, String body) {
+        return domain + " {\n" + (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL ? "\ttls internal\n" : "") + body
+                + "}\n";
+    }
+
+    /** Direktive GUI-ja i API-ja; {@code secretFile} je tajna proxyja u kontejneru Caddyja. */
+    private static String controllerRoute(String secretFile, String indent) {
+        // webhook bez sesije: tijelo ograničeno već na Caddyju, kao u kontroleru (WebhookResource.MAX_BODY)
+        return indent + "request_body /api/webhook/* {\n" + indent + "\tmax_size 1MiB\n" + indent + "}\n"
+                // adresa klijenta za kontroler (throttle prijave, audit): Caddy prepisuje oba zaglavlja, a kontroler
+                // adresu prihvaća samo uz tajnu iz datoteke u kontejneru Caddyja (ProxySecret), ne iz gita
+                + indent + "reverse_proxy spaas-controller-1:8080 {\n"
+                + indent + "\theader_up " + ProxySecret.CLIENT_IP_HEADER + " {remote_host}\n"
+                + indent + "\theader_up " + ProxySecret.SECRET_HEADER + " {file." + secretFile + "}\n"
+                + indent + "}\n";
+    }
+
+    // ---------------------------------------------------------------- korisnikov Caddy (caddy.mode: external)
+
+    private static final String EXTERNAL_HEADER =
+            "# spaas: generated from git. Do not edit; add your own sites to your Caddyfile.\n";
+    /** Prvi redak bloka koji je napisao {@link #site}. */
+    private static final java.util.regex.Pattern SITE_OPEN = java.util.regex.Pattern.compile("^(\\S+) \\{$");
+
+    /** Datoteka za korisnikov Caddy bez ijedne stranice ili opcije. */
+    public static byte[] emptyExternal() {
+        return EXTERNAL_HEADER.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * {@code spaas/sites.caddy}: jedan blok po domeni (GUI, servisi, vanjske HTTP rute). Bez globalnih opcija i bez
+     * wildcard bloka: njih, kao i certifikate izvan internog načina, određuje korisnikov Caddyfile.
+     */
+    private static byte[] externalSites(ClusterConfig c, List<ServiceSpec> services, List<ExternalRoute> routes,
+            Map<String, NodeConfig> nodes) {
+        List<ServiceSpec> routed = routed(services, nodes);
+        StringBuilder sb = new StringBuilder(EXTERNAL_HEADER);
+        sb.append('\n').append(site(c, "spaas." + c.baseDomain(),
+                controllerRoute(ProxySecret.EXTERNAL_CADDY_FILE, "\t")));
+        routed.forEach(s -> sb.append('\n').append(site(c, s.domain(), route(s, c, nodes, "\t"))));
+        httpRoutes(c, routed, routes).forEach(r -> sb.append('\n').append(site(c, r.domain(), externalRoute(r, "\t"))));
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Domene stranica u {@code sites.caddy}, malim slovima, redom kao u datoteci. */
+    public static List<String> siteDomains(byte[] sites) {
+        return new String(sites, StandardCharsets.UTF_8).lines().map(SITE_OPEN::matcher)
+                .filter(java.util.regex.Matcher::matches).map(m -> m.group(1).toLowerCase(Locale.ROOT)).toList();
+    }
+
+    /** {@code sites.caddy} bez bloka domene {@code domain}; ostatak ostaje bajt po bajt. */
+    public static byte[] withoutSite(byte[] sites, String domain) {
+        StringBuilder out = new StringBuilder();
+        boolean skip = false;
+        for (String line : new String(sites, StandardCharsets.UTF_8).split("(?<=\n)")) {
+            java.util.regex.Matcher m = SITE_OPEN.matcher(line.stripTrailing());
+            if (m.matches() && m.group(1).equalsIgnoreCase(domain)) {
+                skip = true;
+                // prazan redak ispred bloka pripada bloku
+                if (out.toString().endsWith("\n\n")) out.setLength(out.length() - 1);
+            }
+            if (!skip) out.append(line);
+            if (skip && line.stripTrailing().equals("}")) skip = false;
+        }
+        return out.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     /**
@@ -206,15 +268,11 @@ public final class CaddyfileRenderer {
         if (!s.isRouted() || s.domain() == null || !renderable(s, nodes)) {
             return null;
         }
-        if (ComposeValidator.isWildcardDomain(s.domain(), c)) {
+        if (!c.externalCaddy() && ComposeValidator.isWildcardDomain(s.domain(), c)) {
             return "@" + s.name() + " host " + s.domain() + "\nhandle @" + s.name() + " {\n"
                     + route(s, c, nodes, "\t") + "}\n";
         }
-        StringBuilder sb = new StringBuilder(s.domain()).append(" {\n");
-        if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
-            sb.append("\ttls internal\n");
-        }
-        return sb.append(route(s, c, nodes, "\t")).append("}\n").toString();
+        return site(c, s.domain(), route(s, c, nodes, "\t"));
     }
 
     /** Isječak Caddyfilea vanjske rute (kao u {@link #render}); null kad ruta ima neispravna polja. */
@@ -226,15 +284,11 @@ public final class CaddyfileRenderer {
                     L4Ports.tlsOf(r.tls()), r.sni(), u.l4Target(r.resolved()));
             return server(l.protocol() + "/:" + l.port(), List.of(l), "");
         }
-        if (ComposeValidator.isWildcardDomain(r.domain(), c)) {
+        if (!c.externalCaddy() && ComposeValidator.isWildcardDomain(r.domain(), c)) {
             return "@" + ROUTE_MATCHER + r.name() + " host " + r.domain() + "\nhandle @" + ROUTE_MATCHER + r.name()
                     + " {\n" + externalRoute(r, "\t") + "}\n";
         }
-        StringBuilder sb = new StringBuilder(r.domain()).append(" {\n");
-        if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
-            sb.append("\ttls internal\n");
-        }
-        return sb.append(externalRoute(r, "\t")).append("}\n").toString();
+        return site(c, r.domain(), externalRoute(r, "\t"));
     }
 
     /**

@@ -40,6 +40,8 @@ public class ProxySecret {
     public static final String CADDY_FILE = "/data/spaas-proxy.secret";
     /** Ista datoteka na edge nodeu, relativno na {@code <basePath>/<dir>}. */
     public static final String EDGE_FILE = "_data/data/spaas-proxy.secret";
+    /** Putanja tajne u korisnikovu Caddyju ({@code caddy.mode: external}). */
+    public static final String EXTERNAL_CADDY_FILE = "/etc/caddy/spaas/proxy.secret";
     private static final Pattern IP_LITERAL = Pattern.compile("[0-9A-Fa-f:.]{2,45}");
     private static final Pattern IPV4 = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
 
