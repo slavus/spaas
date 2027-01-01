@@ -376,19 +376,19 @@ jobs:
       # jedan upload po imageu: code scanning ne spaja više SARIF-a istog alata i kategorije
       - name: SARIF spaas-controller
         if: always() && hashFiles('trivy-controller.sarif') != ''
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-controller.sarif
           category: trivy-spaas-controller-${{ matrix.arch }}
       - name: SARIF spaas-node
         if: always() && hashFiles('trivy-node.sarif') != ''
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-node.sarif
           category: trivy-spaas-node-${{ matrix.arch }}
       - name: SARIF spaas-caddy
         if: always() && hashFiles('trivy-caddy.sarif') != ''
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-caddy.sarif
           category: trivy-spaas-caddy-${{ matrix.arch }}
